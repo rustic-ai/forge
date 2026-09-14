@@ -21,6 +21,14 @@ import (
 )
 
 func Bootstrap(ctx context.Context, db store.Store, pusher protocol.ControlPusher, infraPublisher *infraevents.Publisher, spec *protocol.GuildSpec, orgID, createdBy, dependencyConfigPath string) (*store.GuildModel, error) {
+	return bootstrap(ctx, db, pusher, infraPublisher, spec, orgID, createdBy, dependencyConfigPath, nil)
+}
+
+func BootstrapWithDependencyProfiles(ctx context.Context, db store.Store, pusher protocol.ControlPusher, infraPublisher *infraevents.Publisher, spec *protocol.GuildSpec, orgID, createdBy, dependencyConfigPath string, dependencyProfiles map[string][]string) (*store.GuildModel, error) {
+	return bootstrap(ctx, db, pusher, infraPublisher, spec, orgID, createdBy, dependencyConfigPath, dependencyProfiles)
+}
+
+func bootstrap(ctx context.Context, db store.Store, pusher protocol.ControlPusher, infraPublisher *infraevents.Publisher, spec *protocol.GuildSpec, orgID, createdBy, dependencyConfigPath string, dependencyProfiles map[string][]string) (*store.GuildModel, error) {
 	// Settle the guild ID first: defaults and the stored rows are named after it.
 	spec.ID = resolveGuildID(spec)
 	applyDefaults(spec)
@@ -43,7 +51,7 @@ func Bootstrap(ctx context.Context, db store.Store, pusher protocol.ControlPushe
 	normalizeRuntimeSpecIDs(spec, spec.ID)
 	applyStateManagerConfig(spec, orgID, spec.ID)
 
-	guildModel, agentModels := buildModels(spec, orgID, createdBy)
+	guildModel, agentModels := buildModelsWithDependencyProfiles(spec, orgID, createdBy, dependencyProfiles)
 	if err := db.CreateGuildWithAgents(guildModel, agentModels); err != nil {
 		return nil, fmt.Errorf("failed to persist guild and agents: %w", err)
 	}
@@ -417,11 +425,20 @@ func resolveGuildID(spec *protocol.GuildSpec) string {
 // It uses the store's mapper, as every other path that saves a guild does,
 // so the rows keep the spec's order and full spec data.
 func buildModels(spec *protocol.GuildSpec, orgID, createdBy string) (*store.GuildModel, []store.AgentModel) {
+	return buildModelsWithDependencyProfiles(spec, orgID, createdBy, nil)
+}
+
+// buildModelsWithDependencyProfiles is buildModels that also records, per agent, the dependency profiles chosen
+// at launch. They are Forge's placement metadata and are kept beside the agent's spec, not inside it.
+func buildModelsWithDependencyProfiles(spec *protocol.GuildSpec, orgID, createdBy string, dependencyProfiles map[string][]string) (*store.GuildModel, []store.AgentModel) {
 	gm := store.FromGuildSpec(spec, orgID, createdBy)
 	gm.Status = store.GuildStatusRequested
 	// CreateGuildWithAgents saves the guild's routes with it, and its agents
 	// separately.
 	agents := gm.Agents
 	gm.Agents = nil
+	for i := range agents {
+		agents[i].DependencyProfiles = append(store.JSONBStringList(nil), dependencyProfiles[agents[i].ID]...)
+	}
 	return gm, agents
 }

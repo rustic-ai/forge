@@ -32,6 +32,7 @@ func TestControlDTOs_JSONRoundTrip(t *testing.T) {
 			},
 			AdditionalDependencies: []string{"forge-python"},
 		},
+		DependencyProfiles: []string{"llm_openai"},
 		MessagingConfig: &MessagingConfig{
 			BackendModule: "rustic_ai.redis.messaging.backend",
 			BackendClass:  "RedisMessagingBackend",

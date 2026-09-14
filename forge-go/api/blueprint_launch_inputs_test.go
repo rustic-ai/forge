@@ -14,6 +14,7 @@ import (
 )
 
 const testLLMType = "rustic_ai.core.guild.agent_ext.depends.llm.llm.LLM"
+const testUnikoType = "uniko._uniko.Agent"
 
 func TestDependencyAnnotationUsesCanonicalProfileKey(t *testing.T) {
 	if dependencyAnnotationKey != "x-rustic-profile" {
@@ -89,8 +90,15 @@ func TestMaterializeLocalNomicEmbeddingSelection(t *testing.T) {
 	}
 	configuration := map[string]interface{}{"embedding_profile": "embeddings_local_nomic"}
 	configPath := filepath.Join("..", "conf", "agent-dependencies.yaml")
-	if err := materializeBlueprintDependencySelections(db, bp, &spec, configuration, configPath); err != nil {
+	dependencyProfiles, err := materializeBlueprintDependencySelections(db, bp, &spec, configuration, configPath)
+	if err != nil {
 		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(dependencyProfiles["embedder"], []string{"embeddings_local_nomic"}) {
+		t.Fatalf("dependency profiles = %#v", dependencyProfiles)
+	}
+	if _, leaked := spec.Agents[0].Properties["_forge_dependency_profiles"]; leaked {
+		t.Fatalf("Forge scheduling metadata leaked into agent properties: %#v", spec.Agents[0].Properties)
 	}
 
 	resolved := spec.Agents[0].DependencyMap["embeddings"]
@@ -99,6 +107,181 @@ func TestMaterializeLocalNomicEmbeddingSelection(t *testing.T) {
 	}
 	if resolved.Properties["model_name"] != "rustic/nomic-embed-default" {
 		t.Fatalf("embedding properties = %#v", resolved.Properties)
+	}
+}
+
+func TestNestedPluginDependencyAnnotationAndMaterialization(t *testing.T) {
+	db, err := store.NewGormStore("sqlite", filepath.Join(t.TempDir(), "catalog.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	registerTestLLMAgent(t, db)
+
+	configPath := filepath.Join(t.TempDir(), "dependencies.yaml")
+	if err := os.WriteFile(configPath, []byte(`
+memory:
+  class_name: example.UnikoResolver
+  provided_type: `+testUnikoType+`
+  catalog:
+    display_name: Local Memory
+    capabilities: [memory]
+    selectable: true
+  properties:
+    model: local/memory
+`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	bp := testNestedPluginDependencyBlueprint()
+	if err := validateBlueprintDependencyAnnotations(db, bp); err != nil {
+		t.Fatalf("nested plugin dependency should validate: %v", err)
+	}
+
+	var spec protocol.GuildSpec
+	data, _ := json.Marshal(bp.Spec)
+	if err := spec.UnmarshalJSON(data); err != nil {
+		t.Fatal(err)
+	}
+	profiles, err := materializeBlueprintDependencySelections(
+		db, bp, &spec, map[string]interface{}{"memory": "memory"}, configPath,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(profiles["model-agent"], []string{"memory"}) {
+		t.Fatalf("dependency profiles = %#v", profiles)
+	}
+	if got := spec.Agents[0].DependencyMap["uniko"].ClassName; got != "example.UnikoResolver" {
+		t.Fatalf("nested dependency resolver = %q", got)
+	}
+
+	summaries, err := resolveBlueprintDependencies(db, bp, configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(summaries) != 1 {
+		t.Fatalf("dependency summaries = %#v", summaries)
+	}
+	var nested *BlueprintAgentDependencyEntry
+	for index := range summaries[0].Dependencies {
+		if summaries[0].Dependencies[index].DependencyKey == "uniko" {
+			nested = &summaries[0].Dependencies[index]
+			break
+		}
+	}
+	if nested == nil || nested.RequiredType == nil || *nested.RequiredType != testUnikoType {
+		t.Fatalf("nested dependency summary = %#v", summaries[0].Dependencies)
+	}
+	if nested.AgentLevel == nil || !*nested.AgentLevel || len(nested.Providers) != 1 || nested.Providers[0].Key != "memory" {
+		t.Fatalf("nested dependency providers = %#v", nested)
+	}
+}
+
+func TestNestedPluginDependencyRequiresBothDeclarations(t *testing.T) {
+	db, err := store.NewGormStore("sqlite", filepath.Join(t.TempDir(), "catalog.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	registerTestLLMAgent(t, db)
+
+	tests := []struct {
+		name   string
+		mutate func(agent map[string]interface{})
+	}{
+		{
+			name: "missing additional dependency",
+			mutate: func(agent map[string]interface{}) {
+				agent["additional_dependencies"] = []interface{}{}
+			},
+		},
+		{
+			name: "plugin does not declare dependency",
+			mutate: func(agent map[string]interface{}) {
+				properties := agent["properties"].(map[string]interface{})
+				wrappers := properties["llm_request_wrappers"].([]interface{})
+				wrappers[0].(map[string]interface{})["depends_on"] = []interface{}{"other"}
+			},
+		},
+		{
+			name: "dependency list without plugin kind",
+			mutate: func(agent map[string]interface{}) {
+				properties := agent["properties"].(map[string]interface{})
+				wrappers := properties["llm_request_wrappers"].([]interface{})
+				delete(wrappers[0].(map[string]interface{}), "kind")
+			},
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			bp := testNestedPluginDependencyBlueprint()
+			agents := bp.Spec["agents"].([]interface{})
+			test.mutate(agents[0].(map[string]interface{}))
+			err := validateBlueprintDependencyAnnotations(db, bp)
+			if err == nil || !strings.Contains(err.Error(), "does not match registered agent metadata") {
+				t.Fatalf("validation error = %v", err)
+			}
+		})
+	}
+}
+
+func TestNestedPluginDependencyStillRequiresMatchingProfileType(t *testing.T) {
+	db, err := store.NewGormStore("sqlite", filepath.Join(t.TempDir(), "catalog.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	registerTestLLMAgent(t, db)
+
+	configPath := filepath.Join(t.TempDir(), "dependencies.yaml")
+	if err := os.WriteFile(configPath, []byte(`
+wrong:
+  class_name: example.WrongResolver
+  provided_type: example.WrongType
+  catalog:
+    display_name: Wrong
+    capabilities: [memory]
+    selectable: true
+`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	bp := testNestedPluginDependencyBlueprint()
+	var spec protocol.GuildSpec
+	data, _ := json.Marshal(bp.Spec)
+	if err := spec.UnmarshalJSON(data); err != nil {
+		t.Fatal(err)
+	}
+	_, err = materializeBlueprintDependencySelections(
+		db, bp, &spec, map[string]interface{}{"memory": "wrong"}, configPath,
+	)
+	if err == nil || !strings.Contains(err.Error(), `profile "wrong" is not allowed`) {
+		t.Fatalf("materialization error = %v", err)
+	}
+}
+
+func TestNestedPluginDependencyCannotOverrideRegisteredDependencyType(t *testing.T) {
+	db, err := store.NewGormStore("sqlite", filepath.Join(t.TempDir(), "catalog.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	registerTestLLMAgent(t, db)
+
+	bp := testNestedPluginDependencyBlueprint()
+	agent := bp.Spec["agents"].([]interface{})[0].(map[string]interface{})
+	agent["additional_dependencies"] = []interface{}{"llm"}
+	properties := agent["properties"].(map[string]interface{})
+	wrappers := properties["llm_request_wrappers"].([]interface{})
+	wrappers[0].(map[string]interface{})["depends_on"] = []interface{}{"llm"}
+	schema := bp.Spec["configuration_schema"].(map[string]interface{})
+	field := schema["properties"].(map[string]interface{})["memory"].(map[string]interface{})
+	annotation := field[dependencyAnnotationKey].(map[string]interface{})
+	annotation["target"].(map[string]interface{})["dependency_key"] = "llm"
+
+	err = validateBlueprintDependencyAnnotations(db, bp)
+	if err == nil || !strings.Contains(err.Error(), "does not match registered agent metadata") {
+		t.Fatalf("validation error = %v", err)
 	}
 }
 
@@ -178,8 +361,12 @@ cloud:
 		"model":          "local",
 		"dynamic_models": []interface{}{"local"},
 	}
-	if err := materializeBlueprintDependencySelections(db, bp, &spec, configuration, configPath); err != nil {
+	dependencyProfiles, err := materializeBlueprintDependencySelections(db, bp, &spec, configuration, configPath)
+	if err != nil {
 		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(dependencyProfiles[spec.Agents[0].ID], []string{"local"}) {
+		t.Fatalf("dependency profiles = %#v", dependencyProfiles)
 	}
 	if spec.Agents[0].DependencyMap["llm"].Properties["model"] != "local/model" {
 		t.Fatalf("starter agent did not receive selected resolver: %#v", spec.Agents[0].DependencyMap)
@@ -312,7 +499,7 @@ local:
 	if err := spec.UnmarshalJSON(data); err != nil {
 		t.Fatal(err)
 	}
-	if err := materializeBlueprintDependencySelections(db, bp, &spec, map[string]interface{}{}, configPath); err != nil {
+	if _, err := materializeBlueprintDependencySelections(db, bp, &spec, map[string]interface{}{}, configPath); err != nil {
 		t.Fatalf("optional annotated fields should be omittable: %v", err)
 	}
 	if _, exists := spec.Agents[0].DependencyMap["llm"]; exists {
@@ -323,7 +510,7 @@ local:
 	}
 
 	schema["required"] = []interface{}{"model"}
-	err = materializeBlueprintDependencySelections(db, bp, &spec, map[string]interface{}{}, configPath)
+	_, err = materializeBlueprintDependencySelections(db, bp, &spec, map[string]interface{}{}, configPath)
 	if err == nil || !strings.Contains(err.Error(), `configuration field "model" is required`) {
 		t.Fatalf("missing required annotated field returned %v", err)
 	}
@@ -380,6 +567,39 @@ func testDependencyBlueprint() *store.Blueprint {
 			"dependency_map": map[string]interface{}{},
 			"agents": []interface{}{map[string]interface{}{
 				"id": "model-agent", "name": "Model", "description": "test", "class_name": "example.LLMAgent",
+			}},
+		},
+	}
+}
+
+func testNestedPluginDependencyBlueprint() *store.Blueprint {
+	annotation := map[string]interface{}{
+		"selection": "single", "required_type": testUnikoType,
+		"filters": map[string]interface{}{"capabilities": []interface{}{"memory"}},
+		"target": map[string]interface{}{
+			"kind": "agent_dependency", "agent_id": "model-agent", "dependency_key": "uniko",
+		},
+	}
+	return &store.Blueprint{
+		Name: "Nested Plugin Blueprint", Description: "test", Exposure: store.ExposurePublic, AuthorID: "author",
+		Spec: store.JSONB{
+			"name": "Nested Plugin Blueprint", "description": "test", "properties": map[string]interface{}{},
+			"configuration_schema": map[string]interface{}{
+				"type": "object", "required": []interface{}{"memory"},
+				"properties": map[string]interface{}{
+					"memory": map[string]interface{}{"type": "string", dependencyAnnotationKey: annotation},
+				},
+			},
+			"configuration":  map[string]interface{}{"memory": "memory"},
+			"dependency_map": map[string]interface{}{},
+			"agents": []interface{}{map[string]interface{}{
+				"id": "model-agent", "name": "Model", "description": "test", "class_name": "example.LLMAgent",
+				"additional_dependencies": []interface{}{"uniko"},
+				"properties": map[string]interface{}{
+					"llm_request_wrappers": []interface{}{map[string]interface{}{
+						"kind": "example.UnikoMemoriesStore", "depends_on": []interface{}{"uniko"},
+					}},
+				},
 			}},
 		},
 	}

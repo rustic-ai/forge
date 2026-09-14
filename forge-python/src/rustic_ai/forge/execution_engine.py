@@ -304,8 +304,7 @@ class ForgeExecutionEngine(ExecutionEngine):
         response = self._send_command("spawn", payload)
         if not response or not response.get("success", False):
             error_msg = (response or {}).get("error", "unknown error")
-            logger.error("Agent spawn failed: %s", error_msg)
-            return None
+            raise RuntimeError(f"Forge rejected agent spawn: {error_msg}")
 
         self._agents[agent_spec.id] = agent_spec
         self._wait_for_initial_warmup()

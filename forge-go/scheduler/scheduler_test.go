@@ -82,8 +82,7 @@ func TestScheduler_RequiresReportedDependencyProfiles(t *testing.T) {
 	r.RegisterWithReadiness("hosted", ResourceCapacity{CPUs: 2, Memory: 2048}, []string{"llm_openai"})
 
 	agent := protocol.NewAgentSpec()
-	agent.Properties[protocol.DependencyProfilesProperty] = []string{"llm_openai"}
-	nodeID, err := NewScheduler(r).Schedule(agent)
+	nodeID, err := NewScheduler(r).ScheduleWithDependencyProfiles(agent, []string{"llm_openai"})
 	if err != nil {
 		t.Fatal(err)
 	}

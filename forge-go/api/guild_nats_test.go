@@ -216,3 +216,45 @@ func TestHandleRelaunchGuild_NoOpWhenManagerRunning_NATS(t *testing.T) {
 	require.NoError(t, err)
 	assert.Nil(t, data, "expected no message in the control queue")
 }
+
+func TestHandleRelaunchGuild_EnqueuesWhenManagerLeaseExpired_NATS(t *testing.T) {
+	_, controlPlane, statusStore, dbStore, mux, cleanup := setupNATSTestServer(t)
+	defer cleanup()
+
+	guildID := "relaunch-guild-nats-expired"
+	guildModel := &store.GuildModel{
+		ID:             guildID,
+		Name:           "Expired Relaunch Guild NATS",
+		Description:    "test",
+		OrganizationID: "org-1",
+		CreatedBy:      "user-1",
+		BackendConfig:  store.JSONB{},
+		DependencyMap:  store.JSONB{},
+		Status:         store.GuildStatusRunning,
+	}
+	require.NoError(t, dbStore.CreateGuild(guildModel))
+
+	ctx := context.Background()
+	managerID := guildID + "#manager_agent"
+	require.NoError(t, statusStore.WriteStatus(ctx, guildID, managerID, &supervisor.AgentStatusJSON{
+		State:     "running",
+		Timestamp: time.Now(),
+	}, 20*time.Millisecond))
+	require.Eventually(t, func() bool {
+		status, getErr := statusStore.GetStatus(ctx, guildID, managerID)
+		return getErr == nil && status == nil
+	}, time.Second, 10*time.Millisecond)
+
+	req := httptest.NewRequest(http.MethodPost, "/api/guilds/"+guildID+"/relaunch", nil)
+	rr := httptest.NewRecorder()
+	mux.ServeHTTP(rr, req)
+
+	assert.Equal(t, http.StatusOK, rr.Code)
+	var resp map[string]any
+	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &resp))
+	assert.Equal(t, true, resp["is_relaunching"])
+
+	data, err := controlPlane.Pop(ctx, "forge:control:requests", 3*time.Second)
+	require.NoError(t, err)
+	require.NotEmpty(t, data)
+}

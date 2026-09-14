@@ -187,6 +187,36 @@ def test_run_agent_preserves_explicit_client_org(engine, mock_redis):
     assert payload["client_properties"]["organization_id"] == "org-explicit"
 
 
+def test_run_agent_raises_when_spawn_is_rejected(engine, mock_redis):
+    mock_redis.brpop.return_value = (
+        b"queue_name",
+        json.dumps(
+            {
+                "request_id": "test-req-rejected",
+                "success": False,
+                "error": "persisted agent is unavailable",
+            }
+        ).encode("utf-8"),
+    )
+
+    with patch(
+        "rustic_ai.forge.execution_engine.uuid.uuid4",
+        return_value="test-req-rejected",
+    ):
+        with pytest.raises(
+            RuntimeError,
+            match="Forge rejected agent spawn: persisted agent is unavailable",
+        ):
+            engine.run_agent(
+                guild_spec=MagicMock(spec=GuildSpec),
+                agent_spec=_make_agent_spec("agent-rejected"),
+                messaging_config=_make_messaging_config(),
+                machine_id=1,
+            )
+
+    assert "agent-rejected" not in engine._agents
+
+
 # ---------------------------------------------------------------------------
 # NATS backend tests — ForgeExecutionEngine routes through _NATSControlClient
 # when NATS_URL is set.  _NATSControlClient is mocked to avoid a real server.
@@ -257,34 +287,34 @@ def test_nats_run_agent_success(nats_engine):
 
 
 def test_nats_run_agent_spawn_failure(nats_engine):
-    """Engine returns None and does not track agent when spawn reports failure."""
+    """Engine raises and does not track an agent when spawn reports failure."""
     nats_engine._mock_nats.wait_response.return_value = json.dumps(
         {"success": False, "error": "no node available"}
     ).encode()
 
-    agent = nats_engine.run_agent(
-        guild_spec=MagicMock(spec=GuildSpec),
-        agent_spec=_make_agent_spec("agent-fail"),
-        messaging_config=_make_messaging_config(),
-        machine_id=1,
-    )
+    with pytest.raises(RuntimeError, match="Forge rejected agent spawn"):
+        nats_engine.run_agent(
+            guild_spec=MagicMock(spec=GuildSpec),
+            agent_spec=_make_agent_spec("agent-fail"),
+            messaging_config=_make_messaging_config(),
+            machine_id=1,
+        )
 
-    assert agent is None
     assert "agent-fail" not in nats_engine._agents
 
 
 def test_nats_run_agent_timeout(nats_engine):
-    """Engine returns None when wait_response times out (returns None)."""
+    """Engine raises when wait_response times out (returns None)."""
     nats_engine._mock_nats.wait_response.return_value = None
 
-    agent = nats_engine.run_agent(
-        guild_spec=MagicMock(spec=GuildSpec),
-        agent_spec=_make_agent_spec("agent-timeout"),
-        messaging_config=_make_messaging_config(),
-        machine_id=1,
-    )
+    with pytest.raises(RuntimeError, match="Forge rejected agent spawn: unknown error"):
+        nats_engine.run_agent(
+            guild_spec=MagicMock(spec=GuildSpec),
+            agent_spec=_make_agent_spec("agent-timeout"),
+            messaging_config=_make_messaging_config(),
+            machine_id=1,
+        )
 
-    assert agent is None
     assert "agent-timeout" not in nats_engine._agents
 
 

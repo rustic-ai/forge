@@ -3,6 +3,7 @@ package supervisor
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -14,10 +15,12 @@ const agentStatusKVBucket = "agent-status"
 
 // NATSAgentStatusStore implements AgentStatusStore using a NATS JetStream KV bucket.
 // A single bucket "agent-status" with TTL 300s (max needed) is used for all guilds/agents.
-// Running agents (30s desired) rely on the 10s refresh cycle to keep keys alive.
+// Per-entry lease expiry is stored in the value because legacy NATS KV only exposes
+// a bucket-wide TTL.
 type NATSAgentStatusStore struct {
-	js nats.JetStreamContext
-	kv nats.KeyValue
+	js  nats.JetStreamContext
+	kv  nats.KeyValue
+	now func() time.Time
 }
 
 var _ AgentStatusStore = (*NATSAgentStatusStore)(nil)
@@ -40,7 +43,7 @@ func NewNATSAgentStatusStore(nc *nats.Conn) (*NATSAgentStatusStore, error) {
 			return nil, fmt.Errorf("supervisor: failed to ensure KV bucket %q: %w", agentStatusKVBucket, err)
 		}
 	}
-	return &NATSAgentStatusStore{js: js, kv: kv}, nil
+	return &NATSAgentStatusStore{js: js, kv: kv, now: time.Now}, nil
 }
 
 // statusKVKey builds the KV key for guildID+agentID, sanitizing each component.
@@ -60,9 +63,14 @@ func kvSanitize(name string) string {
 }
 
 // WriteStatus serialises status to JSON and stores it in the KV bucket.
-// The ttl parameter is accepted for interface compatibility; actual TTL is governed by bucket MaxAge.
 func (s *NATSAgentStatusStore) WriteStatus(ctx context.Context, guildID, agentID string, status *AgentStatusJSON, ttl time.Duration) error {
-	b, err := json.Marshal(status)
+	if ttl <= 0 {
+		return fmt.Errorf("supervisor: agent status TTL must be positive")
+	}
+	stored := *status
+	expiresAt := s.now().Add(ttl)
+	stored.ExpiresAt = &expiresAt
+	b, err := json.Marshal(&stored)
 	if err != nil {
 		return fmt.Errorf("supervisor: failed to marshal status: %w", err)
 	}
@@ -70,22 +78,47 @@ func (s *NATSAgentStatusStore) WriteStatus(ctx context.Context, guildID, agentID
 	return err
 }
 
-// RefreshStatus re-puts the existing value to reset the KV entry age.
+// RefreshStatus renews the existing value without overwriting a concurrent state transition.
 func (s *NATSAgentStatusStore) RefreshStatus(ctx context.Context, guildID, agentID string, ttl time.Duration) error {
-	entry, err := s.kv.Get(statusKVKey(guildID, agentID))
+	if ttl <= 0 {
+		return fmt.Errorf("supervisor: agent status TTL must be positive")
+	}
+	key := statusKVKey(guildID, agentID)
+	entry, err := s.kv.Get(key)
 	if err == nats.ErrKeyNotFound {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	_, err = s.kv.Put(statusKVKey(guildID, agentID), entry.Value())
+	var status AgentStatusJSON
+	if err := json.Unmarshal(entry.Value(), &status); err != nil {
+		return fmt.Errorf("supervisor: failed to unmarshal status: %w", err)
+	}
+	if status.ExpiresAt == nil || !s.now().Before(*status.ExpiresAt) {
+		err := s.kv.Delete(key, nats.LastRevision(entry.Revision()))
+		if errors.Is(err, nats.ErrKeyExists) {
+			return nil
+		}
+		return err
+	}
+	expiresAt := s.now().Add(ttl)
+	status.ExpiresAt = &expiresAt
+	b, err := json.Marshal(&status)
+	if err != nil {
+		return fmt.Errorf("supervisor: failed to marshal status: %w", err)
+	}
+	_, err = s.kv.Update(key, b, entry.Revision())
+	if errors.Is(err, nats.ErrKeyExists) {
+		return nil
+	}
 	return err
 }
 
 // GetStatus returns the parsed AgentStatusJSON for an agent, or (nil, nil) if not found.
 func (s *NATSAgentStatusStore) GetStatus(ctx context.Context, guildID, agentID string) (*AgentStatusJSON, error) {
-	entry, err := s.kv.Get(statusKVKey(guildID, agentID))
+	key := statusKVKey(guildID, agentID)
+	entry, err := s.kv.Get(key)
 	if err == nats.ErrKeyNotFound {
 		return nil, nil
 	}
@@ -95,6 +128,16 @@ func (s *NATSAgentStatusStore) GetStatus(ctx context.Context, guildID, agentID s
 	var status AgentStatusJSON
 	if err := json.Unmarshal(entry.Value(), &status); err != nil {
 		return nil, fmt.Errorf("supervisor: failed to unmarshal status: %w", err)
+	}
+	if status.ExpiresAt == nil || !s.now().Before(*status.ExpiresAt) {
+		err := s.kv.Delete(key, nats.LastRevision(entry.Revision()))
+		if errors.Is(err, nats.ErrKeyExists) {
+			return s.GetStatus(ctx, guildID, agentID)
+		}
+		if err != nil && !errors.Is(err, nats.ErrKeyNotFound) {
+			return nil, err
+		}
+		return nil, nil
 	}
 	return &status, nil
 }
