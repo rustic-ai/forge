@@ -146,11 +146,11 @@ func (s *Server) WithSecureStores(provider *secrets.CachedProvider) error {
 // ResolveAgentCredentialRequirements recomputes the exact Forge-owned
 // credential declaration for one persisted agent. The result is carried only
 // in the internal spawn envelope and is never written into AgentSpec.
-func (s *Server) ResolveAgentCredentialRequirements(agent *protocol.AgentSpec, configPath string) (protocol.CredentialRequirements, error) {
+func (s *Server) ResolveAgentCredentialRequirements(agent *protocol.AgentSpec, dependencyProfiles []string, configPath string) (protocol.CredentialRequirements, error) {
 	if s.credentialRegistry == nil {
 		return protocol.CredentialRequirements{}, fmt.Errorf("credential registry is not configured")
 	}
-	return ResolveAgentCredentialRequirements(agent, s.credentialRegistry, configPath)
+	return ResolveAgentCredentialRequirements(agent, dependencyProfiles, s.credentialRegistry, configPath)
 }
 
 func (s *Server) ClearSecureCaches() {

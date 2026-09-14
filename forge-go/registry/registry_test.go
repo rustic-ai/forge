@@ -12,6 +12,7 @@ import (
 )
 
 func TestParseRegistry(t *testing.T) {
+	t.Setenv("FORGE_PYTHON_PKG", "")
 	yml := `entries:
   - id: RouterAgent
     class_name: "rustic_ai.core.agents.system.router_agent.RouterAgent"
@@ -47,7 +48,7 @@ func TestParseRegistry(t *testing.T) {
 
 	// 2. Resolve uvx command
 	cmd1 := ResolveCommand(entry1, nil)
-	if len(cmd1) != 8 || filepath.Base(cmd1[0]) != uvxExecutableName() || cmd1[1] != "--with" || cmd1[2] != "rusticai-forge" || cmd1[3] != "--with" || cmd1[4] != "rusticai-core" || cmd1[5] != "python" {
+	if len(cmd1) != 8 || filepath.Base(cmd1[0]) != uvxExecutableName() || cmd1[1] != "--with" || cmd1[2] != "rusticai-forge==0.7.7" || cmd1[3] != "--with" || cmd1[4] != "rusticai-core" || cmd1[5] != "python" {
 		t.Errorf("Unexpected uvx command resolution: %v", cmd1)
 	}
 
@@ -284,7 +285,9 @@ func TestGetUVReleaseURL(t *testing.T) {
 // AgentSpec.ForgeExtraDeps, including how they interact with the guild-wide
 // FORGE_EXTRA_DEPS environment variable.
 func TestResolveCommand_ForgeExtraDeps(t *testing.T) {
+	t.Setenv("FORGE_PYTHON_PKG", "")
 	entry := &AgentRegistryEntry{Runtime: RuntimeUVX, Package: "rusticai-core"}
+	forgePkg := forgePythonPackage()
 
 	withArgs := func(cmd []string) []string {
 		var deps []string
@@ -313,7 +316,7 @@ func TestResolveCommand_ForgeExtraDeps(t *testing.T) {
 		if got := ResolveCommand(entry, []string{}); !equal(base, got) {
 			t.Errorf("empty slice changed the command: %v vs %v", base, got)
 		}
-		if want := []string{"rusticai-forge", "rusticai-core"}; !equal(withArgs(base), want) {
+		if want := []string{forgePkg, "rusticai-core"}; !equal(withArgs(base), want) {
 			t.Errorf("unexpected baseline deps: %v", withArgs(base))
 		}
 	})
@@ -321,7 +324,7 @@ func TestResolveCommand_ForgeExtraDeps(t *testing.T) {
 	t.Run("spec deps are installed", func(t *testing.T) {
 		t.Setenv("FORGE_EXTRA_DEPS", "")
 		cmd := ResolveCommand(entry, []string{"rusticai-pandas-analyst"})
-		want := []string{"rusticai-forge", "rusticai-pandas-analyst", "rusticai-core"}
+		want := []string{forgePkg, "rusticai-pandas-analyst", "rusticai-core"}
 		if got := withArgs(cmd); !equal(got, want) {
 			t.Errorf("got %v, want %v", got, want)
 		}
@@ -330,7 +333,7 @@ func TestResolveCommand_ForgeExtraDeps(t *testing.T) {
 	t.Run("entries are trimmed and comma-separated values split", func(t *testing.T) {
 		t.Setenv("FORGE_EXTRA_DEPS", "")
 		cmd := ResolveCommand(entry, []string{"  rusticai-pandas-analyst  ", "a, b ,, c", ""})
-		want := []string{"rusticai-forge", "rusticai-pandas-analyst", "a", "b", "c", "rusticai-core"}
+		want := []string{forgePkg, "rusticai-pandas-analyst", "a", "b", "c", "rusticai-core"}
 		if got := withArgs(cmd); !equal(got, want) {
 			t.Errorf("got %v, want %v", got, want)
 		}
@@ -339,7 +342,7 @@ func TestResolveCommand_ForgeExtraDeps(t *testing.T) {
 	t.Run("env and spec deps coexist", func(t *testing.T) {
 		t.Setenv("FORGE_EXTRA_DEPS", "rusticai-nats")
 		cmd := ResolveCommand(entry, []string{"rusticai-pandas-analyst"})
-		want := []string{"rusticai-forge", "rusticai-nats", "rusticai-pandas-analyst", "rusticai-core"}
+		want := []string{forgePkg, "rusticai-nats", "rusticai-pandas-analyst", "rusticai-core"}
 		if got := withArgs(cmd); !equal(got, want) {
 			t.Errorf("got %v, want %v", got, want)
 		}
@@ -352,6 +355,15 @@ func TestResolveCommand_ForgeExtraDeps(t *testing.T) {
 			t.Errorf("binary runtime should not receive --with args: %v", cmd)
 		}
 	})
+}
+
+func TestForgePythonPackageUsesExactReleaseAndAllowsOverride(t *testing.T) {
+	t.Setenv("FORGE_PYTHON_PKG", "")
+	require.Equal(t, "rusticai-forge==0.7.7", forgePythonPackage())
+
+	localWheel := "/tmp/rusticai_forge-0.7.7-py3-none-any.whl"
+	t.Setenv("FORGE_PYTHON_PKG", "  "+localWheel+"  ")
+	require.Equal(t, localWheel, forgePythonPackage())
 }
 
 func TestDependencyRequirementsIncludesSystemBaselineAndAgentInputs(t *testing.T) {

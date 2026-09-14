@@ -20,6 +20,14 @@ import (
 )
 
 func Bootstrap(ctx context.Context, db store.Store, pusher protocol.ControlPusher, infraPublisher *infraevents.Publisher, spec *protocol.GuildSpec, orgID, createdBy, dependencyConfigPath string) (*store.GuildModel, error) {
+	return bootstrap(ctx, db, pusher, infraPublisher, spec, orgID, createdBy, dependencyConfigPath, nil)
+}
+
+func BootstrapWithDependencyProfiles(ctx context.Context, db store.Store, pusher protocol.ControlPusher, infraPublisher *infraevents.Publisher, spec *protocol.GuildSpec, orgID, createdBy, dependencyConfigPath string, dependencyProfiles map[string][]string) (*store.GuildModel, error) {
+	return bootstrap(ctx, db, pusher, infraPublisher, spec, orgID, createdBy, dependencyConfigPath, dependencyProfiles)
+}
+
+func bootstrap(ctx context.Context, db store.Store, pusher protocol.ControlPusher, infraPublisher *infraevents.Publisher, spec *protocol.GuildSpec, orgID, createdBy, dependencyConfigPath string, dependencyProfiles map[string][]string) (*store.GuildModel, error) {
 	applyDefaults(spec)
 
 	// Dependency files are installation catalogs. Only materialize profiles
@@ -33,7 +41,7 @@ func Bootstrap(ctx context.Context, db store.Store, pusher protocol.ControlPushe
 		return nil, fmt.Errorf("failed to normalize filesystem dependency: %w", err)
 	}
 
-	guildModel, agentModels := buildModels(spec, orgID, createdBy)
+	guildModel, agentModels := buildModelsWithDependencyProfiles(spec, orgID, createdBy, dependencyProfiles)
 	if err := ValidateID(guildModel.ID); err != nil {
 		return nil, err
 	}
@@ -392,6 +400,10 @@ func stripDependencyCatalogMetadata(spec *protocol.GuildSpec) {
 }
 
 func buildModels(spec *protocol.GuildSpec, orgID, createdBy string) (*store.GuildModel, []store.AgentModel) {
+	return buildModelsWithDependencyProfiles(spec, orgID, createdBy, nil)
+}
+
+func buildModelsWithDependencyProfiles(spec *protocol.GuildSpec, orgID, createdBy string, dependencyProfiles map[string][]string) (*store.GuildModel, []store.AgentModel) {
 	execEngine := "rustic_ai.core.guild.execution.sync.sync_exec_engine.SyncExecutionEngine"
 	if custom, ok := spec.Properties["execution_engine"].(string); ok {
 		execEngine = custom
@@ -442,7 +454,9 @@ func buildModels(spec *protocol.GuildSpec, orgID, createdBy string) (*store.Guil
 		if aSpec.ID == "" {
 			aSpec.ID = fmt.Sprintf("%s#a-%d", gm.ID, i)
 		}
-		am = append(am, *store.FromAgentSpec(&aSpec, gm.ID))
+		agentModel := store.FromAgentSpec(&aSpec, gm.ID)
+		agentModel.DependencyProfiles = append(store.JSONBStringList(nil), dependencyProfiles[aSpec.ID]...)
+		am = append(am, *agentModel)
 	}
 
 	return gm, am

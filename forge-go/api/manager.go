@@ -228,6 +228,7 @@ func (s *Server) HandleManagerEnsureAgent(w http.ResponseWriter, r *http.Request
 		return
 	}
 	seenProfiles := map[string]struct{}{}
+	validatedProfiles := []string{}
 	for _, profileKey := range req.DependencyProfiles {
 		profileKey = strings.TrimSpace(profileKey)
 		if profileKey == "" {
@@ -243,11 +244,12 @@ func (s *Server) HandleManagerEnsureAgent(w http.ResponseWriter, r *http.Request
 			return
 		}
 		seenProfiles[profileKey] = struct{}{}
-		appendAgentProfileKey(&spec, profileKey)
+		validatedProfiles = appendUniqueProfileKey(validatedProfiles, profileKey)
 	}
 
 	if existing, err := s.store.GetAgent(guildID, spec.ID); err == nil {
-		if !agentSpecsEquivalent(store.ToAgentSpec(existing), &spec) {
+		if !agentSpecsEquivalent(store.ToAgentSpec(existing), &spec) ||
+			!reflect.DeepEqual([]string(existing.DependencyProfiles), validatedProfiles) {
 			ReplyError(w, http.StatusConflict, "agent id already exists with a different specification")
 			return
 		}
@@ -261,7 +263,9 @@ func (s *Server) HandleManagerEnsureAgent(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	if err := s.store.CreateAgent(store.FromAgentSpec(&spec, guildID)); err != nil {
+	agentModel := store.FromAgentSpec(&spec, guildID)
+	agentModel.DependencyProfiles = append(store.JSONBStringList(nil), validatedProfiles...)
+	if err := s.store.CreateAgent(agentModel); err != nil {
 		ReplyError(w, http.StatusInternalServerError, "failed to create agent")
 		return
 	}

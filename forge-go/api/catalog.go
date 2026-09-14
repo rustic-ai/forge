@@ -1015,9 +1015,11 @@ func resolveBlueprintDependencies(s store.Store, bp *store.Blueprint, configPath
 		}
 
 		entry, err := s.GetAgentByClassName(agent.ClassName)
+		catalogDependencyKeys := map[string]bool{}
 		if err == nil {
 			resp := catalogAgentToResponse(entry)
 			for _, dep := range resp.AgentDependencies {
+				catalogDependencyKeys[dep.DependencyKey] = true
 				providers := []ConfiguredDependencyEntry{}
 				requiredType := dep.RequiredType
 				if requiredType != nil {
@@ -1037,6 +1039,28 @@ func resolveBlueprintDependencies(s store.Store, bp *store.Blueprint, configPath
 			}
 		} else if !errors.Is(err, store.ErrNotFound) {
 			return nil, err
+		}
+
+		nestedDependencies, err := nestedPluginDependencyAnnotations(bp, agent.ID)
+		if err != nil {
+			return nil, err
+		}
+		for _, annotation := range nestedDependencies {
+			dependencyKey := annotation.Target.DependencyKey
+			if catalogDependencyKeys[dependencyKey] {
+				continue
+			}
+			requiredType := annotation.RequiredType
+			agentLevel := true
+			variableName := dependencyKey
+			summary.Dependencies = append(summary.Dependencies, BlueprintAgentDependencyEntry{
+				BindingKey:    "agent:" + agent.ID + ":" + dependencyKey,
+				DependencyKey: dependencyKey,
+				AgentLevel:    &agentLevel,
+				VariableName:  &variableName,
+				RequiredType:  &requiredType,
+				Providers:     append([]ConfiguredDependencyEntry{}, byProvidedType[requiredType]...),
+			})
 		}
 
 		out = append(out, summary)
@@ -1238,16 +1262,16 @@ func handleLaunchGuildFromBlueprint(server *Server) http.HandlerFunc {
 			return
 		}
 
-		guildSpec, err := materializeBlueprintLaunch(server.store, blueprint, req)
+		launch, err := materializeBlueprintLaunch(server.store, blueprint, req)
 		if err != nil {
 			ReplyError(w, http.StatusUnprocessableEntity, err.Error())
 			return
 		}
-		if err := guild.ValidateID(guildSpec.ID); err != nil {
+		if err := guild.ValidateID(launch.Spec.ID); err != nil {
 			ReplyError(w, http.StatusUnprocessableEntity, err.Error())
 			return
 		}
-		current, err := server.evaluateRequirements(guildSpec, req.OrgID)
+		current, err := server.evaluateRequirements(launch.Spec, launch.DependencyProfiles, req.OrgID)
 		if err != nil {
 			ReplyError(w, http.StatusInternalServerError, "failed to check launch requirements: "+err.Error())
 			return
@@ -1265,13 +1289,22 @@ func handleLaunchGuildFromBlueprint(server *Server) http.HandlerFunc {
 
 		var model *store.GuildModel
 		if server.controlPusher != nil {
-			model, err = guild.Bootstrap(r.Context(), server.store, server.controlPusher, nil, guildSpec, req.OrgID, req.UserID, dependencyConfigPath())
+			model, err = guild.BootstrapWithDependencyProfiles(
+				r.Context(), server.store, server.controlPusher, nil, launch.Spec,
+				req.OrgID, req.UserID, dependencyConfigPath(), launch.DependencyProfiles,
+			)
 			if err != nil {
 				ReplyError(w, http.StatusInternalServerError, "failed to create guild: "+err.Error())
 				return
 			}
 		} else {
-			model = store.FromGuildSpec(guildSpec, req.OrgID, req.UserID)
+			model = store.FromGuildSpec(launch.Spec, req.OrgID, req.UserID)
+			for index := range model.Agents {
+				model.Agents[index].DependencyProfiles = append(
+					store.JSONBStringList(nil),
+					launch.DependencyProfiles[model.Agents[index].ID]...,
+				)
+			}
 			if err := server.store.CreateGuild(model); err != nil {
 				ReplyError(w, http.StatusInternalServerError, "failed to create guild: "+err.Error())
 				return

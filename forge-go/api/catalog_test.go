@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 
 	"github.com/rustic-ai/forge/forge-go/guild/store"
@@ -414,6 +415,16 @@ llm_gemini:
 	}
 	if dep.Properties["model"] != "gemini/gemini-3.1" {
 		t.Fatalf("unexpected provider properties: %#v", dep.Properties)
+	}
+	if _, found := guildSpec.Agents[0].Properties["_forge_dependency_profiles"]; found {
+		t.Fatal("forge scheduling metadata must not leak into agent properties")
+	}
+	persistedAgent, err := db.GetAgent(created.ID, "research_agent")
+	if err != nil {
+		t.Fatalf("failed to load persisted agent: %v", err)
+	}
+	if !reflect.DeepEqual([]string(persistedAgent.DependencyProfiles), []string{"llm_gemini"}) {
+		t.Fatalf("unexpected persisted dependency profiles: %#v", persistedAgent.DependencyProfiles)
 	}
 }
 

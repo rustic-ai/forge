@@ -86,7 +86,7 @@ func TestLaunchPreparationDeduplicatesEnvironmentsAndPinsAgents(t *testing.T) {
 	scheduler.GlobalNodeRegistry.RegisterWithCapabilities(
 		"node-1",
 		scheduler.ResourceCapacity{CPUs: 8, Memory: 8192},
-		nil,
+		[]string{"llm_ready"},
 		[]string{protocol.RuntimePreparationV1Capability},
 	)
 
@@ -104,7 +104,12 @@ func TestLaunchPreparationDeduplicatesEnvironmentsAndPinsAgents(t *testing.T) {
 			{ID: "worker-2", ClassName: "test.Worker"},
 		},
 	}
-	record, created, err := server.createPreparationRecord("blueprint", request, spec)
+	record, created, err := server.createPreparationRecord(
+		"blueprint",
+		request,
+		spec,
+		map[string][]string{"worker-1": {"llm_ready"}, "worker-2": {"llm_ready"}},
+	)
 	if err != nil || !created {
 		t.Fatalf("create preparation: created=%v err=%v", created, err)
 	}

@@ -90,6 +90,7 @@ type AgentModel struct {
 	ListenToDefaultTopic   bool
 	ActOnlyWhenTagged      bool
 	DependencyMap          JSONB           `gorm:"type:jsonb"`
+	DependencyProfiles     JSONBStringList `gorm:"type:jsonb"`
 	AdditionalDependencies JSONBStringList `gorm:"type:jsonb"`
 	ForgeExtraDeps         JSONBStringList `gorm:"type:jsonb"`
 	Predicates             JSONB           `gorm:"type:jsonb"`
@@ -108,6 +109,7 @@ func (a *AgentModel) normalizeDefaults() {
 	ensureJSONB(&a.Properties)
 	ensureJSONBStringList(&a.AdditionalTopics)
 	ensureJSONB(&a.DependencyMap)
+	ensureJSONBStringList(&a.DependencyProfiles)
 	ensureJSONBStringList(&a.AdditionalDependencies)
 	ensureJSONBStringList(&a.ForgeExtraDeps)
 	ensureJSONB(&a.Predicates)

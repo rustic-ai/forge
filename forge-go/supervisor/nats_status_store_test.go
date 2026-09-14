@@ -2,6 +2,7 @@ package supervisor
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 	"time"
 
@@ -46,13 +47,15 @@ func TestNATSAgentStatusStore_WriteGet(t *testing.T) {
 	assert.Nil(t, status)
 
 	// Write and get back
-	err = store.WriteStatus(ctx, guildID, agentID, &AgentStatusJSON{
+	writtenStatus := &AgentStatusJSON{
 		State:     "running",
 		NodeID:    "node-1",
 		PID:       1234,
 		Timestamp: time.Now(),
-	}, 30*time.Second)
+	}
+	err = store.WriteStatus(ctx, guildID, agentID, writtenStatus, 30*time.Second)
 	require.NoError(t, err)
+	assert.Nil(t, writtenStatus.ExpiresAt, "WriteStatus must not mutate its caller's status")
 
 	status, err = store.GetStatus(ctx, guildID, agentID)
 	require.NoError(t, err)
@@ -60,6 +63,8 @@ func TestNATSAgentStatusStore_WriteGet(t *testing.T) {
 	assert.Equal(t, "running", status.State)
 	assert.Equal(t, "node-1", status.NodeID)
 	assert.Equal(t, 1234, status.PID)
+	require.NotNil(t, status.ExpiresAt)
+	assert.WithinDuration(t, time.Now().Add(30*time.Second), *status.ExpiresAt, time.Second)
 }
 
 func TestNATSAgentStatusStore_Refresh(t *testing.T) {
@@ -69,18 +74,82 @@ func TestNATSAgentStatusStore_Refresh(t *testing.T) {
 
 	ctx := context.Background()
 	guildID, agentID := "guild-refresh", "agent-refresh"
+	now := time.Now()
+	store.now = func() time.Time { return now }
 
-	err = store.WriteStatus(ctx, guildID, agentID, &AgentStatusJSON{State: "running", Timestamp: time.Now()}, 30*time.Second)
+	err = store.WriteStatus(ctx, guildID, agentID, &AgentStatusJSON{State: "running", Timestamp: time.Now()}, 80*time.Millisecond)
 	require.NoError(t, err)
 
-	// Refresh should not error and status should remain
-	err = store.RefreshStatus(ctx, guildID, agentID, 30*time.Second)
+	now = now.Add(40 * time.Millisecond)
+
+	// Refresh should renew the lease and status should remain beyond the original expiry.
+	err = store.RefreshStatus(ctx, guildID, agentID, 100*time.Millisecond)
 	require.NoError(t, err)
+	now = now.Add(50 * time.Millisecond)
 
 	status, err := store.GetStatus(ctx, guildID, agentID)
 	require.NoError(t, err)
 	require.NotNil(t, status)
 	assert.Equal(t, "running", status.State)
+}
+
+func TestNATSAgentStatusStore_ExpiredLeaseIsAbsent(t *testing.T) {
+	nc := startNATSForSupervisor(t)
+	store, err := NewNATSAgentStatusStore(nc)
+	require.NoError(t, err)
+
+	ctx := context.Background()
+	guildID, agentID := "guild-expired", "agent-expired"
+	now := time.Now()
+	store.now = func() time.Time { return now }
+	require.NoError(t, store.WriteStatus(ctx, guildID, agentID, &AgentStatusJSON{
+		State: "running", Timestamp: time.Now(),
+	}, 20*time.Millisecond))
+	now = now.Add(21 * time.Millisecond)
+	require.NoError(t, store.RefreshStatus(ctx, guildID, agentID, 30*time.Second))
+
+	status, err := store.GetStatus(ctx, guildID, agentID)
+	require.NoError(t, err)
+	assert.Nil(t, status)
+}
+
+func TestNATSAgentStatusStore_StatusWithoutLeaseIsNotLive(t *testing.T) {
+	nc := startNATSForSupervisor(t)
+	store, err := NewNATSAgentStatusStore(nc)
+	require.NoError(t, err)
+
+	ctx := context.Background()
+	guildID, agentID := "guild-unleased", "agent-unleased"
+	raw, err := json.Marshal(&AgentStatusJSON{State: "running", Timestamp: time.Now()})
+	require.NoError(t, err)
+	_, err = store.kv.Put(statusKVKey(guildID, agentID), raw)
+	require.NoError(t, err)
+
+	status, err := store.GetStatus(ctx, guildID, agentID)
+	require.NoError(t, err)
+	assert.Nil(t, status)
+}
+
+func TestNATSAgentStatusStore_ExpiredLeaseDoesNotSurviveStoreRestart(t *testing.T) {
+	nc := startNATSForSupervisor(t)
+	writer, err := NewNATSAgentStatusStore(nc)
+	require.NoError(t, err)
+
+	ctx := context.Background()
+	guildID, agentID := "guild-restart", "agent-restart"
+	now := time.Now()
+	writer.now = func() time.Time { return now }
+	require.NoError(t, writer.WriteStatus(ctx, guildID, agentID, &AgentStatusJSON{
+		State: "running", Timestamp: time.Now(),
+	}, 20*time.Millisecond))
+	now = now.Add(21 * time.Millisecond)
+
+	reader, err := NewNATSAgentStatusStore(nc)
+	require.NoError(t, err)
+	reader.now = func() time.Time { return now }
+	status, err := reader.GetStatus(ctx, guildID, agentID)
+	require.NoError(t, err)
+	assert.Nil(t, status)
 }
 
 func TestNATSAgentStatusStore_RefreshNotFound(t *testing.T) {

@@ -12,13 +12,18 @@ import (
 	"github.com/rustic-ai/forge/forge-go/protocol"
 )
 
+type materializedBlueprintLaunch struct {
+	Spec               *protocol.GuildSpec
+	DependencyProfiles map[string][]string
+}
+
 // materializeBlueprintLaunch is the only interpretation of a launch request.
 // Preflight and launch both use it so the checked plan is the persisted plan.
 func materializeBlueprintLaunch(
 	s store.Store,
 	blueprint *store.Blueprint,
 	req LaunchGuildFromBlueprintRequest,
-) (*protocol.GuildSpec, error) {
+) (*materializedBlueprintLaunch, error) {
 	specMap := map[string]interface{}{}
 	data, err := json.Marshal(blueprint.Spec)
 	if err != nil {
@@ -73,13 +78,17 @@ func materializeBlueprintLaunch(
 	if req.Description != nil {
 		guildSpec.Description = *req.Description
 	}
-	if err := materializeBlueprintDependencySelections(
+	dependencyProfiles, err := materializeBlueprintDependencySelections(
 		s, blueprint, &guildSpec, guildSpec.Configuration, dependencyConfigPath(),
-	); err != nil {
+	)
+	if err != nil {
 		return nil, fmt.Errorf("invalid dependency selection: %w", err)
 	}
 	guildSpec.Normalize()
-	return &guildSpec, nil
+	return &materializedBlueprintLaunch{
+		Spec:               &guildSpec,
+		DependencyProfiles: dependencyProfiles,
+	}, nil
 }
 
 func assignStableBlueprintAgentIDs(blueprint *store.Blueprint, spec map[string]interface{}) {

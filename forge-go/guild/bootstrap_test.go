@@ -168,6 +168,28 @@ func TestBuildModels_PreservesAgentBehaviorFlags(t *testing.T) {
 	require.True(t, agents[0].ActOnlyWhenTagged)
 }
 
+func TestBuildModelsWithDependencyProfilesKeepsSchedulingMetadataOutOfAgentProperties(t *testing.T) {
+	spec := &protocol.GuildSpec{
+		ID: "g-profiles", Name: "Guild", Description: "Guild",
+		Agents: []protocol.AgentSpec{{
+			ID: "worker", Name: "Worker", Description: "Worker", ClassName: "test.Worker",
+			Properties: map[string]interface{}{"setting": "value"},
+		}},
+	}
+
+	_, agents := buildModelsWithDependencyProfiles(
+		spec,
+		"org-1",
+		"user-1",
+		map[string][]string{"worker": {"llm_local"}},
+	)
+
+	require.Len(t, agents, 1)
+	require.Equal(t, store.JSONBStringList{"llm_local"}, agents[0].DependencyProfiles)
+	require.Equal(t, store.JSONB{"setting": "value"}, agents[0].Properties)
+	require.NotContains(t, store.ToAgentSpec(&agents[0]).Properties, "_forge_dependency_profiles")
+}
+
 func TestNormalizeRuntimeSpecIDs_AssignsGuildScopedDefaults(t *testing.T) {
 	spec := &protocol.GuildSpec{
 		Name:        "Guild",

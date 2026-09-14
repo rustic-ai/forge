@@ -109,13 +109,17 @@ func TestStartServer_EnrichesMessagingConfigForNodeDispatch(t *testing.T) {
 	_ = nResp.Body.Close()
 
 	spawnReq := protocol.SpawnRequest{
-		RequestID:      "dispatch-spawn-1",
-		OrganizationID: "org-1",
-		GuildID:        createdGuildID,
+		RequestID:          "dispatch-spawn-1",
+		OrganizationID:     "org-1",
+		GuildID:            createdGuildID,
+		DependencyProfiles: []string{"caller-supplied-profile"},
 		AgentSpec: protocol.AgentSpec{
 			ID:        "echo-agent",
-			Name:      "Echo Agent",
-			ClassName: "rustic_ai.core.agents.testutils.echo_agent.EchoAgent",
+			Name:      "Caller-supplied name",
+			ClassName: "caller.supplied.Agent",
+			Properties: protocol.JSONB{
+				"_forge_dependency_profiles": []interface{}{"caller-supplied-profile"},
+			},
 		},
 		ClientProperties: protocol.JSONB{
 			"organization_id": "org-1",
@@ -147,6 +151,10 @@ func TestStartServer_EnrichesMessagingConfigForNodeDispatch(t *testing.T) {
 		require.NoError(t, json.Unmarshal(wrapper.Payload, &dispatched))
 		if dispatched.AgentSpec.ID == "echo-agent" {
 			foundEcho = true
+			assert.Empty(t, dispatched.DependencyProfiles, "caller-supplied dependency profiles must be replaced by persisted metadata")
+			assert.Equal(t, "Echo Agent", dispatched.AgentSpec.Name)
+			assert.Equal(t, "rustic_ai.core.agents.testutils.echo_agent.EchoAgent", dispatched.AgentSpec.ClassName)
+			assert.NotContains(t, dispatched.AgentSpec.Properties, "_forge_dependency_profiles")
 			if assert.NotNil(t, dispatched.MessagingConfig) {
 				assert.NotEmpty(t, dispatched.MessagingConfig.BackendModule)
 				assert.NotEmpty(t, dispatched.MessagingConfig.BackendClass)

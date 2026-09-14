@@ -125,8 +125,9 @@ class GuildManagerAgent(Agent[GuildManagerAgentProps]):
         if self.guild is None:
             raise RuntimeError("Guild is not initialized")
 
-        self.guild.launch_agent(agent_spec)
-        self.metastore.ensure_agent(self.guild_id, agent_spec)
+        ensure_response = self.metastore.ensure_agent(self.guild_id, agent_spec)
+        if ensure_response.get("created", True):
+            self.guild.launch_agent(agent_spec)
 
         self.agent_health[agent_spec.id] = Heartbeat(
             checktime=datetime.now(),
