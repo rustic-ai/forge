@@ -24,7 +24,7 @@ logger = logging.getLogger(__name__)
 CONTROL_QUEUE = "forge:control:requests"
 _CTRL_RESPONSE_STREAM = "CTRL_RESPONSES"
 _AGENT_STATUS_KV = "agent-status"
-_DEFAULT_ACCEPTED_WARMUP_SECONDS = 5.0
+_DEFAULT_ACCEPTED_WARMUP_SECONDS = 0.1
 
 
 def _ctrl_sanitize(name: str) -> str:

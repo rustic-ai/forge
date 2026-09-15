@@ -387,3 +387,20 @@ def test_nats_backend_does_not_inherit_redis_config(nats_engine):
 
     # redis_client must NOT have been injected into the NATS messaging config
     assert "redis_client" not in cfg.backend_config
+
+
+@pytest.mark.parametrize("override, expected", [(None, 0.1), ("0.25", 0.25), ("0", 0)])
+def test_accepted_warmup_default_and_override(
+    mock_redis, monkeypatch, override, expected
+):
+    monkeypatch.delenv("FORGE_AGENT_ACCEPTED_WARMUP_SECONDS", raising=False)
+    if override is not None:
+        monkeypatch.setenv("FORGE_AGENT_ACCEPTED_WARMUP_SECONDS", override)
+    with patch("rustic_ai.forge.execution_engine.Redis", return_value=mock_redis):
+        engine = ForgeExecutionEngine(guild_id="guild-1", organization_id="org-1")
+    with patch("rustic_ai.forge.execution_engine.time.sleep") as sleep:
+        engine._wait_for_initial_warmup()
+        if expected:
+            sleep.assert_called_once_with(expected)
+        else:
+            sleep.assert_not_called()

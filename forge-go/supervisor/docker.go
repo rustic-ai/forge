@@ -1,7 +1,6 @@
 package supervisor
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -536,19 +535,9 @@ func (d *DockerSupervisor) streamLogs(ctx context.Context, guildID, agentID, con
 	stdoutReader, stdoutWriter := io.Pipe()
 	stderrReader, stderrWriter := io.Pipe()
 
-	go func() {
-		scanner := bufio.NewScanner(stdoutReader)
-		for scanner.Scan() {
-			logger.Info(scanner.Text(), "source", "agent_stdout")
-		}
-	}()
+	go drainAgentOutput(stdoutReader, logger, slog.LevelInfo, "agent_stdout")
 
-	go func() {
-		scanner := bufio.NewScanner(stderrReader)
-		for scanner.Scan() {
-			logger.Error(scanner.Text(), "source", "agent_stderr")
-		}
-	}()
+	go drainAgentOutput(stderrReader, logger, slog.LevelError, "agent_stderr")
 
 	_, _ = stdcopy.StdCopy(stdoutWriter, stderrWriter, out)
 	_ = stdoutWriter.Close()

@@ -3,7 +3,6 @@
 package supervisor
 
 import (
-	"bufio"
 	"context"
 	"fmt"
 	"log/slog"
@@ -242,18 +241,8 @@ func (p *BubblewrapSupervisor) startProcess(ctx context.Context, guildID string,
 
 	logger := slog.With("agent_id", agent.ID, "guild_id", guildID, "node_id", "local-node", "supervisor", "bwrap")
 
-	go func() {
-		scanner := bufio.NewScanner(stdoutPipe)
-		for scanner.Scan() {
-			logger.Info(scanner.Text(), "source", "agent_stdout")
-		}
-	}()
-	go func() {
-		scanner := bufio.NewScanner(stderrPipe)
-		for scanner.Scan() {
-			logger.Error(scanner.Text(), "source", "agent_stderr")
-		}
-	}()
+	go drainAgentOutput(stdoutPipe, logger, slog.LevelInfo, "agent_stdout")
+	go drainAgentOutput(stderrPipe, logger, slog.LevelError, "agent_stderr")
 
 	_ = applyResourceLimits(cmd.Process.Pid, agentSpec)
 
