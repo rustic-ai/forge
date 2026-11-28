@@ -97,9 +97,14 @@ func TestRaftElector_Failover(t *testing.T) {
 		}
 	})
 
-	// Do not kill the initial seed leader until all three nodes are committed
-	// as voters. Leadership can appear before gossip reconciliation finishes;
+	// Do not kill the initial seed leader until every node knows all three
+	// voters. Leadership can appear before gossip reconciliation finishes;
 	// killing the sole voter in that window leaves no quorum for failover.
+	// Checking only the leader is not enough either: a membership change is
+	// committed once a majority has it, so one follower can still hold the
+	// older configuration. Raft nodes refuse votes from candidates outside
+	// their own configuration, so after the leader goes, that follower would
+	// reject the up-to-date one and no new leader could be elected.
 	require.Eventually(t, func() bool {
 		leaderIdx = -1
 		for i, e := range electors {
@@ -114,18 +119,23 @@ func TestRaftElector_Failover(t *testing.T) {
 			return false
 		}
 
-		future := electors[leaderIdx].raftNode.GetConfiguration()
-		if future.Error() != nil {
-			return false
-		}
-		voterCount := 0
-		for _, server := range future.Configuration().Servers {
-			if server.Suffrage == raft.Voter {
-				voterCount++
+		for _, e := range electors {
+			future := e.raftNode.GetConfiguration()
+			if future.Error() != nil {
+				return false
+			}
+			voterCount := 0
+			for _, server := range future.Configuration().Servers {
+				if server.Suffrage == raft.Voter {
+					voterCount++
+				}
+			}
+			if voterCount != len(electors) {
+				return false
 			}
 		}
-		return voterCount == len(electors)
-	}, 20*time.Second, 100*time.Millisecond, "cluster did not commit all voters")
+		return true
+	}, 20*time.Second, 100*time.Millisecond, "not every node has all voters in its configuration")
 
 	// Kill the leader
 	electors[leaderIdx].Close()
