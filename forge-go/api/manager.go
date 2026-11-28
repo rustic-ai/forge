@@ -246,7 +246,30 @@ func (s *Server) HandleManagerEnsureAgent(w http.ResponseWriter, r *http.Request
 		appendAgentProfileKey(&spec, profileKey)
 	}
 
+	isManager := isGuildManagerAgent(guildID, &spec)
+	if isManager {
+		spec.Properties = withoutManagerCredentials(spec.Properties)
+	}
+
 	if existing, err := s.store.GetAgent(guildID, spec.ID); err == nil {
+		if isManager {
+			// The guild manager's spec carries this run's manager API address
+			// and the guild spec it was spawned with, so it changes on every
+			// relaunch. Forge owns that row: keep it current instead of
+			// rejecting the manager, keeping its place and status.
+			model := store.FromAgentSpec(&spec, guildID)
+			model.Position = existing.Position
+			model.Status = existing.Status
+			if err := s.store.UpdateAgent(model); err != nil {
+				ReplyError(w, http.StatusInternalServerError, "failed to update agent")
+				return
+			}
+			ReplyJSON(w, http.StatusOK, EnsureAgentResponse{
+				AgentID: spec.ID,
+				Created: false,
+			})
+			return
+		}
 		if !agentSpecsEquivalent(store.ToAgentSpec(existing), &spec) {
 			ReplyError(w, http.StatusConflict, "agent id already exists with a different specification")
 			return
@@ -269,6 +292,28 @@ func (s *Server) HandleManagerEnsureAgent(w http.ResponseWriter, r *http.Request
 		AgentID: spec.ID,
 		Created: true,
 	})
+}
+
+// isGuildManagerAgent reports whether spec is the guild's own manager agent.
+func isGuildManagerAgent(guildID string, spec *protocol.AgentSpec) bool {
+	return spec.ID == guildID+"#manager_agent" && spec.ClassName == guild.GuildManagerClassName
+}
+
+// withoutManagerCredentials returns the manager agent's properties without
+// its manager API token. The stored row is readable through the guild API,
+// and every spawn passes the token from Forge's environment, so it is never
+// stored.
+func withoutManagerCredentials(properties map[string]interface{}) map[string]interface{} {
+	if _, ok := properties["manager_api_token"]; !ok {
+		return properties
+	}
+	stored := make(map[string]interface{}, len(properties)-1)
+	for key, value := range properties {
+		if key != "manager_api_token" {
+			stored[key] = value
+		}
+	}
+	return stored
 }
 
 func agentSpecsEquivalent(left, right *protocol.AgentSpec) bool {

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/rustic-ai/forge/forge-go/guild"
 	"github.com/rustic-ai/forge/forge-go/guild/store"
 	"github.com/rustic-ai/forge/forge-go/protocol"
 	"github.com/stretchr/testify/assert"
@@ -458,3 +459,98 @@ func TestManagerEnsureGuild_CreatesWithGCSFilesystemGlobalRoot(t *testing.T) {
 }
 
 func strPtr(v string) *string { return &v }
+
+func ensureAgent(t *testing.T, ts *httptest.Server, guildID string, spec protocol.AgentSpec) (int, EnsureAgentResponse) {
+	t.Helper()
+	resp := jsonRequest(t, http.MethodPost, ts.URL+"/manager/guilds/"+guildID+"/agents/ensure",
+		EnsureAgentRequest{Version: "1", AgentSpec: &spec}, nil)
+	defer func() { _ = resp.Body.Close() }()
+	var payload EnsureAgentResponse
+	if resp.StatusCode < 300 {
+		require.NoError(t, json.NewDecoder(resp.Body).Decode(&payload))
+	}
+	return resp.StatusCode, payload
+}
+
+func managerAgentSpec(guildID, baseURL string) protocol.AgentSpec {
+	return protocol.AgentSpec{
+		ID:          guildID + "#manager_agent",
+		Name:        "G Manager",
+		Description: "System agent for guild lifecycle orchestration",
+		ClassName:   guild.GuildManagerClassName,
+		Properties: map[string]interface{}{
+			"manager_api_base_url": baseURL,
+			"manager_api_token":    "secret-token",
+			"organization_id":      "org-1",
+		},
+	}
+}
+
+// A relaunched guild manager has a new manager API address and guild spec,
+// so ensuring its row again must refresh it rather than conflict.
+func TestManagerEnsureAgent_RefreshesGuildManagerRow(t *testing.T) {
+	ts, db := newManagerTestServer(t)
+	const guildID = "g-manager-refresh"
+	spec := &protocol.GuildSpec{
+		ID: guildID, Name: "G", Description: "d",
+		Agents: []protocol.AgentSpec{{ID: guildID + "#a-0", Name: "Echo", Description: "echo", ClassName: "test.Echo"}},
+	}
+	resp := jsonRequest(t, http.MethodPost, ts.URL+"/manager/guilds/ensure",
+		EnsureGuildRequest{GuildSpec: spec, OrganizationID: "org-1", CreatedBy: "user-1"}, nil)
+	_ = resp.Body.Close()
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+
+	status, created := ensureAgent(t, ts, guildID, managerAgentSpec(guildID, "http://127.0.0.1:51313"))
+	require.Equal(t, http.StatusCreated, status)
+	require.True(t, created.Created)
+
+	stored, err := db.GetAgent(guildID, guildID+"#manager_agent")
+	require.NoError(t, err)
+	assert.NotContains(t, stored.Properties, "manager_api_token")
+	assert.NotContains(t, string(stored.SpecData), "secret-token")
+	position := stored.Position
+	require.NoError(t, db.UpdateAgentStatus(guildID, stored.ID, store.AgentStatusRunning))
+
+	status, refreshed := ensureAgent(t, ts, guildID, managerAgentSpec(guildID, "http://127.0.0.1:51733"))
+	require.Equal(t, http.StatusOK, status)
+	assert.False(t, refreshed.Created)
+	assert.Equal(t, guildID+"#manager_agent", refreshed.AgentID)
+
+	stored, err = db.GetAgent(guildID, guildID+"#manager_agent")
+	require.NoError(t, err)
+	assert.Equal(t, "http://127.0.0.1:51733", stored.Properties["manager_api_base_url"])
+	assert.Contains(t, string(stored.SpecData), "51733")
+	assert.NotContains(t, stored.Properties, "manager_api_token")
+	assert.NotContains(t, string(stored.SpecData), "secret-token")
+	assert.Equal(t, position, stored.Position)
+	assert.Equal(t, store.AgentStatusRunning, stored.Status)
+}
+
+// Only the guild's own manager may replace its row; any other agent ID that
+// is reused with a different spec is still a conflict.
+func TestManagerEnsureAgent_RejectsChangedSpecForOtherAgents(t *testing.T) {
+	ts, _ := newManagerTestServer(t)
+	const guildID = "g-manager-conflict"
+	resp := jsonRequest(t, http.MethodPost, ts.URL+"/manager/guilds/ensure",
+		EnsureGuildRequest{GuildSpec: &protocol.GuildSpec{ID: guildID, Name: "G", Description: "d"}, OrganizationID: "org-1", CreatedBy: "user-1"}, nil)
+	_ = resp.Body.Close()
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+
+	agent := protocol.AgentSpec{ID: guildID + "#a-1", Name: "A1", Description: "d", ClassName: "test.Agent",
+		Properties: map[string]interface{}{"mode": "one"}}
+	status, _ := ensureAgent(t, ts, guildID, agent)
+	require.Equal(t, http.StatusCreated, status)
+	status, _ = ensureAgent(t, ts, guildID, agent)
+	require.Equal(t, http.StatusOK, status)
+	agent.Properties = map[string]interface{}{"mode": "two"}
+	status, _ = ensureAgent(t, ts, guildID, agent)
+	assert.Equal(t, http.StatusConflict, status)
+
+	impostor := managerAgentSpec(guildID, "http://127.0.0.1:1")
+	impostor.ClassName = "test.NotTheManager"
+	status, _ = ensureAgent(t, ts, guildID, impostor)
+	require.Equal(t, http.StatusCreated, status)
+	impostor.Properties["manager_api_base_url"] = "http://127.0.0.1:2"
+	status, _ = ensureAgent(t, ts, guildID, impostor)
+	assert.Equal(t, http.StatusConflict, status)
+}

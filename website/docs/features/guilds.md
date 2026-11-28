@@ -142,13 +142,15 @@ func Bootstrap(ctx, db, pusher, infraPublisher, spec *protocol.GuildSpec, orgID,
 
 Step by step:
 
-1. **`applyDefaults`** — fills in execution engine and messaging if unset.
-2. **Merge dependencies** — forge-home's `agent-dependencies.yaml`, then the conf path, added only where the spec doesn't already define a key.
-3. **`ApplyFilesystemGlobalRoot`** — rewrites filesystem dependency `path_base`/protocol at both guild and agent level when `FORGE_FILESYSTEM_GLOBAL_ROOT` is set. It enforces path-traversal protection and bucket/scheme matching for `file`, `s3`, and `gs`/`gcs` roots, and confirms containment within the root.
-4. **`buildModels`** — converts the spec into a `GuildModel` plus `AgentModel` rows. If `FORGE_STATIC_GUILD_ID` is set, that value is used as the guild ID; otherwise `spec.ID` or a generated short UUID. Empty or default `a-N` agent IDs are rewritten to `guildID#a-N`.
-5. **`applyStateManagerConfig`** — auto-derives `state_manager_config` only when `state_manager` names `DiskCacheStateManager` and no config is already set, pointing `cache_dir` at `ForgeHome/state_stores/orgID/guildID`.
-6. **`db.CreateGuildWithAgents`** — persists `GuildModel` and `AgentModel` rows with guild status `requested` and every agent status `not_launched`.
-7. **`EnqueueGuildManagerSpawn`** — pushes a `SpawnRequest` for the `GuildManagerAgent` onto the control queue.
+1. **Guild ID** — if `FORGE_STATIC_GUILD_ID` is set, that value becomes the guild ID; otherwise `spec.ID`, or a generated short UUID.
+2. **`applyDefaults`** — fills in execution engine and messaging if unset.
+3. **Merge dependencies** — forge-home's `agent-dependencies.yaml`, then the conf path, added only where the spec doesn't already define a key.
+4. **`ApplyFilesystemGlobalRoot`** — rewrites filesystem dependency `path_base`/protocol at both guild and agent level when `FORGE_FILESYSTEM_GLOBAL_ROOT` is set. It enforces path-traversal protection and bucket/scheme matching for `file`, `s3`, and `gs`/`gcs` roots, and confirms containment within the root.
+5. **Agent IDs** — empty or default `a-N` agent IDs are rewritten to `guildID#a-N`.
+6. **`applyStateManagerConfig`** — auto-derives `state_manager_config` only when `state_manager` names `DiskCacheStateManager` and no config is already set, pointing `cache_dir` at `ForgeHome/state_stores/orgID/guildID`.
+7. **`buildModels`** — converts the finished spec into a `GuildModel` plus `AgentModel` rows with the same mapper every other save path uses, so agents and routes keep their spec order and each row keeps its full spec.
+8. **`db.CreateGuildWithAgents`** — persists `GuildModel` and `AgentModel` rows with guild status `requested` and every agent status `not_launched`.
+9. **`EnqueueGuildManagerSpawn`** — pushes a `SpawnRequest` for the `GuildManagerAgent` onto the control queue.
 
 ```mermaid
 sequenceDiagram
@@ -188,7 +190,7 @@ spawnReq := protocol.SpawnRequest{
 }
 ```
 
-`GuildManagerClassName` is `rustic_ai.forge.agents.system.guild_manager_agent.GuildManagerAgent`. The GMA's `Properties` carry `guild_spec`, `manager_api_base_url` (`FORGE_MANAGER_API_BASE_URL`, default `http://127.0.0.1:9090`), `organization_id`, and `manager_api_token`. It listens on `system_topic`, `heartbeat_topic`, and `guild_status_topic` rather than the default topic, and drives the rest of the launch — including the round trip back into Go via `POST /manager/guilds/ensure` (`HandleManagerEnsureGuild`) and spawning child agents through `ForgeExecutionEngine`.
+`GuildManagerClassName` is `rustic_ai.forge.agents.system.guild_manager_agent.GuildManagerAgent`. The GMA's `Properties` carry `guild_spec`, `manager_api_base_url` (`FORGE_MANAGER_API_BASE_URL`, default `http://127.0.0.1:9090`), `organization_id`, and `manager_api_token`. The GMA registers its own agent row through `POST /manager/guilds/{guild_id}/agents/ensure`; because its address and guild spec change between runs, Forge refreshes that row on each relaunch instead of treating the new spec as a conflict, and never stores `manager_api_token` in it. Any other agent that reuses an ID with a different spec gets `409`. It listens on `system_topic`, `heartbeat_topic`, and `guild_status_topic` rather than the default topic, and drives the rest of the launch — including the round trip back into Go via `POST /manager/guilds/ensure` (`HandleManagerEnsureGuild`) and spawning child agents through `ForgeExecutionEngine`.
 
 ## The persisted spec is canonical
 

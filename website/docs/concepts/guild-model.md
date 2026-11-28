@@ -166,7 +166,7 @@ Three environment-driven behaviors happen inside `Bootstrap`, in this order:
 
 **2. State-manager config derivation.** `applyStateManagerConfig` only kicks in when `state_manager` names `DiskCacheStateManager` and `state_manager_config` is unset. In that case it derives `cache_dir` as `ForgeHome/state_stores/<organization_id>/<guildID>` automatically — no manual path bookkeeping required.
 
-**3. Static guild ID override.** If `FORGE_STATIC_GUILD_ID` is set, `buildModels` forces that value as the guild ID regardless of `spec.ID`. Otherwise it uses `spec.ID` if present, or generates a short UUID. This exists for environments (tests, single-tenant deployments) that need a deterministic guild ID rather than an authored or generated one.
+**3. Static guild ID override.** If `FORGE_STATIC_GUILD_ID` is set, `Bootstrap` forces that value as the guild ID regardless of `spec.ID`, before anything else is derived from the ID. Otherwise it uses `spec.ID` if present, or generates a short UUID. This exists for environments (tests, single-tenant deployments) that need a deterministic guild ID rather than an authored or generated one.
 
 Agent IDs are normalized the same pass: empty or placeholder `a-N` agent IDs are rewritten to `guildID#a-N`, and the system manager agent always gets `guildID#manager_agent`.
 
