@@ -18,7 +18,7 @@ the rustic-ui frontend.
 ## Prerequisites
 
 - Python 3.13+ (auto-detected from pyenv or system)
-- Go 1.25+ (for building; see `forge-go/go.mod`)
+- Go 1.27+ (for building; see `forge-go/go.mod`)
 - Redis or NATS backend
 
 ## Installation

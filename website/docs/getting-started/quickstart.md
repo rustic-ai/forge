@@ -18,7 +18,7 @@ There's no separate broker to install, no external database to provision, and no
 
 ## Prerequisites
 
-- Go 1.25+ toolchain if you're building from source (`make build` in `forge-go/`)
+- Go 1.27+ toolchain if you're building from source (`make build` in `forge-go/`)
 - Python 3.13, with `uv`/`uvx` on `PATH` — agents run as spawned Python processes via `uvx`
 - A local checkout of `forge-python` (or the path to wherever the package lives), since `FORGE_PYTHON_PKG` must point at it
 - Free ports: **3001** (HTTP API in this example), **6379** (embedded Redis default), and **3000** (if you're following the LOCAL_DEBUG runbook through to the Rustic UI)

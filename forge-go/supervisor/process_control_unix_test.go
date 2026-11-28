@@ -43,7 +43,7 @@ func TestGracefulSignalTargetsLauncherBeforeForcedProcessGroupKill(t *testing.T)
 	signalUnixProcessTree(cmd.Process.Pid, pgid, []int{childPID}, syscall.SIGTERM)
 	require.Eventually(t, func() bool {
 		select {
-		case <-waitDone:
+		case <-waitDone: //nolint:errcheck // exit status after the signal is expected
 			return true
 		default:
 			return false

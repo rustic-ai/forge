@@ -223,10 +223,10 @@ func startSingleProcessForgeServer(t *testing.T, binPath, forgeRoot string, nats
 	t.Cleanup(func() {
 		_ = syscall.Kill(pid, syscall.SIGTERM)
 		select {
-		case <-waitDone:
+		case <-waitDone: //nolint:errcheck // exit status after SIGTERM is expected; only timing matters
 		case <-time.After(25 * time.Second):
 			_ = syscall.Kill(-pid, syscall.SIGKILL)
-			<-waitDone
+			<-waitDone //nolint:errcheck // killed on purpose
 			t.Errorf("forge server did not complete graceful shutdown")
 		}
 		for _, processGroup := range server.agentProcessGroups {

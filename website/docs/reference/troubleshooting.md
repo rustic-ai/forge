@@ -87,7 +87,7 @@ See [Scheduler & Reconciler](../concepts/placement-reconciliation/) for the full
     export FORGE_PYTHON_PKG=/absolute/path/to/forge-python
     ```
 
-- **`uvx` not on PATH.** Prerequisites are Go 1.25+, Python 3.13, and `uv`/`uvx` on PATH (Docker is also required for some integration/e2e paths). Confirm with:
+- **`uvx` not on PATH.** Prerequisites are Go 1.27+, Python 3.13, and `uv`/`uvx` on PATH (Docker is also required for some integration/e2e paths). Confirm with:
 
     ```bash
     command -v uvx || echo "uvx not found on PATH"
