@@ -19,7 +19,7 @@ import "github.com/rustic-ai/forge/forge-go/<package>"
 
 ## Prerequisites
 
-- Go `1.25+`
+- Go `1.27+`
 - Python `3.13`
 - `uv`
 - `uvx` available on PATH

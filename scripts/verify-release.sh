@@ -57,14 +57,14 @@ version_entries=("forge-go:$go_project_version")
 
 if [[ "$verification_mode" == "all" || "$verification_mode" == "checks" ]]; then
   uv_version="$(uv --version | awk '{print $2}')"
-  if [[ "$uv_version" != "0.12.9" ]]; then
-    echo "Expected uv 0.12.9, found $uv_version" >&2
+  if [[ "$uv_version" != "0.13.10" ]]; then
+    echo "Expected uv 0.13.10, found $uv_version" >&2
     exit 1
   fi
 
   golangci_version="$(golangci-lint --version)"
-  if [[ "$golangci_version" != *"version 2.13.1"* ]]; then
-    echo "Expected golangci-lint 2.13.1, found: $golangci_version" >&2
+  if [[ "$golangci_version" != *"version 2.15.0"* ]]; then
+    echo "Expected golangci-lint 2.15.0, found: $golangci_version" >&2
     exit 1
   fi
 
@@ -92,8 +92,8 @@ fi
 
 if [[ "$verification_mode" == "all" || "$verification_mode" == "package" ]]; then
   goreleaser_version="$(goreleaser --version)"
-  if [[ "$goreleaser_version" != *"v2.14.3"* ]]; then
-    echo "Expected GoReleaser 2.14.3" >&2
+  if [[ "$goreleaser_version" != *"v2.20.3"* ]]; then
+    echo "Expected GoReleaser 2.20.3" >&2
     echo "$goreleaser_version" >&2
     exit 1
   fi
