@@ -190,7 +190,7 @@ spawnReq := protocol.SpawnRequest{
 }
 ```
 
-`GuildManagerClassName` is `rustic_ai.forge.agents.system.guild_manager_agent.GuildManagerAgent`. The GMA's `Properties` carry `guild_spec`, `manager_api_base_url` (`FORGE_MANAGER_API_BASE_URL`, default `http://127.0.0.1:9090`), `organization_id`, and `manager_api_token`. It listens on `system_topic`, `heartbeat_topic`, and `guild_status_topic` rather than the default topic, and drives the rest of the launch — including the round trip back into Go via `POST /manager/guilds/ensure` (`HandleManagerEnsureGuild`) and spawning child agents through `ForgeExecutionEngine`.
+`GuildManagerClassName` is `rustic_ai.forge.agents.system.guild_manager_agent.GuildManagerAgent`. The GMA's `Properties` carry `guild_spec`, `manager_api_base_url` (`FORGE_MANAGER_API_BASE_URL`, default `http://127.0.0.1:9090`), `organization_id`, and `manager_api_token`. The GMA registers its own agent row through `POST /manager/guilds/{guild_id}/agents/ensure`; because its address and guild spec change between runs, Forge refreshes that row on each relaunch instead of treating the new spec as a conflict, and never stores `manager_api_token` in it. Any other agent that reuses an ID with a different spec gets `409`. It listens on `system_topic`, `heartbeat_topic`, and `guild_status_topic` rather than the default topic, and drives the rest of the launch — including the round trip back into Go via `POST /manager/guilds/ensure` (`HandleManagerEnsureGuild`) and spawning child agents through `ForgeExecutionEngine`.
 
 ## The persisted spec is canonical
 

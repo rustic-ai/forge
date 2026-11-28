@@ -68,7 +68,7 @@ Records a row in `guilds_relaunch` and re-enqueues the `GuildManagerAgent` spawn
 | POST | `/manager/guilds/ensure` | `HandleManagerEnsureGuild` | Ensure guild exists; body `EnsureGuildRequest{guild_spec, organization_id}` |
 | GET | `/manager/guilds/{guild_id}/spec` | `HandleManagerGetGuildSpec` | Read the persisted spec + status |
 | PATCH | `/manager/guilds/{guild_id}/status` | `HandleManagerUpdateGuildStatus` | Set guild status |
-| POST | `/manager/guilds/{guild_id}/agents/ensure` | `HandleManagerEnsureAgent` | Ensure an agent row (201 created / 200 existing) |
+| POST | `/manager/guilds/{guild_id}/agents/ensure` | `HandleManagerEnsureAgent` | Ensure an agent row (201 created / 200 existing; 409 if the ID exists with a different spec, except the guild manager, whose row is refreshed) |
 | PATCH | `/manager/guilds/{guild_id}/agents/{agent_id}/status` | `HandleManagerUpdateAgentStatus` | Set agent status |
 | POST | `/manager/guilds/{guild_id}/routes` | `HandleManagerAddRoutingRule` | Add a routing rule; returns `{rule_hashid}` |
 | DELETE | `/manager/guilds/{guild_id}/routes/{rule_hashid}` | `HandleManagerRemoveRoutingRule` | Soft-delete a routing rule |
