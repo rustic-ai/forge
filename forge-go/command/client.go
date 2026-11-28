@@ -44,7 +44,7 @@ func init() {
 	ClientCmd.Flags().StringVar(&clientDefaultSupervisor, "default-supervisor", "", "Force a specific supervisor (docker, bwrap) for all agents on this node")
 	ClientCmd.Flags().StringVar(&clientDefaultTransport, "default-agent-transport", "direct", `Default local agent dataplane transport (direct, supervisor-zmq)`)
 	ClientCmd.Flags().StringVar(&clientZMQBridgeMode, "zmq-bridge-mode", "ipc", `ZMQ bridge transport for non-process supervisors: "ipc" or "tcp"`)
-	ClientCmd.Flags().StringVar(&clientUVPython, "uv-python", "", `Python interpreter to pin uv/uvx to when spawning Python agents (e.g. "3.13" or ">=3.13,<3.14"); empty lets uv choose`)
+	ClientCmd.Flags().StringVar(&clientUVPython, "uv-python", "", `Python interpreter to pin uv/uvx to when spawning Python agents (e.g. "3.13" or ">=3.13,<3.14"); defaults to 3.13, the version rusticai-forge supports`)
 	ClientCmd.Flags().StringVar(&clientDependencyPrewarm, "client-dependency-prewarm", "off", `Dependency preparation mode for this client ("off" or "guild")`)
 	ClientCmd.Flags().StringVar(&clientDependencyConfig, "dependency-config", forgepath.DefaultDependencyConfigPath, "Path to dependency map config used to report profile readiness")
 	ClientCmd.Flags().StringVar(&clientSecretProviders, "secret-providers", "keychain", "Ordered runtime secret provider chain (keychain,env,dotenv,file); non-keychain providers are unsafe")

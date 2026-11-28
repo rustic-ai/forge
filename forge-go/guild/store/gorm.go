@@ -309,7 +309,7 @@ func (s *gormStore) CreateGuildWithAgents(guild *GuildModel, agents []AgentModel
 
 func (s *gormStore) GetGuild(id string) (*GuildModel, error) {
 	var guild GuildModel
-	err := s.db.Preload("Agents").Preload("Routes").Where("id = ?", id).First(&guild).Error
+	err := s.db.Preload("Agents", inPositionOrder).Preload("Routes", inPositionOrder).Where("id = ?", id).First(&guild).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, ErrNotFound
@@ -321,7 +321,7 @@ func (s *gormStore) GetGuild(id string) (*GuildModel, error) {
 
 func (s *gormStore) GetGuildByName(name string) (*GuildModel, error) {
 	var guild GuildModel
-	err := s.db.Preload("Agents").Preload("Routes").Where("name = ?", name).First(&guild).Error
+	err := s.db.Preload("Agents", inPositionOrder).Preload("Routes", inPositionOrder).Where("name = ?", name).First(&guild).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, ErrNotFound
@@ -333,7 +333,7 @@ func (s *gormStore) GetGuildByName(name string) (*GuildModel, error) {
 
 func (s *gormStore) ListGuilds() ([]GuildModel, error) {
 	var guilds []GuildModel
-	err := s.db.Preload("Agents").Preload("Routes").Find(&guilds).Error
+	err := s.db.Preload("Agents", inPositionOrder).Preload("Routes", inPositionOrder).Find(&guilds).Error
 	return guilds, err
 }
 
@@ -399,7 +399,33 @@ func (s *gormStore) CreateGuildRelaunch(entry *GuildRelaunchModel) error {
 }
 
 func (s *gormStore) CreateAgent(agent *AgentModel) error {
-	return s.db.Create(agent).Error
+	return s.db.Transaction(func(tx *gorm.DB) error {
+		position, err := nextPosition(tx, &AgentModel{}, agent.GuildID)
+		if err != nil {
+			return err
+		}
+		agent.Position = position
+		return tx.Create(agent).Error
+	})
+}
+
+// nextPosition returns the position after the last agent or route of a guild,
+// so rows added one at a time keep their order, as in rusticai-core.
+func nextPosition(tx *gorm.DB, model interface{}, guildID *string) (int, error) {
+	var last *int
+	if err := tx.Model(model).Where("guild_id = ?", guildID).Select("MAX(position)").Scan(&last).Error; err != nil {
+		return 0, err
+	}
+	if last == nil {
+		return 0, nil
+	}
+	return *last + 1, nil
+}
+
+// inPositionOrder loads a guild's agents or routes in the order its spec
+// listed them.
+func inPositionOrder(db *gorm.DB) *gorm.DB {
+	return db.Order("position ASC, id ASC")
 }
 
 func (s *gormStore) GetAgent(guildID, id string) (*AgentModel, error) {
@@ -416,7 +442,7 @@ func (s *gormStore) GetAgent(guildID, id string) (*AgentModel, error) {
 
 func (s *gormStore) ListAgentsByGuild(guildID string) ([]AgentModel, error) {
 	var agents []AgentModel
-	err := s.db.Where("guild_id = ?", guildID).Find(&agents).Error
+	err := s.db.Where("guild_id = ?", guildID).Scopes(inPositionOrder).Find(&agents).Error
 	return agents, err
 }
 
@@ -447,7 +473,14 @@ func (s *gormStore) DeleteAgent(guildID, id string) error {
 }
 
 func (s *gormStore) CreateGuildRoute(route *GuildRoutes) error {
-	return s.db.Create(route).Error
+	return s.db.Transaction(func(tx *gorm.DB) error {
+		position, err := nextPosition(tx, &GuildRoutes{}, route.GuildID)
+		if err != nil {
+			return err
+		}
+		route.Position = position
+		return tx.Create(route).Error
+	})
 }
 
 func (s *gormStore) UpdateGuildRouteStatus(guildID, routeID string, status RouteStatus) error {

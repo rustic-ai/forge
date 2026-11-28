@@ -28,7 +28,7 @@
     "axios": "^1.7.0"
   },
   "devDependencies": {
-    "@openapitools/openapi-generator-cli": "^2.13.0",
+    "@openapitools/openapi-generator-cli": "^2.44.0",
     "typescript": "^5.4.0"
   }
 }

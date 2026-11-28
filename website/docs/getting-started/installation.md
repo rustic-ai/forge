@@ -6,7 +6,7 @@ Forge ships as source, not a package registry install. You clone `forge-go`, bui
 
 | Requirement | Why |
 |---|---|
-| Go 1.25+ | Builds the `forge` binary (`go.mod` pins `go 1.25.0`). |
+| Go 1.27+ | Builds the `forge` binary (`go.mod` pins `go 1.27.4`). |
 | Python 3.13 | Runtime for agent processes launched via `uvx`. |
 | `uv` / `uvx` on `PATH` | Installs and runs `forge-python` from source without a separate `pip install` step. |
 | Docker | Needed for some supervisor modes and integration/e2e tests. |

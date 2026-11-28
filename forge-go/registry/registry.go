@@ -256,12 +256,21 @@ func appendWithDeps(cmd []string, deps string) []string {
 	return cmd
 }
 
+// DefaultUVPython is the interpreter request used when FORGE_UV_PYTHON is not
+// set. rusticai-forge and rusticai-core support Python 3.13 only; without a
+// pin uv picks the newest Python it can download, and agents then fail to
+// install (google-re2, a rusticai-core dependency, has no wheels for 3.15).
+const DefaultUVPython = "3.13"
+
 // UVPython returns the interpreter request used to pin uv/uvx when spawning
 // Python agents (passed as `uvx --python <value> …`). The value is a uv Python
 // request: a bare version like "3.13", a constraint like ">=3.13,<3.14", or an
 // absolute interpreter path. It is sourced from FORGE_UV_PYTHON, which the
-// server/client/CLI set from their --uv-python flags. Empty means "let uv pick"
-// (uv's default discovery), preserving prior behaviour.
+// server/client/CLI set from their --uv-python flags, and defaults to
+// DefaultUVPython.
 func UVPython() string {
-	return strings.TrimSpace(os.Getenv("FORGE_UV_PYTHON"))
+	if py := strings.TrimSpace(os.Getenv("FORGE_UV_PYTHON")); py != "" {
+		return py
+	}
+	return DefaultUVPython
 }

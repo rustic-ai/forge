@@ -45,7 +45,7 @@ type RuntimeConfig struct {
 	NATSUrl          string // NATS server URL (if using NATS backend)
 	SupervisorType   string // "process", "docker", or "bubblewrap"
 	PythonPath       string // Path to Python executable (optional, will auto-detect)
-	UVPython         string // Interpreter to pin uv/uvx to for agents (e.g. "3.13"); empty lets uv choose
+	UVPython         string // Interpreter to pin uv/uvx to for agents (e.g. "3.13"); empty uses registry.DefaultUVPython
 }
 
 // GuildRuntime manages an embedded forge runtime for running guilds

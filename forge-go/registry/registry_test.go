@@ -45,9 +45,10 @@ func TestParseRegistry(t *testing.T) {
 		t.Errorf("Unexpected entry1 fields: %+v", entry1)
 	}
 
-	// 2. Resolve uvx command
+	// 2. Resolve uvx command, pinned to the default Python
+	t.Setenv("FORGE_UV_PYTHON", "")
 	cmd1 := ResolveCommand(entry1, nil)
-	if len(cmd1) != 8 || filepath.Base(cmd1[0]) != uvxExecutableName() || cmd1[1] != "--with" || cmd1[2] != "rusticai-forge" || cmd1[3] != "--with" || cmd1[4] != "rusticai-core" || cmd1[5] != "python" {
+	if len(cmd1) != 10 || filepath.Base(cmd1[0]) != uvxExecutableName() || cmd1[1] != "--python" || cmd1[2] != DefaultUVPython || cmd1[3] != "--with" || cmd1[4] != "rusticai-forge" || cmd1[5] != "--with" || cmd1[6] != "rusticai-core" || cmd1[7] != "python" {
 		t.Errorf("Unexpected uvx command resolution: %v", cmd1)
 	}
 
@@ -362,5 +363,17 @@ func TestDependencyRequirementsIncludesSystemBaselineAndAgentInputs(t *testing.T
 	want := []string{"rusticai-forge==1.2.3", "rusticai-core", "with-package", "global-a", "global-b", "spec-a", "spec-b", "agent-package"}
 	if strings.Join(got, "|") != strings.Join(want, "|") {
 		t.Fatalf("requirements = %v, want %v", got, want)
+	}
+}
+
+func TestUVPythonDefaultsToSupportedVersion(t *testing.T) {
+	t.Setenv("FORGE_UV_PYTHON", "")
+	if got := UVPython(); got != DefaultUVPython {
+		t.Errorf("UVPython() with FORGE_UV_PYTHON unset = %q, want %q", got, DefaultUVPython)
+	}
+
+	t.Setenv("FORGE_UV_PYTHON", " >=3.13,<3.14 ")
+	if got := UVPython(); got != ">=3.13,<3.14" {
+		t.Errorf("UVPython() = %q, want the FORGE_UV_PYTHON value", got)
 	}
 }

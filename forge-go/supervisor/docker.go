@@ -14,10 +14,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/docker/docker/api/types/container"
-	"github.com/docker/docker/api/types/image"
-	"github.com/docker/docker/client"
-	"github.com/docker/docker/pkg/stdcopy"
+	"github.com/moby/moby/api/pkg/stdcopy"
+	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/client"
 
 	"github.com/rustic-ai/forge/forge-go/messaging"
 	"github.com/rustic-ai/forge/forge-go/protocol"
@@ -106,7 +105,7 @@ func WithDockerZMQBridgeMode(mode BridgeTransportMode) DockerSupervisorOption {
 }
 
 func NewDockerSupervisor(statusStore AgentStatusStore, opts ...DockerSupervisorOption) (*DockerSupervisor, error) {
-	cli, err := client.NewClientWithOpts(client.FromEnv, client.WithVersion("1.44"))
+	cli, err := client.New(client.FromEnv, client.WithAPIVersion("1.44"))
 	if err != nil {
 		return nil, fmt.Errorf("failed to create docker client: %w", err)
 	}
@@ -114,7 +113,7 @@ func NewDockerSupervisor(statusStore AgentStatusStore, opts ...DockerSupervisorO
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 
-	if _, err := cli.Ping(ctx); err != nil {
+	if _, err := cli.Ping(ctx, client.PingOptions{}); err != nil {
 		return nil, fmt.Errorf("docker daemon is unreachable: %w", err)
 	}
 
@@ -140,7 +139,7 @@ func (d *DockerSupervisor) Available() bool {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	_, err := d.cli.Ping(ctx)
+	_, err := d.cli.Ping(ctx, client.PingOptions{})
 	return err == nil
 }
 
@@ -150,7 +149,7 @@ func (d *DockerSupervisor) ensureImage(ctx context.Context, imageRef string) err
 		return nil
 	}
 
-	out, err := d.cli.ImagePull(ctx, imageRef, image.PullOptions{})
+	out, err := d.cli.ImagePull(ctx, imageRef, client.ImagePullOptions{})
 	if err != nil {
 		return fmt.Errorf("failed to pull image %s: %w", imageRef, err)
 	}
@@ -305,7 +304,7 @@ func (d *DockerSupervisor) Launch(ctx context.Context, guildID string, agentSpec
 		}
 	}
 
-	resp, err := d.cli.ContainerCreate(ctx, containerCfg, hostCfg, nil, nil, "")
+	resp, err := d.cli.ContainerCreate(ctx, client.ContainerCreateOptions{Config: containerCfg, HostConfig: hostCfg})
 	if err != nil {
 		if bridge != nil {
 			bridge.Close()
@@ -314,7 +313,7 @@ func (d *DockerSupervisor) Launch(ctx context.Context, guildID string, agentSpec
 	}
 
 	startBootTime := time.Now()
-	if err := d.cli.ContainerStart(ctx, resp.ID, container.StartOptions{}); err != nil {
+	if _, err := d.cli.ContainerStart(ctx, resp.ID, client.ContainerStartOptions{}); err != nil {
 		if bridge != nil {
 			bridge.Close()
 		}
@@ -353,16 +352,16 @@ func (d *DockerSupervisor) monitorContainer(ctx context.Context, guildID string,
 	guildID = normalizeGuildID(guildID)
 	logger := slog.With("agent_id", agent.ID, "guild_id", guildID, "node_id", "local-docker")
 
-	statusCh, errCh := d.cli.ContainerWait(ctx, agent.ContainerID, container.WaitConditionNotRunning)
+	wait := d.cli.ContainerWait(ctx, agent.ContainerID, client.ContainerWaitOptions{Condition: container.WaitConditionNotRunning})
 
 	select {
-	case result := <-statusCh:
+	case result := <-wait.Result:
 		agent.LastExitAt = time.Now()
 		exitCode := fmt.Sprintf("%d", result.StatusCode)
 		telemetry.AddAgentExitCode(guildID, agent.ID, "local-docker", exitCode)
 		logger.Warn("container exited", "exit_code", result.StatusCode)
 
-	case err := <-errCh:
+	case err := <-wait.Error:
 		agent.LastExitAt = time.Now()
 		agent.LastError = err
 		logger.Error("container wait failed", "error", err)
@@ -413,7 +412,7 @@ func (d *DockerSupervisor) monitorContainer(ctx context.Context, guildID string,
 		if agent.IsStopRequested() {
 			return
 		}
-		_ = d.cli.ContainerRemove(ctx, agent.ContainerID, container.RemoveOptions{Force: true})
+		_, _ = d.cli.ContainerRemove(ctx, agent.ContainerID, client.ContainerRemoveOptions{Force: true})
 
 		if err := d.relaunchContainer(ctx, guildID, agent, agentSpec, reg, env); err != nil {
 			logger.Error("failed to restart container", "error", err)
@@ -486,7 +485,7 @@ func (d *DockerSupervisor) relaunchContainer(ctx context.Context, guildID string
 		}
 	}
 
-	resp, err := d.cli.ContainerCreate(ctx, containerCfg, hostCfg, nil, nil, "")
+	resp, err := d.cli.ContainerCreate(ctx, client.ContainerCreateOptions{Config: containerCfg, HostConfig: hostCfg})
 	if err != nil {
 		if bridge != nil {
 			bridge.Close()
@@ -494,7 +493,7 @@ func (d *DockerSupervisor) relaunchContainer(ctx context.Context, guildID string
 		return fmt.Errorf("failed to create container: %w", err)
 	}
 
-	if err := d.cli.ContainerStart(ctx, resp.ID, container.StartOptions{}); err != nil {
+	if _, err := d.cli.ContainerStart(ctx, resp.ID, client.ContainerStartOptions{}); err != nil {
 		if bridge != nil {
 			bridge.Close()
 		}
@@ -525,7 +524,7 @@ func (d *DockerSupervisor) relaunchContainer(ctx context.Context, guildID string
 func (d *DockerSupervisor) streamLogs(ctx context.Context, guildID, agentID, containerID string) {
 	logger := slog.With("agent_id", agentID, "guild_id", guildID, "node_id", "local-docker")
 
-	options := container.LogsOptions{ShowStdout: true, ShowStderr: true, Follow: true}
+	options := client.ContainerLogsOptions{ShowStdout: true, ShowStderr: true, Follow: true}
 	out, err := d.cli.ContainerLogs(ctx, containerID, options)
 	if err != nil {
 		logger.Error("failed to attach to container logs", "error", err)
@@ -573,7 +572,11 @@ func (d *DockerSupervisor) pollStats(ctx context.Context, guildID, agentID, cont
 				return
 			}
 
-			stats, err := d.cli.ContainerStats(ctx, containerID, false)
+			stats, err := d.cli.ContainerStats(ctx, containerID, client.ContainerStatsOptions{
+				// One sample, plus the previous one so PreCPUStats is filled
+				// for the CPU delta, as the old stream=false call returned.
+				IncludePreviousSample: true,
+			})
 			if err != nil {
 				continue
 			}
@@ -611,12 +614,12 @@ func (d *DockerSupervisor) Stop(ctx context.Context, guildID, agentID string) er
 	agent.RequestStop()
 
 	timeout := 5
-	err := d.cli.ContainerStop(ctx, agent.ContainerID, container.StopOptions{Timeout: &timeout})
+	_, err := d.cli.ContainerStop(ctx, agent.ContainerID, client.ContainerStopOptions{Timeout: &timeout})
 	if err != nil {
 		slog.Warn("failed to stop container", "container_id", agent.ContainerID, "error", err)
 	}
 
-	_ = d.cli.ContainerRemove(ctx, agent.ContainerID, container.RemoveOptions{Force: true})
+	_, _ = d.cli.ContainerRemove(ctx, agent.ContainerID, client.ContainerRemoveOptions{Force: true})
 
 	d.stopBridge(guildID, agentID)
 

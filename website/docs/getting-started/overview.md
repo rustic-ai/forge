@@ -8,7 +8,7 @@ Forge is two deliverables working together: `forge-go` (the `forge` binary — p
 
 | Requirement | Why |
 |---|---|
-| Go 1.25+ | Builds the `forge` binary (`go.mod` pins `go 1.25.0`) |
+| Go 1.27+ | Builds the `forge` binary (`go.mod` pins `go 1.27.4`) |
 | Python 3.13 | Runtime for `forge-python` agent processes |
 | `uv` + `uvx` on PATH | Spawns and installs the Python agent runtime from `forge-python` |
 | Docker | Required for some integration/e2e scenarios and the `docker` process supervisor |
@@ -17,7 +17,7 @@ Forge is two deliverables working together: `forge-go` (the `forge` binary — p
 Verify each one before you start:
 
 ```bash
-go version        # go1.25.0 or newer
+go version        # go1.27.4 or newer
 uvx --version      # uv/uvx must resolve on PATH
 docker info        # only required for Docker-backed scenarios
 ```

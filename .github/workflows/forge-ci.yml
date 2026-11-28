@@ -54,7 +54,7 @@ jobs:
       - name: Lint
         uses: golangci/golangci-lint-action@v9
         with:
-          version: v2.13.1
+          version: v2.15.0
           install-mode: binary
           working-directory: forge-go
           args: --timeout=5m
@@ -106,7 +106,7 @@ jobs:
       - uses: actions/checkout@v7
 
       - name: Set up Node
-        uses: actions/setup-node@v6
+        uses: actions/setup-node@v7
         with:
           node-version: "24"
           package-manager-cache: false
@@ -180,7 +180,7 @@ jobs:
           done
 
       - name: Upload cross-build artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: forge-${{ matrix.goos }}-${{ matrix.goarch }}
           path: forge-go/dist/forge-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.suffix }}
@@ -194,14 +194,14 @@ jobs:
       - uses: actions/checkout@v7
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.13"
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@v7
+        uses: astral-sh/setup-uv@v10.4.0
         with:
-          version: "0.12.9"
+          version: "0.13.10"
           enable-cache: true
           cache-dependency-glob: forge-python/uv.lock
 
@@ -232,14 +232,14 @@ jobs:
           cache-dependency-path: forge-go/go.sum
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.13"
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@v7
+        uses: astral-sh/setup-uv@v10.4.0
         with:
-          version: "0.12.9"
+          version: "0.13.10"
           enable-cache: true
           cache-dependency-glob: forge-python/uv.lock
 
