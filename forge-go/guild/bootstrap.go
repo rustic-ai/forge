@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"log/slog"
@@ -128,6 +129,8 @@ func BuildGuildManagerSpawnRequest(spec *protocol.GuildSpec, orgID, createdBy st
 	if spec == nil || spec.ID == "" {
 		return protocol.SpawnRequest{}, fmt.Errorf("guild spec with id is required")
 	}
+	managerID := spec.ID + "#manager_agent"
+	spec = withoutAgent(spec, managerID)
 	specBytes, _ := json.Marshal(spec)
 	managerAPIBaseURL := strings.TrimSpace(os.Getenv("FORGE_MANAGER_API_BASE_URL"))
 	if managerAPIBaseURL == "" {
@@ -139,7 +142,7 @@ func BuildGuildManagerSpawnRequest(spec *protocol.GuildSpec, orgID, createdBy st
 		RequestID: "bootstrap-" + spec.ID,
 		GuildID:   spec.ID,
 		AgentSpec: protocol.AgentSpec{
-			ID:          spec.ID + "#manager_agent",
+			ID:          managerID,
 			Name:        spec.Name + " Manager",
 			Description: "System agent for guild lifecycle orchestration",
 			ClassName:   GuildManagerClassName,
@@ -165,6 +168,20 @@ func BuildGuildManagerSpawnRequest(spec *protocol.GuildSpec, orgID, createdBy st
 			"created_by":           createdBy,
 		},
 	}, nil
+}
+
+// withoutAgent returns spec without the agent with the given ID. A relaunch
+// rebuilds the guild spec from the stored rows, which include the manager's
+// own row; left in, each relaunch would nest the previous manager spec inside
+// the new one. The given spec is not changed.
+func withoutAgent(spec *protocol.GuildSpec, agentID string) *protocol.GuildSpec {
+	index := slices.IndexFunc(spec.Agents, func(agent protocol.AgentSpec) bool { return agent.ID == agentID })
+	if index < 0 {
+		return spec
+	}
+	trimmed := *spec
+	trimmed.Agents = slices.Delete(slices.Clone(spec.Agents), index, index+1)
+	return &trimmed
 }
 
 func normalizeRuntimeSpecIDs(spec *protocol.GuildSpec, guildID string) {

@@ -1,6 +1,7 @@
 package guild
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -587,4 +588,34 @@ func TestApplyStateManagerConfig_DoesNotOverrideExistingConfig(t *testing.T) {
 
 	cfg := spec.Properties["state_manager_config"].(map[string]interface{})
 	require.Equal(t, "/custom/path", cfg["cache_dir"])
+}
+
+// A relaunch builds the manager from the stored guild, which includes the
+// manager's own row. The manager's guild_spec must leave it out, or every
+// relaunch would nest the previous manager spec inside the new one.
+func TestBuildGuildManagerSpawnRequest_LeavesManagerOutOfItsGuildSpec(t *testing.T) {
+	spec := &protocol.GuildSpec{
+		ID:   "g-relaunch",
+		Name: "Relaunch",
+		Agents: []protocol.AgentSpec{
+			{ID: "g-relaunch#manager_agent", Name: "Relaunch Manager", ClassName: GuildManagerClassName,
+				Properties: map[string]interface{}{"guild_spec": map[string]interface{}{"id": "g-relaunch"}}},
+			{ID: "g-relaunch#a-0", Name: "Echo", ClassName: "test.Echo"},
+		},
+	}
+
+	req, err := BuildGuildManagerSpawnRequest(spec, "org-1", "user-1")
+	require.NoError(t, err)
+
+	managerGuildSpec, ok := req.AgentSpec.Properties["guild_spec"].(*protocol.GuildSpec)
+	require.True(t, ok)
+	require.Len(t, managerGuildSpec.Agents, 1)
+	require.Equal(t, "g-relaunch#a-0", managerGuildSpec.Agents[0].ID)
+
+	var clientGuildSpec protocol.GuildSpec
+	require.NoError(t, json.Unmarshal([]byte(req.ClientProperties["guild_spec"].(string)), &clientGuildSpec))
+	require.Len(t, clientGuildSpec.Agents, 1)
+	require.Equal(t, "g-relaunch#a-0", clientGuildSpec.Agents[0].ID)
+
+	require.Len(t, spec.Agents, 2, "the caller's spec must not change")
 }
