@@ -1,10 +1,46 @@
 package store
 
 import (
+	"cmp"
 	"encoding/json"
+	"slices"
 
 	"github.com/rustic-ai/forge/forge-go/protocol"
 )
+
+// specJSON returns v as JSON for a SpecData column, leaving out the given
+// top-level keys. It returns nil, stored as NULL, if v cannot be encoded;
+// rusticai-core then falls back to the row's other columns.
+func specJSON(v interface{}, omit ...string) RawJSON {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return nil
+	}
+	if len(omit) == 0 {
+		return RawJSON(b)
+	}
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal(b, &m); err != nil {
+		return nil
+	}
+	for _, key := range omit {
+		delete(m, key)
+	}
+	b, err = json.Marshal(m)
+	if err != nil {
+		return nil
+	}
+	return RawJSON(b)
+}
+
+// byPosition orders rows as their guild spec listed them, as rusticai-core does.
+func byPosition[T any](rows []T, position func(*T) int, id func(*T) string) []T {
+	sorted := slices.Clone(rows)
+	slices.SortStableFunc(sorted, func(a, b T) int {
+		return cmp.Or(cmp.Compare(position(&a), position(&b)), cmp.Compare(id(&a), id(&b)))
+	})
+	return sorted
+}
 
 func protocolRawToStoreRaw(raw protocol.RawJSON) RawJSON {
 	if len(raw) == 0 {
@@ -92,6 +128,7 @@ func FromGuildSpec(spec *protocol.GuildSpec, organizationID, createdBy string) *
 		BackendConfig:   backendConfig,
 		Properties:      JSONB(spec.Properties),
 		Status:          GuildStatusPendingLaunch,
+		SpecData:        specJSON(spec, "agents", "routes"),
 	}
 
 	deps := make(JSONB)
@@ -103,14 +140,16 @@ func FromGuildSpec(spec *protocol.GuildSpec, organizationID, createdBy string) *
 	}
 	model.DependencyMap = deps
 
-	for _, aSpec := range spec.Agents {
+	for i, aSpec := range spec.Agents {
 		aModel := FromAgentSpec(&aSpec, spec.ID)
+		aModel.Position = i
 		model.Agents = append(model.Agents, *aModel)
 	}
 
 	if spec.Routes != nil {
-		for _, rSpec := range spec.Routes.Steps {
+		for i, rSpec := range spec.Routes.Steps {
 			rModel := FromRoutingRule(spec.ID, &rSpec)
+			rModel.Position = i
 			model.Routes = append(model.Routes, *rModel)
 		}
 	}
@@ -152,7 +191,8 @@ func ToGuildSpec(model *GuildModel) *protocol.GuildSpec {
 		}
 	}
 
-	for _, aModel := range model.Agents {
+	agents := byPosition(model.Agents, func(a *AgentModel) int { return a.Position }, func(a *AgentModel) string { return a.ID })
+	for _, aModel := range agents {
 		if aModel.Status != AgentStatusDeleted {
 			spec.Agents = append(spec.Agents, *ToAgentSpec(&aModel))
 		}
@@ -160,7 +200,8 @@ func ToGuildSpec(model *GuildModel) *protocol.GuildSpec {
 
 	if len(model.Routes) > 0 {
 		spec.Routes = &protocol.RoutingSlip{Steps: make([]protocol.RoutingRule, 0)}
-		for _, rModel := range model.Routes {
+		routes := byPosition(model.Routes, func(r *GuildRoutes) int { return r.Position }, func(r *GuildRoutes) string { return r.ID })
+		for _, rModel := range routes {
 			if rModel.Status != RouteStatusDeleted {
 				spec.Routes.Steps = append(spec.Routes.Steps, *ToRoutingRule(&rModel))
 			}
@@ -188,6 +229,7 @@ func FromAgentSpec(spec *protocol.AgentSpec, guildID string) *AgentModel {
 		Resources:              structToJSONB(&spec.Resources),
 		QOS:                    structToJSONB(&spec.QOS),
 		Status:                 AgentStatusPendingLaunch,
+		SpecData:               specJSON(spec),
 	}
 	if spec.Properties != nil {
 		m.Properties = JSONB(spec.Properties)
@@ -288,8 +330,10 @@ func FromRoutingRule(guildID string, rule *protocol.RoutingRule) *GuildRoutes {
 		GuildStateUpdate:     protocolRawToStoreRaw(rule.GuildStateUpdate),
 		ProcessStatus:        (*string)(rule.ProcessStatus),
 		Reason:               rule.Reason,
+		MarkForwarded:        rule.MarkForwarded,
 		Status:               RouteStatusActive,
 		CurrentMessageFormat: rule.MessageFormat,
+		SpecData:             specJSON(rule),
 	}
 	if rule.RouteTimes != nil {
 		r.RouteTimes = *rule.RouteTimes
@@ -345,6 +389,7 @@ func ToRoutingRule(model *GuildRoutes) *protocol.RoutingRule {
 		GuildStateUpdate: storeRawToProtocolRaw(model.GuildStateUpdate),
 		ProcessStatus:    (*protocol.ProcessStatus)(model.ProcessStatus),
 		Reason:           model.Reason,
+		MarkForwarded:    model.MarkForwarded,
 		MessageFormat:    model.CurrentMessageFormat,
 	}
 

@@ -65,7 +65,13 @@ type GuildRoutes struct {
 	GuildStateUpdate         RawJSON `gorm:"type:jsonb"`
 	ProcessStatus            *string
 	Reason                   *string
+	MarkForwarded            bool        `gorm:"not null;default:false"`
 	Status                   RouteStatus `gorm:"default:active"`
+	// SpecData keeps the complete routing rule and Position its place in the
+	// guild's routing slip. rusticai-core 1.5 reads both from the shared
+	// metastore.
+	SpecData RawJSON `gorm:"type:jsonb"`
+	Position int     `gorm:"not null;default:0"`
 
 	Guild *GuildModel `gorm:"foreignKey:GuildID;references:ID"` // Back reference
 }
@@ -96,6 +102,10 @@ type AgentModel struct {
 	Resources              JSONB           `gorm:"column:resources;type:jsonb"`
 	QOS                    JSONB           `gorm:"column:qos;type:jsonb"`
 	Status                 AgentStatus     `gorm:"default:not_launched"`
+	// SpecData keeps the complete agent spec and Position its place in the
+	// guild. rusticai-core 1.5 reads both from the shared metastore.
+	SpecData RawJSON `gorm:"type:jsonb"`
+	Position int     `gorm:"not null;default:0"`
 
 	Guild *GuildModel `gorm:"foreignKey:GuildID;references:ID"` // Back reference
 }
@@ -128,6 +138,10 @@ type GuildModel struct {
 	CreatedBy       string      `gorm:"index;not null" json:"created_by"`
 	DependencyMap   JSONB       `gorm:"type:jsonb" json:"dependency_map"`
 	Status          GuildStatus `gorm:"default:unknown" json:"status"`
+	// SpecData keeps the complete guild spec without its agents and routes,
+	// which have their own rows. rusticai-core 1.5 reads it from the shared
+	// metastore.
+	SpecData RawJSON `gorm:"type:jsonb" json:"-"`
 
 	Routes []GuildRoutes `gorm:"foreignKey:GuildID;references:ID;constraint:OnUpdate:CASCADE,OnDelete:CASCADE;"`
 	Agents []AgentModel  `gorm:"foreignKey:GuildID;references:ID;constraint:OnUpdate:CASCADE,OnDelete:CASCADE;"`

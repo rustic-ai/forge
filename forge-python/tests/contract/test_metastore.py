@@ -54,3 +54,10 @@ def test_metastore_contract(helper_bin, fixture_yaml_files, tmp_path):
             routes = session.exec(select(GuildRoutes)).unique().all()
             expected_routes = len(py_spec.routes.steps) if py_spec.routes else 0
             assert len(routes) == expected_routes
+
+            # rusticai-core rebuilds the guild from each row's spec_data and
+            # position, so agents and routes must come back as written, in order.
+            stored_spec = guilds[0].to_guild_spec()
+            assert [a.name for a in stored_spec.agents] == [a.name for a in py_spec.agents]
+            expected_steps = py_spec.routes.model_dump(mode="json")["steps"] if py_spec.routes else []
+            assert stored_spec.routes.model_dump(mode="json")["steps"] == expected_steps
