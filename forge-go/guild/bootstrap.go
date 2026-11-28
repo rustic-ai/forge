@@ -20,6 +20,8 @@ import (
 )
 
 func Bootstrap(ctx context.Context, db store.Store, pusher protocol.ControlPusher, infraPublisher *infraevents.Publisher, spec *protocol.GuildSpec, orgID, createdBy, dependencyConfigPath string) (*store.GuildModel, error) {
+	// Settle the guild ID first: defaults and the stored rows are named after it.
+	spec.ID = resolveGuildID(spec)
 	applyDefaults(spec)
 
 	// Dependency files are installation catalogs. Only materialize profiles
@@ -33,14 +35,14 @@ func Bootstrap(ctx context.Context, db store.Store, pusher protocol.ControlPushe
 		return nil, fmt.Errorf("failed to normalize filesystem dependency: %w", err)
 	}
 
-	guildModel, agentModels := buildModels(spec, orgID, createdBy)
-	if err := ValidateID(guildModel.ID); err != nil {
+	// Finish the spec before storing it: the stored rows keep a copy of it.
+	if err := ValidateID(spec.ID); err != nil {
 		return nil, err
 	}
-	normalizeRuntimeSpecIDs(spec, guildModel.ID)
-	normalizeAgentModelIDs(agentModels, guildModel.ID)
-	applyStateManagerConfig(spec, orgID, guildModel.ID)
+	normalizeRuntimeSpecIDs(spec, spec.ID)
+	applyStateManagerConfig(spec, orgID, spec.ID)
 
+	guildModel, agentModels := buildModels(spec, orgID, createdBy)
 	if err := db.CreateGuildWithAgents(guildModel, agentModels); err != nil {
 		return nil, fmt.Errorf("failed to persist guild and agents: %w", err)
 	}
@@ -173,15 +175,6 @@ func normalizeRuntimeSpecIDs(spec *protocol.GuildSpec, guildID string) {
 		defaultID := fmt.Sprintf("a-%d", i)
 		if spec.Agents[i].ID == "" || spec.Agents[i].ID == defaultID {
 			spec.Agents[i].ID = fmt.Sprintf("%s#a-%d", guildID, i)
-		}
-	}
-}
-
-func normalizeAgentModelIDs(agentModels []store.AgentModel, guildID string) {
-	for i := range agentModels {
-		defaultID := fmt.Sprintf("a-%d", i)
-		if agentModels[i].ID == "" || agentModels[i].ID == defaultID {
-			agentModels[i].ID = fmt.Sprintf("%s#a-%d", guildID, i)
 		}
 	}
 }
@@ -391,71 +384,27 @@ func stripDependencyCatalogMetadata(spec *protocol.GuildSpec) {
 	}
 }
 
-func buildModels(spec *protocol.GuildSpec, orgID, createdBy string) (*store.GuildModel, []store.AgentModel) {
-	execEngine := "rustic_ai.core.guild.execution.sync.sync_exec_engine.SyncExecutionEngine"
-	if custom, ok := spec.Properties["execution_engine"].(string); ok {
-		execEngine = custom
+// resolveGuildID returns the ID a new guild is stored under:
+// FORGE_STATIC_GUILD_ID when set, then the spec's own ID, then a new one.
+func resolveGuildID(spec *protocol.GuildSpec) string {
+	if id := os.Getenv("FORGE_STATIC_GUILD_ID"); id != "" {
+		return id
 	}
-
-	guildID := os.Getenv("FORGE_STATIC_GUILD_ID")
-	if guildID == "" {
-		guildID = spec.ID
+	if spec.ID != "" {
+		return spec.ID
 	}
-	if guildID == "" {
-		guildID = idgen.NewShortUUID()
-	}
-
-	gm := &store.GuildModel{
-		ID:              guildID,
-		Name:            spec.Name,
-		Description:     spec.Description,
-		ExecutionEngine: execEngine,
-		OrganizationID:  orgID,
-		CreatedBy:       createdBy,
-		Properties:      store.JSONB(spec.Properties),
-		BackendConfig:   store.JSONB{},
-		DependencyMap:   dependencySpecsToJSONB(spec.DependencyMap),
-		Status:          store.GuildStatusRequested,
-	}
-
-	if spec.Routes != nil {
-		for _, rSpec := range spec.Routes.Steps {
-			rModel := store.FromRoutingRule(gm.ID, &rSpec)
-			gm.Routes = append(gm.Routes, *rModel)
-		}
-	}
-
-	if msgConfigMap, ok := spec.Properties["messaging"].(map[string]interface{}); ok {
-		if m, ok := msgConfigMap["backend_module"].(string); ok {
-			gm.BackendModule = m
-		}
-		if c, ok := msgConfigMap["backend_class"].(string); ok {
-			gm.BackendClass = c
-		}
-		if bc, ok := msgConfigMap["backend_config"].(map[string]interface{}); ok && bc != nil {
-			gm.BackendConfig = store.JSONB(bc)
-		}
-	}
-
-	var am []store.AgentModel
-	for i, aSpec := range spec.Agents {
-		if aSpec.ID == "" {
-			aSpec.ID = fmt.Sprintf("%s#a-%d", gm.ID, i)
-		}
-		am = append(am, *store.FromAgentSpec(&aSpec, gm.ID))
-	}
-
-	return gm, am
+	return idgen.NewShortUUID()
 }
 
-func dependencySpecsToJSONB(specs map[string]protocol.DependencySpec) store.JSONB {
-	out := store.JSONB{}
-	for k, v := range specs {
-		v.Normalize()
-		out[k] = map[string]interface{}{
-			"class_name": v.ClassName,
-			"properties": v.Properties,
-		}
-	}
-	return out
+// buildModels converts a finished spec into its guild row and agent rows.
+// It uses the store's mapper, as every other path that saves a guild does,
+// so the rows keep the spec's order and full spec data.
+func buildModels(spec *protocol.GuildSpec, orgID, createdBy string) (*store.GuildModel, []store.AgentModel) {
+	gm := store.FromGuildSpec(spec, orgID, createdBy)
+	gm.Status = store.GuildStatusRequested
+	// CreateGuildWithAgents saves the guild's routes with it, and its agents
+	// separately.
+	agents := gm.Agents
+	gm.Agents = nil
+	return gm, agents
 }

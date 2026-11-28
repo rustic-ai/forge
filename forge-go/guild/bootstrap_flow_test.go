@@ -558,3 +558,147 @@ func TestBootstrap_Flow_PersistsForgeExtraDeps(t *testing.T) {
 		t.Errorf("sibling agent should have no ForgeExtraDeps, got %v", plain)
 	}
 }
+
+// Bootstrap must store a guild the way the shared mapper does, so its agents
+// and routes read back in spec order and the rows keep their full spec.
+func TestBootstrap_Flow_KeepsSpecOrderAndSpecData(t *testing.T) {
+	ctx := context.Background()
+
+	mr, err := miniredis.Run()
+	if err != nil {
+		t.Fatalf("start miniredis: %v", err)
+	}
+	defer mr.Close()
+
+	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	defer func() { _ = rdb.Close() }()
+
+	db, err := store.NewGormStore(store.DriverSQLite, "file:"+t.Name()+"?mode=memory&cache=shared")
+	if err != nil {
+		t.Fatalf("create sqlite store: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+
+	// IDs sort in the opposite order to the spec, so ID order can't pass.
+	names := []string{"zulu", "mike", "alpha"}
+	spec := &protocol.GuildSpec{
+		ID:          "bootstrap-order-guild",
+		Name:        "Bootstrap Order",
+		Description: "Verifies bootstrap keeps spec order",
+		Properties: map[string]interface{}{
+			"messaging": map[string]interface{}{
+				"backend_module": "rustic_ai.redis.messaging.backend",
+				"backend_class":  "RedisMessagingBackend",
+				"backend_config": map[string]interface{}{},
+			},
+		},
+		Routes: &protocol.RoutingSlip{},
+	}
+	for _, name := range names {
+		spec.Agents = append(spec.Agents, protocol.AgentSpec{
+			ID:          name,
+			Name:        name,
+			Description: name,
+			ClassName:   "rustic_ai.core.agents.testutils.echo_agent.EchoAgent",
+		})
+		spec.Routes.Steps = append(spec.Routes.Steps, protocol.RoutingRule{
+			Agent:         &protocol.AgentTag{Name: strPtr(name)},
+			Destination:   &protocol.RoutingDestination{Topics: protocol.TopicsFromSlice([]string{name + "-out"})},
+			MarkForwarded: name == "mike",
+		})
+	}
+
+	registerBootstrapAgentFixtures(t, db, spec)
+	if _, err := Bootstrap(ctx, db, control.NewRedisControlTransport(rdb), nil, spec, "org-bootstrap", "user-bootstrap", filepath.Join(t.TempDir(), "missing-agent-deps.yaml")); err != nil {
+		t.Fatalf("bootstrap: %v", err)
+	}
+
+	model, err := db.GetGuild("bootstrap-order-guild")
+	if err != nil {
+		t.Fatalf("get guild: %v", err)
+	}
+	if len(model.SpecData) == 0 {
+		t.Fatalf("guild row has no spec_data")
+	}
+	for i, agent := range model.Agents {
+		if agent.Position != i || len(agent.SpecData) == 0 {
+			t.Fatalf("agent %q: position %d, spec_data %q; want position %d with spec_data", agent.ID, agent.Position, agent.SpecData, i)
+		}
+	}
+	for i, route := range model.Routes {
+		if route.Position != i || len(route.SpecData) == 0 {
+			t.Fatalf("route %q: position %d, spec_data %q; want position %d with spec_data", route.ID, route.Position, route.SpecData, i)
+		}
+	}
+
+	stored := store.ToGuildSpec(model)
+	for i, name := range names {
+		if stored.Agents[i].Name != name {
+			t.Fatalf("agent %d = %q, want %q", i, stored.Agents[i].Name, name)
+		}
+		step := stored.Routes.Steps[i]
+		if *step.Agent.Name != name || step.MarkForwarded != (name == "mike") {
+			t.Fatalf("route %d = %q (mark_forwarded %v), want %q", i, *step.Agent.Name, step.MarkForwarded, name)
+		}
+	}
+}
+
+// FORGE_STATIC_GUILD_ID replaces the spec's ID everywhere, so the stored guild
+// and the spawned manager agree on it.
+func TestBootstrap_Flow_StaticGuildIDOverridesSpecID(t *testing.T) {
+	t.Setenv("FORGE_STATIC_GUILD_ID", "static-guild")
+	ctx := context.Background()
+
+	mr, err := miniredis.Run()
+	if err != nil {
+		t.Fatalf("start miniredis: %v", err)
+	}
+	defer mr.Close()
+
+	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	defer func() { _ = rdb.Close() }()
+
+	db, err := store.NewGormStore(store.DriverSQLite, "file:"+t.Name()+"?mode=memory&cache=shared")
+	if err != nil {
+		t.Fatalf("create sqlite store: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+
+	spec := &protocol.GuildSpec{
+		ID:          "authored-id",
+		Name:        "Static Guild",
+		Description: "Verifies the static guild ID",
+		Properties:  map[string]interface{}{},
+		Agents: []protocol.AgentSpec{
+			{Name: "Echo Agent", Description: "Echo", ClassName: "rustic_ai.core.agents.testutils.echo_agent.EchoAgent"},
+		},
+	}
+
+	registerBootstrapAgentFixtures(t, db, spec)
+	guildModel, err := Bootstrap(ctx, db, control.NewRedisControlTransport(rdb), nil, spec, "org-bootstrap", "user-bootstrap", filepath.Join(t.TempDir(), "missing-agent-deps.yaml"))
+	if err != nil {
+		t.Fatalf("bootstrap: %v", err)
+	}
+	if guildModel.ID != "static-guild" {
+		t.Fatalf("stored guild id = %q, want static-guild", guildModel.ID)
+	}
+
+	raw, err := rdb.RPop(ctx, "forge:control:requests").Result()
+	if err != nil {
+		t.Fatalf("pop control request: %v", err)
+	}
+	var wrapper struct {
+		Payload protocol.SpawnRequest `json:"payload"`
+	}
+	if err := json.Unmarshal([]byte(raw), &wrapper); err != nil {
+		t.Fatalf("decode control wrapper: %v", err)
+	}
+	if wrapper.Payload.GuildID != "static-guild" || wrapper.Payload.AgentSpec.ID != "static-guild#manager_agent" {
+		t.Fatalf("spawned manager for guild %q as %q, want static-guild", wrapper.Payload.GuildID, wrapper.Payload.AgentSpec.ID)
+	}
+
+	agents, err := db.ListAgentsByGuild("static-guild")
+	if err != nil || len(agents) != 1 || agents[0].ID != "static-guild#a-0" {
+		t.Fatalf("stored agents = %+v (err %v), want static-guild#a-0", agents, err)
+	}
+}

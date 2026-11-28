@@ -187,20 +187,6 @@ func TestNormalizeRuntimeSpecIDs_AssignsGuildScopedDefaults(t *testing.T) {
 	require.Equal(t, "custom", spec.Agents[2].ID)
 }
 
-func TestNormalizeAgentModelIDs_AssignsGuildScopedDefaults(t *testing.T) {
-	models := []store.AgentModel{
-		{ID: "a-0"},
-		{ID: ""},
-		{ID: "custom"},
-	}
-
-	normalizeAgentModelIDs(models, "g-123")
-
-	require.Equal(t, "g-123#a-0", models[0].ID)
-	require.Equal(t, "g-123#a-1", models[1].ID)
-	require.Equal(t, "custom", models[2].ID)
-}
-
 func TestMergeDependencies_MissingConfigIsNoop(t *testing.T) {
 	spec := &protocol.GuildSpec{
 		DependencyMap: map[string]protocol.DependencySpec{
