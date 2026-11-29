@@ -388,14 +388,22 @@ func StartServer(ctx context.Context, cfg *ServerConfig) error {
 	}
 	resolver := filesystem.NewFileSystemResolver(fsBasePath)
 	fileStore := filesystem.NewLocalFileStore(resolver)
+	maxFileUploadBytes := cfg.MaxFileUploadBytes
+	if maxFileUploadBytes == 0 {
+		maxFileUploadBytes = filesystem.DefaultMaxFileUploadBytes
+	}
 
 	httpServer := api.NewServer(db, statusStore, controlPlane, msgBackend, fileStore, cfg.ListenAddress).
 		WithDataDir(fsRoot).
+		WithMaxFileUploadBytes(maxFileUploadBytes).
 		WithObservability(cfg.TelemetryMode, cfg.TelemetrySQLiteDBPath).
 		WithModelFit("", cfg.DependencyConfig, nil).
 		WithLaunchPreparationControl(controlPlane)
 	if err := httpServer.ValidateConfiguration(); err != nil {
 		return err
+	}
+	if err := httpServer.PrepareUploadDirectory(); err != nil {
+		return fmt.Errorf("prepare upload directory: %w", err)
 	}
 	if err := httpServer.WithSecureStores(secretProvider); err != nil {
 		return fmt.Errorf("initialize secure stores: %w", err)

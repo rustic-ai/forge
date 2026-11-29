@@ -2,12 +2,15 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"io"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/rustic-ai/forge/forge-go/filesystem"
@@ -259,4 +262,162 @@ func uploadFile(t *testing.T, mux *http.ServeMux, targetPath, filename, content 
 	rr := httptest.NewRecorder()
 	mux.ServeHTTP(rr, req)
 	return rr
+}
+
+func multipartUploadRequest(t *testing.T, targetPath, filename, content, metadata string, metadataFirst bool) *http.Request {
+	t.Helper()
+	var body bytes.Buffer
+	writer := multipart.NewWriter(&body)
+	addMetadata := func() {
+		if metadata == "" {
+			return
+		}
+		field, err := writer.CreateFormField("file_meta")
+		require.NoError(t, err)
+		_, err = field.Write([]byte(metadata))
+		require.NoError(t, err)
+	}
+	if metadataFirst {
+		addMetadata()
+	}
+	part, err := writer.CreateFormFile("file", filename)
+	require.NoError(t, err)
+	_, err = part.Write([]byte(content))
+	require.NoError(t, err)
+	if !metadataFirst {
+		addMetadata()
+	}
+	require.NoError(t, writer.Close())
+	req := httptest.NewRequest(http.MethodPost, targetPath, &body)
+	req.Header.Set("Content-Type", writer.FormDataContentType())
+	return req
+}
+
+func TestFileUploadLimitAndMultipartValidation(t *testing.T) {
+	t.Setenv("FORGE_FILESYSTEM_GLOBAL_ROOT", t.TempDir())
+	srv, _, _, mux, cleanup := setupTestServer(t)
+	defer cleanup()
+	srv.WithMaxFileUploadBytes(8)
+	createGuildWithFilesystemDependency(t, mux, "bounded-files", "bounded-files#agent", "bounded")
+
+	for _, tc := range []struct {
+		name, target, filename, content, metadata string
+		metaFirst                                 bool
+		contentLength                             int64
+		wantStatus                                int
+	}{
+		{"below", "/api/guilds/bounded-files/files/", "small.txt", "1234567", `{"source":"test"}`, true, -2, http.StatusOK},
+		{"below unknown length", "/api/guilds/bounded-files/files/", "unknown.txt", "123", "", false, -1, http.StatusOK},
+		{"at limit", "/api/guilds/bounded-files/agents/bounded-files#agent/files/", "exact.txt", "12345678", `{"source":"test"}`, false, -2, http.StatusOK},
+		{"above unknown length", "/api/guilds/bounded-files/files/", "too-big.txt", "123456789", "", false, -1, http.StatusRequestEntityTooLarge},
+		{"above understated length", "/api/guilds/bounded-files/files/", "understated.txt", "123456789", "", false, 1, http.StatusRequestEntityTooLarge},
+		{"above overstated length", "/api/guilds/bounded-files/files/", "overstated.txt", "123456789", "", false, maxUploadEnvelopeBytes + 1000, http.StatusRequestEntityTooLarge},
+		{"small with overstated length", "/api/guilds/bounded-files/files/", "inflated.txt", "123", "", false, maxUploadEnvelopeBytes + 1000, http.StatusOK},
+		{"bad metadata", "/api/guilds/bounded-files/files/", "bad-meta.txt", "a", "{bad", false, -2, http.StatusBadRequest},
+		{"metadata at limit", "/api/guilds/bounded-files/files/", "exact-meta.txt", "a", `{"k":"` + strings.Repeat("x", int(maxUploadMetadataBytes)-8) + `"}`, true, -2, http.StatusOK},
+		{"large metadata", "/api/guilds/bounded-files/files/", "large-meta.txt", "a", strings.Repeat("x", int(maxUploadMetadataBytes)+1), true, -2, http.StatusRequestEntityTooLarge},
+		{"unsafe filename", "/api/guilds/bounded-files/files/", "../escape.txt", "a", "", false, -2, http.StatusBadRequest},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := multipartUploadRequest(t, tc.target, tc.filename, tc.content, tc.metadata, tc.metaFirst)
+			if tc.contentLength != -2 {
+				req.ContentLength = tc.contentLength
+			}
+			rr := httptest.NewRecorder()
+			mux.ServeHTTP(rr, req)
+			require.Equal(t, tc.wantStatus, rr.Code, rr.Body.String())
+			if rr.Code == http.StatusOK {
+				var body struct {
+					ContentLength int64 `json:"content_length"`
+				}
+				require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &body))
+				require.Equal(t, int64(len(tc.content)), body.ContentLength)
+			} else {
+				list := httptest.NewRecorder()
+				path := strings.TrimSuffix(tc.target, "/")
+				mux.ServeHTTP(list, httptest.NewRequest(http.MethodGet, path+"/", nil))
+				require.NotContains(t, list.Body.String(), filepath.Base(tc.filename))
+			}
+			entries, err := os.ReadDir(srv.uploadTempDir())
+			require.NoError(t, err)
+			require.Empty(t, entries)
+		})
+	}
+	duplicate := uploadFile(t, mux, "/api/guilds/bounded-files/files/", "small.txt", "other")
+	require.Equal(t, http.StatusConflict, duplicate.Code)
+}
+
+func TestFileUploadMalformedMultipartAndAbortedRequest(t *testing.T) {
+	t.Setenv("FORGE_FILESYSTEM_GLOBAL_ROOT", t.TempDir())
+	srv, _, _, mux, cleanup := setupTestServer(t)
+	defer cleanup()
+	srv.WithMaxFileUploadBytes(8)
+	createGuildWithFilesystemDependency(t, mux, "bad-upload", "bad-upload#agent", "bounded")
+	path := "/api/guilds/bad-upload/files/"
+
+	for _, tc := range []struct {
+		name  string
+		build func() *http.Request
+		want  int
+	}{
+		{"truncated", func() *http.Request {
+			req := multipartUploadRequest(t, path, "truncated.txt", "123", "", false)
+			body, err := io.ReadAll(req.Body)
+			require.NoError(t, err)
+			req.Body = io.NopCloser(bytes.NewReader(body[:len(body)-8]))
+			req.ContentLength = -1
+			return req
+		}, http.StatusBadRequest},
+		{"trailing envelope overflow", func() *http.Request {
+			req := multipartUploadRequest(t, path, "trailing.txt", "1", "", false)
+			req.Body = io.NopCloser(io.MultiReader(req.Body, strings.NewReader(strings.Repeat("x", int(maxUploadEnvelopeBytes)+16))))
+			req.ContentLength = -1
+			return req
+		}, http.StatusRequestEntityTooLarge},
+		{"canceled", func() *http.Request {
+			req := multipartUploadRequest(t, path, "canceled.txt", "123", "", false)
+			ctx, cancel := context.WithCancel(req.Context())
+			cancel()
+			return req.WithContext(ctx)
+		}, http.StatusInternalServerError},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rr := httptest.NewRecorder()
+			mux.ServeHTTP(rr, tc.build())
+			require.Equal(t, tc.want, rr.Code, rr.Body.String())
+			entries, err := os.ReadDir(srv.uploadTempDir())
+			require.NoError(t, err)
+			require.Empty(t, entries)
+		})
+	}
+}
+
+func TestPrepareUploadDirectoryRemovesForgeTemporaryFilesOnly(t *testing.T) {
+	srv, _, _, _, cleanup := setupTestServer(t)
+	defer cleanup()
+	require.NoError(t, srv.PrepareUploadDirectory())
+	abandoned := filepath.Join(srv.uploadTempDir(), uploadTempPrefix+"old")
+	recent := filepath.Join(srv.uploadTempDir(), uploadTempPrefix+"recent")
+	unrelated := filepath.Join(srv.uploadTempDir(), "keep.txt")
+	for _, name := range []string{abandoned, recent, unrelated} {
+		require.NoError(t, os.WriteFile(name, []byte("data"), 0600))
+	}
+	require.NoError(t, srv.PrepareUploadDirectory())
+	require.NoFileExists(t, abandoned)
+	require.NoFileExists(t, recent)
+	require.FileExists(t, unrelated)
+}
+
+func TestPrepareUploadDirectoryRejectsSymlinkToGuildFiles(t *testing.T) {
+	srv, _, _, _, cleanup := setupTestServer(t)
+	defer cleanup()
+	srv.WithDataDir(t.TempDir())
+	guildFiles := t.TempDir()
+	sentinel := filepath.Join(guildFiles, uploadTempPrefix+"keep")
+	require.NoError(t, os.WriteFile(sentinel, []byte("guild file"), 0600))
+	if err := os.Symlink(guildFiles, srv.uploadTempDir()); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	require.ErrorContains(t, srv.PrepareUploadDirectory(), "not a Forge-owned directory")
+	require.FileExists(t, sentinel)
 }

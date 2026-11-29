@@ -60,6 +60,7 @@ filesystem:
 	msgClient := messaging.NewClient(rdb)
 
 	srv := NewServer(dbStore, supervisor.NewRedisAgentStatusStore(rdb), control.NewRedisControlTransport(rdb), msgClient, fileStore, ":0")
+	srv.WithDataDir(t.TempDir())
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /api/guilds", srv.HandleCreateGuild)

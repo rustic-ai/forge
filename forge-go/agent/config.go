@@ -15,6 +15,7 @@ type ServerConfig struct {
 	ListenAddress               string
 	ManagerAPIBaseURL           string
 	DataDir                     string
+	MaxFileUploadBytes          int64
 	DependencyConfig            string
 	SecretProviders             string
 	WithClient                  bool
