@@ -163,6 +163,19 @@ func TestRusticFileRoutes_ProxyStyleRewrite(t *testing.T) {
 	var uploadResp map[string]interface{}
 	require.NoError(t, json.Unmarshal(rrUpload.Body.Bytes(), &uploadResp))
 	require.Equal(t, "http://proxy.example:3001/rustic/api/guilds/g-rustic-files/files/hello.txt", uploadResp["url"])
+	s.WithMaxFileUploadBytes(3)
+	var oversizedBody bytes.Buffer
+	oversizedWriter := multipart.NewWriter(&oversizedBody)
+	oversizedPart, err := oversizedWriter.CreateFormFile("file", "oversized.txt")
+	require.NoError(t, err)
+	_, err = oversizedPart.Write([]byte("four"))
+	require.NoError(t, err)
+	require.NoError(t, oversizedWriter.Close())
+	oversizedReq := httptest.NewRequest(http.MethodPost, "/rustic/api/guilds/g-rustic-files/files/", &oversizedBody)
+	oversizedReq.Header.Set("Content-Type", oversizedWriter.FormDataContentType())
+	oversizedResp := httptest.NewRecorder()
+	router.ServeHTTP(oversizedResp, oversizedReq)
+	require.Equal(t, http.StatusRequestEntityTooLarge, oversizedResp.Code, oversizedResp.Body.String())
 
 	reqList := httptest.NewRequest(http.MethodGet, "/rustic/api/guilds/g-rustic-files/files/", nil)
 	reqList.Host = "localhost:3001"

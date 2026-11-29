@@ -19,6 +19,7 @@ import (
 	_ "gocloud.dev/blob/fileblob"
 	_ "gocloud.dev/blob/gcsblob"
 	_ "gocloud.dev/blob/s3blob"
+	"gocloud.dev/gcerrors"
 	"google.golang.org/api/iterator"
 )
 
@@ -30,6 +31,8 @@ type FileMeta struct {
 	Metadata      map[string]any `json:"metadata,omitempty"`
 }
 
+const DefaultMaxFileUploadBytes int64 = 100 << 20
+
 type LocalFileStore struct {
 	resolver *FileSystemResolver
 	mu       sync.Mutex
@@ -39,7 +42,53 @@ type LocalFileStore struct {
 var (
 	ErrFileAlreadyExists = errors.New("file already exists")
 	ErrFileNotFound      = errors.New("file not found")
+	localUploadLocks     = struct {
+		sync.Mutex
+		byKey map[string]*localUploadLock
+	}{byKey: make(map[string]*localUploadLock)}
 )
+
+type localUploadLock struct {
+	guard chan struct{}
+	users int
+}
+
+// fileblob's IfNotExist check and rename are not atomic with respect to other
+// writers. Serialize uploads of the same local object within this Forge process.
+// Remote object stores still rely on their own conditional writes.
+func acquireLocalUpload(ctx context.Context, scope Scope, key string) (func(), error) {
+	lockKey := scope.BucketURL + "/" + key
+	localUploadLocks.Lock()
+	lock := localUploadLocks.byKey[lockKey]
+	if lock == nil {
+		lock = &localUploadLock{guard: make(chan struct{}, 1)}
+		lock.guard <- struct{}{}
+		localUploadLocks.byKey[lockKey] = lock
+	}
+	lock.users++
+	localUploadLocks.Unlock()
+
+	select {
+	case <-ctx.Done():
+		localUploadLocks.Lock()
+		lock.users--
+		if lock.users == 0 {
+			delete(localUploadLocks.byKey, lockKey)
+		}
+		localUploadLocks.Unlock()
+		return nil, ctx.Err()
+	case <-lock.guard:
+		return func() {
+			lock.guard <- struct{}{}
+			localUploadLocks.Lock()
+			lock.users--
+			if lock.users == 0 {
+				delete(localUploadLocks.byKey, lockKey)
+			}
+			localUploadLocks.Unlock()
+		}, nil
+	}
+}
 
 type FileRecord struct {
 	Filename string
@@ -65,7 +114,8 @@ func (s *LocalFileStore) Upload(
 	ctx context.Context,
 	cfg DependencyConfig,
 	orgID, guildID, agentID, filename string,
-	content []byte,
+	content io.Reader,
+	contentLength int64,
 	contentType string,
 	metadata map[string]any,
 ) error {
@@ -77,6 +127,21 @@ func (s *LocalFileStore) Upload(
 	if strings.TrimSpace(contentType) == "" {
 		contentType = "application/octet-stream"
 	}
+	if contentLength < 0 {
+		return fmt.Errorf("invalid content length")
+	}
+	cleanName, err := SanitizeFilename(filename)
+	if err != nil {
+		return err
+	}
+	key := objectKey(scope, cleanName)
+	if scope.Protocol == "file" {
+		release, err := acquireLocalUpload(ctx, scope, key)
+		if err != nil {
+			return err
+		}
+		defer release()
+	}
 
 	exists, err := s.Exists(ctx, cfg, orgID, guildID, agentID, filename)
 	if err != nil {
@@ -86,55 +151,73 @@ func (s *LocalFileStore) Upload(
 		return ErrFileAlreadyExists
 	}
 
-	cleanName, err := SanitizeFilename(filename)
-	if err != nil {
-		return err
-	}
-	key := objectKey(scope, cleanName)
-
 	bucket, err := s.openBucket(ctx, scope)
 	if err != nil {
 		return err
 	}
-
-	writer, err := bucket.NewWriter(ctx, key, nil)
-	if err != nil {
-		return fmt.Errorf("failed to open file for writing: %w", err)
-	}
-	if _, err := io.Copy(writer, bytes.NewReader(content)); err != nil {
-		_ = writer.Close()
-		return fmt.Errorf("failed to write file: %w", err)
-	}
-	if err := writer.Close(); err != nil {
-		return fmt.Errorf("failed to finalize file write: %w", err)
-	}
-
 	meta := map[string]any{}
 	for k, v := range metadata {
 		meta[k] = v
 	}
-	meta["content_length"] = len(content)
+	meta["content_length"] = contentLength
 	meta["content_type"] = contentType
 	meta["uploaded_at"] = time.Now().UTC().Format(time.RFC3339Nano)
-
 	metaBytes, err := json.Marshal(meta)
 	if err != nil {
 		return fmt.Errorf("failed to marshal metadata: %w", err)
 	}
 
-	metaWriter, err := bucket.NewWriter(ctx, metaObjectKey(scope, cleanName), nil)
+	writeCtx, abort := context.WithCancel(ctx)
+	defer abort()
+	writer, err := bucket.NewWriter(writeCtx, key, &blob.WriterOptions{IfNotExist: true})
 	if err != nil {
+		return fmt.Errorf("failed to open file for writing: %w", err)
+	}
+	written, err := io.Copy(writer, content)
+	if err != nil || written != contentLength {
+		abort()
+		_ = writer.Close()
+		if err == nil {
+			err = fmt.Errorf("content length changed during upload")
+		}
+		if gcerrors.Code(err) == gcerrors.FailedPrecondition {
+			return ErrFileAlreadyExists
+		}
+		return fmt.Errorf("failed to write file: %w", err)
+	}
+	if err := writer.Close(); err != nil {
+		if gcerrors.Code(err) == gcerrors.FailedPrecondition {
+			return ErrFileAlreadyExists
+		}
+		return fmt.Errorf("failed to finalize file write: %w", err)
+	}
+
+	metaCtx, metaAbort := context.WithCancel(ctx)
+	defer metaAbort()
+	metaWriter, err := bucket.NewWriter(metaCtx, metaObjectKey(scope, cleanName), nil)
+	if err != nil {
+		s.deleteIncompleteUpload(bucket, key, metaObjectKey(scope, cleanName))
 		return fmt.Errorf("failed to open metadata file for writing: %w", err)
 	}
 	if _, err := io.Copy(metaWriter, bytes.NewReader(metaBytes)); err != nil {
+		metaAbort()
 		_ = metaWriter.Close()
+		s.deleteIncompleteUpload(bucket, key, metaObjectKey(scope, cleanName))
 		return fmt.Errorf("failed to write metadata: %w", err)
 	}
 	if err := metaWriter.Close(); err != nil {
+		s.deleteIncompleteUpload(bucket, key, metaObjectKey(scope, cleanName))
 		return fmt.Errorf("failed to finalize metadata write: %w", err)
 	}
 
 	return nil
+}
+
+func (s *LocalFileStore) deleteIncompleteUpload(bucket *blob.Bucket, key, metaKey string) {
+	cleanupCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	_ = bucket.Delete(cleanupCtx, metaKey)
+	_ = bucket.Delete(cleanupCtx, key)
 }
 
 func (s *LocalFileStore) Exists(

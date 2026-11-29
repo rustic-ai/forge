@@ -2,11 +2,13 @@ package command
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"os/signal"
 	"syscall"
 
 	"github.com/rustic-ai/forge/forge-go/agent"
+	"github.com/rustic-ai/forge/forge-go/filesystem"
 	"github.com/rustic-ai/forge/forge-go/forgepath"
 	"github.com/rustic-ai/forge/forge-go/helper/logging"
 	"github.com/spf13/cobra"
@@ -20,6 +22,7 @@ var (
 	serverListen                  string
 	serverManagerAPIBase          string
 	serverDataDir                 string
+	serverMaxFileUploadBytes      int64
 	serverDependencyConfig        string
 	serverSecretProviders         string
 	serverWithClient              bool
@@ -54,6 +57,7 @@ func init() {
 	ServerCmd.Flags().StringVar(&serverListen, "listen", ":9090", "HTTP server bind address")
 	ServerCmd.Flags().StringVar(&serverManagerAPIBase, "manager-api-base-url", "", "Externally reachable Forge manager API base URL (e.g. http://forge.example.com:9090)")
 	ServerCmd.Flags().StringVar(&serverDataDir, "data-dir", "", "Base path for central file storage (default: <forge-home>/data)")
+	ServerCmd.Flags().Int64Var(&serverMaxFileUploadBytes, "max-file-upload-bytes", filesystem.DefaultMaxFileUploadBytes, "Maximum bytes per Guild or agent file upload")
 	ServerCmd.Flags().StringVar(&serverDependencyConfig, "dependency-config", forgepath.DefaultDependencyConfigPath, "Path to dependency map config")
 	ServerCmd.Flags().StringVar(&serverSecretProviders, "secret-providers", "keychain", "Ordered runtime secret provider chain (keychain,env,dotenv,file); non-keychain providers are unsafe")
 	ServerCmd.Flags().BoolVar(&serverWithClient, "with-client", false, "Start an in-process Forge client/node")
@@ -87,6 +91,9 @@ var ServerCmd = &cobra.Command{
 	Short: "Start the Forge distributed server",
 	Long:  `Starts the server core with an HTTP API, metastore, and central queue management.`,
 	PreRunE: func(cmd *cobra.Command, _ []string) error {
+		if serverMaxFileUploadBytes <= 0 {
+			return fmt.Errorf("--max-file-upload-bytes must be positive")
+		}
 		return validateSecretProviderFlag(cmd, serverSecretProviders)
 	},
 	Run: func(cmd *cobra.Command, args []string) {
@@ -119,6 +126,7 @@ var ServerCmd = &cobra.Command{
 			ListenAddress:               serverListen,
 			ManagerAPIBaseURL:           serverManagerAPIBase,
 			DataDir:                     dataDir,
+			MaxFileUploadBytes:          serverMaxFileUploadBytes,
 			DependencyConfig:            serverDependencyConfig,
 			SecretProviders:             serverSecretProviders,
 			WithClient:                  serverWithClient,
