@@ -281,7 +281,7 @@ func ToAgentSpec(model *AgentModel) *protocol.AgentSpec {
 		spec.QOS = *qos
 	}
 	if model.Properties != nil {
-		spec.Properties = map[string]interface{}(model.Properties)
+		spec.Properties = withoutLegacyDependencyProfiles(map[string]interface{}(model.Properties))
 	}
 
 	if model.DependencyMap != nil {
@@ -438,4 +438,43 @@ func ToRoutingRule(model *GuildRoutes) *protocol.RoutingRule {
 
 	rule.Normalize()
 	return rule
+}
+
+// legacyDependencyProfilesProperty is where Forge 0.8.1 and earlier recorded an agent's launch-time dependency
+// profiles: inside the agent's properties. They are now kept in AgentModel.DependencyProfiles. Agents stored by
+// those versions still carry the property, and an agent without a properties class rejects it, so it is never
+// handed back out with the spec.
+const legacyDependencyProfilesProperty = "_forge_dependency_profiles"
+
+func withoutLegacyDependencyProfiles(properties map[string]interface{}) map[string]interface{} {
+	if _, found := properties[legacyDependencyProfilesProperty]; !found {
+		return properties
+	}
+	cleaned := make(map[string]interface{}, len(properties)-1)
+	for key, value := range properties {
+		if key != legacyDependencyProfilesProperty {
+			cleaned[key] = value
+		}
+	}
+	return cleaned
+}
+
+// LaunchDependencyProfiles returns the dependency profiles chosen when the agent was launched. For agents stored
+// by Forge 0.8.1 and earlier, which have no DependencyProfiles, they are read from the legacy property.
+func (a *AgentModel) LaunchDependencyProfiles() []string {
+	if len(a.DependencyProfiles) > 0 {
+		return append([]string(nil), a.DependencyProfiles...)
+	}
+	var profiles []string
+	switch values := a.Properties[legacyDependencyProfilesProperty].(type) {
+	case []string:
+		profiles = append(profiles, values...)
+	case []interface{}:
+		for _, value := range values {
+			if key, ok := value.(string); ok && key != "" {
+				profiles = append(profiles, key)
+			}
+		}
+	}
+	return profiles
 }

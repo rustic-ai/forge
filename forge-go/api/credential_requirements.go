@@ -50,6 +50,7 @@ func (r resolvedAgentCredentialRequirements) requirements() protocol.CredentialR
 
 func resolveGuildCredentialRequirements(
 	spec *protocol.GuildSpec,
+	dependencyProfiles map[string][]string,
 	reg *registry.Registry,
 	configPath string,
 ) ([]resolvedAgentCredentialRequirements, error) {
@@ -59,7 +60,8 @@ func resolveGuildCredentialRequirements(
 	}
 	resolved := make([]resolvedAgentCredentialRequirements, 0, len(spec.Agents))
 	for index := range spec.Agents {
-		agentRequirements, err := resolveAgentCredentialRequirements(&spec.Agents[index], reg, profiles)
+		agent := &spec.Agents[index]
+		agentRequirements, err := resolveAgentCredentialRequirements(agent, dependencyProfiles[agent.ID], reg, profiles)
 		if err != nil {
 			return nil, fmt.Errorf("agent %q: %w", spec.Agents[index].Name, err)
 		}
@@ -70,7 +72,7 @@ func resolveGuildCredentialRequirements(
 
 // ResolveAgentCredentialRequirements resolves one agent against the supplied
 // Forge registry and dependency profile configuration.
-func ResolveAgentCredentialRequirements(agent *protocol.AgentSpec, reg *registry.Registry, configPath string) (protocol.CredentialRequirements, error) {
+func ResolveAgentCredentialRequirements(agent *protocol.AgentSpec, dependencyProfiles []string, reg *registry.Registry, configPath string) (protocol.CredentialRequirements, error) {
 	if strings.TrimSpace(configPath) == "" {
 		configPath = dependencyConfigPath()
 	}
@@ -78,7 +80,7 @@ func ResolveAgentCredentialRequirements(agent *protocol.AgentSpec, reg *registry
 	if err != nil {
 		return protocol.CredentialRequirements{}, err
 	}
-	resolved, err := resolveAgentCredentialRequirements(agent, reg, profiles)
+	resolved, err := resolveAgentCredentialRequirements(agent, dependencyProfiles, reg, profiles)
 	if err != nil {
 		return protocol.CredentialRequirements{}, err
 	}
@@ -122,6 +124,7 @@ func validateCredentialCatalog(reg *registry.Registry, profiles map[string]confi
 
 func resolveAgentCredentialRequirements(
 	agent *protocol.AgentSpec,
+	dependencyProfiles []string,
 	reg *registry.Registry,
 	profiles map[string]configuredDependencyProfile,
 ) (resolvedAgentCredentialRequirements, error) {
@@ -183,7 +186,9 @@ func resolveAgentCredentialRequirements(
 	if err := add(entry.Requirements, agentSource); err != nil {
 		return resolvedAgentCredentialRequirements{}, fmt.Errorf("agent registry requirements: %w", err)
 	}
-	for _, key := range agentProfileKeys(agent) {
+	profileKeys := append([]string(nil), dependencyProfiles...)
+	sort.Strings(profileKeys)
+	for _, key := range profileKeys {
 		profile, exists := profiles[key]
 		if !exists {
 			return resolvedAgentCredentialRequirements{}, fmt.Errorf("selected dependency profile %q does not exist", key)

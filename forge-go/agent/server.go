@@ -22,6 +22,7 @@ import (
 	"github.com/rustic-ai/forge/forge-go/embed"
 	"github.com/rustic-ai/forge/forge-go/filesystem"
 	"github.com/rustic-ai/forge/forge-go/forgepath"
+	"github.com/rustic-ai/forge/forge-go/guild"
 	"github.com/rustic-ai/forge/forge-go/guild/store"
 	"github.com/rustic-ai/forge/forge-go/messaging"
 	"github.com/rustic-ai/forge/forge-go/protocol"
@@ -216,6 +217,9 @@ func StartServer(ctx context.Context, cfg *ServerConfig) error {
 
 	queueListener.OnSpawn = func(ctx context.Context, req *protocol.SpawnRequest) {
 		agentID := req.AgentSpec.ID
+		// Dependency profile placement is Forge-owned. Never trust a profile list
+		// supplied by a spawn caller; reload the persisted launch metadata below.
+		req.DependencyProfiles = nil
 
 		// IDEMPOTENCY GATE: skip if already actively tracked in PlacementMap
 		if scheduler.GlobalPlacementMap.IsActivelyTracked(req.GuildID, agentID) {
@@ -232,36 +236,51 @@ func StartServer(ctx context.Context, cfg *ServerConfig) error {
 		// Load guild model once; used for both messaging config and spec attachment.
 		gm, err := db.GetGuild(req.GuildID)
 		if err != nil {
-			slog.Default().Warn("failed to load guild spec for spawn dispatch", "guild", req.GuildID, "error", err)
+			_ = responder.SendError(ctx, req.RequestID, "failed to load persisted guild for spawn dispatch")
+			return
 		}
-		if gm != nil {
-			if req.MessagingConfig == nil {
-				req.MessagingConfig = &protocol.MessagingConfig{
-					BackendModule: gm.BackendModule,
-					BackendClass:  gm.BackendClass,
-					BackendConfig: map[string]interface{}(gm.BackendConfig),
-				}
+		if req.MessagingConfig == nil {
+			req.MessagingConfig = &protocol.MessagingConfig{
+				BackendModule: gm.BackendModule,
+				BackendClass:  gm.BackendClass,
+				BackendConfig: map[string]interface{}(gm.BackendConfig),
 			}
-			// Distributed workers may not have DB access. Attach the full guild spec so the
-			// runtime can build FORGE_GUILD_JSON from the spawn payload alone.
-			if req.ClientProperties == nil {
-				req.ClientProperties = protocol.JSONB{}
-			}
-			if _, exists := req.ClientProperties["guild_spec"]; !exists {
-				req.ClientProperties["guild_spec"] = store.ToGuildSpec(gm)
-			}
+		}
+		// Distributed workers may not have DB access. Attach the full guild spec so the
+		// runtime can build FORGE_GUILD_JSON from the spawn payload alone.
+		if req.ClientProperties == nil {
+			req.ClientProperties = protocol.JSONB{}
+		}
+		if _, exists := req.ClientProperties["guild_spec"]; !exists {
+			req.ClientProperties["guild_spec"] = store.ToGuildSpec(gm)
 		}
 
-		credentialAgent := &req.AgentSpec
-		if gm != nil {
-			for index := range gm.Agents {
-				if gm.Agents[index].ID == agentID {
-					credentialAgent = store.ToAgentSpec(&gm.Agents[index])
-					break
-				}
+		managerID := gm.ID + "#manager_agent"
+		if agentID == managerID {
+			// Rebuild the Guild Manager's spec from the persisted guild instead of
+			// trusting the queued payload. Its stored row leaves out the manager API
+			// token, which BuildGuildManagerSpawnRequest takes from the environment.
+			managerRequest, buildErr := guild.BuildGuildManagerSpawnRequest(
+				store.ToGuildSpec(gm), gm.OrganizationID, gm.CreatedBy,
+			)
+			if buildErr != nil {
+				_ = responder.SendError(ctx, req.RequestID, "failed to rebuild persisted guild manager for spawn dispatch")
+				return
 			}
+			req.AgentSpec = managerRequest.AgentSpec
+		} else {
+			persistedAgent, loadErr := db.GetAgent(req.GuildID, agentID)
+			if loadErr != nil {
+				_ = responder.SendError(ctx, req.RequestID, "failed to load persisted agent for spawn dispatch")
+				return
+			}
+			// The persisted record is authoritative for both the clean runtime spec and
+			// Forge-owned placement metadata. Caller-supplied values never reach workers.
+			req.AgentSpec = *store.ToAgentSpec(persistedAgent)
+			req.DependencyProfiles = persistedAgent.LaunchDependencyProfiles()
 		}
-		resolvedRequirements, err := api.ResolveAgentCredentialRequirements(credentialAgent, credentialRegistry, cfg.DependencyConfig)
+
+		resolvedRequirements, err := api.ResolveAgentCredentialRequirements(&req.AgentSpec, req.DependencyProfiles, credentialRegistry, cfg.DependencyConfig)
 		if err != nil {
 			_ = responder.SendError(ctx, req.RequestID, fmt.Sprintf("failed to resolve agent credential requirements: %v", err))
 			return
@@ -370,14 +389,22 @@ func StartServer(ctx context.Context, cfg *ServerConfig) error {
 	}
 	resolver := filesystem.NewFileSystemResolver(fsBasePath)
 	fileStore := filesystem.NewLocalFileStore(resolver)
+	maxFileUploadBytes := cfg.MaxFileUploadBytes
+	if maxFileUploadBytes == 0 {
+		maxFileUploadBytes = filesystem.DefaultMaxFileUploadBytes
+	}
 
 	httpServer := api.NewServer(db, statusStore, controlPlane, msgBackend, fileStore, cfg.ListenAddress).
 		WithDataDir(fsRoot).
+		WithMaxFileUploadBytes(maxFileUploadBytes).
 		WithObservability(cfg.TelemetryMode, cfg.TelemetrySQLiteDBPath).
 		WithModelFit("", cfg.DependencyConfig, nil).
 		WithLaunchPreparationControl(controlPlane)
 	if err := httpServer.ValidateConfiguration(); err != nil {
 		return err
+	}
+	if err := httpServer.PrepareUploadDirectory(); err != nil {
+		return fmt.Errorf("prepare upload directory: %w", err)
 	}
 	if err := httpServer.WithSecureStores(secretProvider); err != nil {
 		return fmt.Errorf("initialize secure stores: %w", err)
@@ -528,7 +555,7 @@ func dispatchAcceptedSpawn(ctx context.Context, controlPlane control.ControlPlan
 		usingPreparedPlacement = true
 	} else {
 		var err error
-		nodeID, err = sched.Schedule(req.AgentSpec)
+		nodeID, err = sched.ScheduleWithDependencyProfiles(req.AgentSpec, req.DependencyProfiles)
 		if err != nil {
 			placements.MarkAccepted(guildID, agentID, placement.Payload)
 			if entry, found := placements.Find(guildID, agentID); found {

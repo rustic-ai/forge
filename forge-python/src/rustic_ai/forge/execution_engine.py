@@ -6,6 +6,7 @@ import re
 import threading
 import time
 import uuid
+from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Type
 
 import nats
@@ -24,7 +25,7 @@ logger = logging.getLogger(__name__)
 CONTROL_QUEUE = "forge:control:requests"
 _CTRL_RESPONSE_STREAM = "CTRL_RESPONSES"
 _AGENT_STATUS_KV = "agent-status"
-_DEFAULT_ACCEPTED_WARMUP_SECONDS = 5.0
+_DEFAULT_ACCEPTED_WARMUP_SECONDS = 0.1
 
 
 def _ctrl_sanitize(name: str) -> str:
@@ -41,6 +42,27 @@ def _decode_redis(value: bytes | str) -> str:
     if isinstance(value, bytes):
         return value.decode("utf-8")
     return value
+
+
+def _unexpired_status(status: Any) -> Optional[dict]:
+    """Return a NATS agent status, or None once its lease has expired.
+
+    Forge keeps each status's lease in the value as ``expires_at``, because the
+    bucket only has one TTL for every entry. Entries without one, written by
+    Forge 0.8.1 and earlier, last until the bucket TTL removes them.
+    """
+    if not isinstance(status, dict):
+        return None
+    expires_at = status.get("expires_at")
+    if not expires_at:
+        return status
+    try:
+        expiry = datetime.fromisoformat(expires_at)
+    except (TypeError, ValueError):
+        return status
+    if expiry.tzinfo is None:
+        expiry = expiry.replace(tzinfo=timezone.utc)
+    return status if datetime.now(timezone.utc) < expiry else None
 
 
 class _NATSControlClient:
@@ -162,7 +184,7 @@ class _NATSControlClient:
                 return None
             try:
                 entry = await kv.get(key)
-                return json.loads(entry.value)
+                return _unexpired_status(json.loads(entry.value))
             except nats.js.errors.KeyNotFoundError:
                 return None
 
@@ -304,8 +326,7 @@ class ForgeExecutionEngine(ExecutionEngine):
         response = self._send_command("spawn", payload)
         if not response or not response.get("success", False):
             error_msg = (response or {}).get("error", "unknown error")
-            logger.error("Agent spawn failed: %s", error_msg)
-            return None
+            raise RuntimeError(f"Forge rejected agent spawn: {error_msg}")
 
         self._agents[agent_spec.id] = agent_spec
         self._wait_for_initial_warmup()

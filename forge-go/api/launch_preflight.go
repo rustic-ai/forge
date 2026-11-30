@@ -50,7 +50,7 @@ func opaqueRequirementID(kind, identity string) string {
 	return "req_" + hex.EncodeToString(sum[:12])
 }
 
-func (s *Server) evaluateRequirements(spec *protocol.GuildSpec, orgID string) (LaunchPreflightResponse, error) {
+func (s *Server) evaluateRequirements(spec *protocol.GuildSpec, dependencyProfiles map[string][]string, orgID string) (LaunchPreflightResponse, error) {
 	if s.credentialRegistry == nil {
 		reg, err := registry.Load("", s.oauthManager)
 		if err != nil {
@@ -58,7 +58,7 @@ func (s *Server) evaluateRequirements(spec *protocol.GuildSpec, orgID string) (L
 		}
 		s.credentialRegistry = reg
 	}
-	resolved, err := resolveGuildCredentialRequirements(spec, s.credentialRegistry, dependencyConfigPath())
+	resolved, err := resolveGuildCredentialRequirements(spec, dependencyProfiles, s.credentialRegistry, dependencyConfigPath())
 	if err != nil {
 		return LaunchPreflightResponse{}, err
 	}
@@ -210,12 +210,12 @@ func (s *Server) handlePreflightGuildFromBlueprint() http.HandlerFunc {
 			}
 			return
 		}
-		spec, err := materializeBlueprintLaunch(s.store, blueprint, req)
+		launch, err := materializeBlueprintLaunch(s.store, blueprint, req)
 		if err != nil {
 			ReplyError(w, http.StatusUnprocessableEntity, err.Error())
 			return
 		}
-		response, err := s.evaluateRequirements(spec, req.OrgID)
+		response, err := s.evaluateRequirements(launch.Spec, launch.DependencyProfiles, req.OrgID)
 		if err != nil {
 			ReplyError(w, http.StatusInternalServerError, "failed to check launch requirements: "+err.Error())
 			return

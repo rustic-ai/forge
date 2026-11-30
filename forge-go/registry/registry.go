@@ -6,6 +6,8 @@ import (
 	"os"
 	"strings"
 
+	"github.com/rustic-ai/forge/forge-go/version"
+
 	"github.com/rustic-ai/forge/forge-go/oauth"
 	"github.com/rustic-ai/forge/forge-go/protocol"
 	"gopkg.in/yaml.v3"
@@ -169,10 +171,7 @@ func ResolveCommand(entry *AgentRegistryEntry, extraDeps []string) []string {
 		if py := UVPython(); py != "" {
 			cmd = append(cmd, "--python", py)
 		}
-		forgePkg := os.Getenv("FORGE_PYTHON_PKG")
-		if forgePkg == "" {
-			forgePkg = "rusticai-forge"
-		}
+		forgePkg := forgePythonPackage()
 		cmd = append(cmd, "--with", forgePkg)
 
 		for _, dep := range entry.WithDependencies {
@@ -216,10 +215,7 @@ func ResolveCommand(entry *AgentRegistryEntry, extraDeps []string) []string {
 // DependencyRequirements returns the Python packages represented by the
 // existing uvx command contract without changing that launch contract.
 func DependencyRequirements(entry *AgentRegistryEntry, extraDeps []string) []string {
-	forgePkg := strings.TrimSpace(os.Getenv("FORGE_PYTHON_PKG"))
-	if forgePkg == "" {
-		forgePkg = "rusticai-forge"
-	}
+	forgePkg := forgePythonPackage()
 	requirements := []string{forgePkg, "rusticai-core"}
 	requirements = append(requirements, entry.WithDependencies...)
 	if envDeps := os.Getenv("FORGE_EXTRA_DEPS"); envDeps != "" {
@@ -234,6 +230,13 @@ func DependencyRequirements(entry *AgentRegistryEntry, extraDeps []string) []str
 		}
 	}
 	return requirements
+}
+
+func forgePythonPackage() string {
+	if configured := strings.TrimSpace(os.Getenv("FORGE_PYTHON_PKG")); configured != "" {
+		return configured
+	}
+	return "rusticai-forge==" + version.Version
 }
 
 func appendDependencyValues(requirements []string, value string) []string {

@@ -221,7 +221,7 @@ func (r *Reconciler) dispatchAccepted(ctx context.Context, p AgentPlacement) err
 		return err
 	}
 
-	nodeID, err := NewScheduler(r.registry).Schedule(req.AgentSpec)
+	nodeID, err := NewScheduler(r.registry).ScheduleWithDependencyProfiles(req.AgentSpec, req.DependencyProfiles)
 	if err != nil {
 		r.placementMap.MarkAccepted(p.GuildID, p.AgentID, p.Payload)
 		if entry, ok := r.placementMap.Find(p.GuildID, p.AgentID); ok {

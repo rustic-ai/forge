@@ -187,6 +187,36 @@ def test_run_agent_preserves_explicit_client_org(engine, mock_redis):
     assert payload["client_properties"]["organization_id"] == "org-explicit"
 
 
+def test_run_agent_raises_when_spawn_is_rejected(engine, mock_redis):
+    mock_redis.brpop.return_value = (
+        b"queue_name",
+        json.dumps(
+            {
+                "request_id": "test-req-rejected",
+                "success": False,
+                "error": "persisted agent is unavailable",
+            }
+        ).encode("utf-8"),
+    )
+
+    with patch(
+        "rustic_ai.forge.execution_engine.uuid.uuid4",
+        return_value="test-req-rejected",
+    ):
+        with pytest.raises(
+            RuntimeError,
+            match="Forge rejected agent spawn: persisted agent is unavailable",
+        ):
+            engine.run_agent(
+                guild_spec=MagicMock(spec=GuildSpec),
+                agent_spec=_make_agent_spec("agent-rejected"),
+                messaging_config=_make_messaging_config(),
+                machine_id=1,
+            )
+
+    assert "agent-rejected" not in engine._agents
+
+
 # ---------------------------------------------------------------------------
 # NATS backend tests — ForgeExecutionEngine routes through _NATSControlClient
 # when NATS_URL is set.  _NATSControlClient is mocked to avoid a real server.
@@ -257,34 +287,34 @@ def test_nats_run_agent_success(nats_engine):
 
 
 def test_nats_run_agent_spawn_failure(nats_engine):
-    """Engine returns None and does not track agent when spawn reports failure."""
+    """Engine raises and does not track an agent when spawn reports failure."""
     nats_engine._mock_nats.wait_response.return_value = json.dumps(
         {"success": False, "error": "no node available"}
     ).encode()
 
-    agent = nats_engine.run_agent(
-        guild_spec=MagicMock(spec=GuildSpec),
-        agent_spec=_make_agent_spec("agent-fail"),
-        messaging_config=_make_messaging_config(),
-        machine_id=1,
-    )
+    with pytest.raises(RuntimeError, match="Forge rejected agent spawn"):
+        nats_engine.run_agent(
+            guild_spec=MagicMock(spec=GuildSpec),
+            agent_spec=_make_agent_spec("agent-fail"),
+            messaging_config=_make_messaging_config(),
+            machine_id=1,
+        )
 
-    assert agent is None
     assert "agent-fail" not in nats_engine._agents
 
 
 def test_nats_run_agent_timeout(nats_engine):
-    """Engine returns None when wait_response times out (returns None)."""
+    """Engine raises when wait_response times out (returns None)."""
     nats_engine._mock_nats.wait_response.return_value = None
 
-    agent = nats_engine.run_agent(
-        guild_spec=MagicMock(spec=GuildSpec),
-        agent_spec=_make_agent_spec("agent-timeout"),
-        messaging_config=_make_messaging_config(),
-        machine_id=1,
-    )
+    with pytest.raises(RuntimeError, match="Forge rejected agent spawn: unknown error"):
+        nats_engine.run_agent(
+            guild_spec=MagicMock(spec=GuildSpec),
+            agent_spec=_make_agent_spec("agent-timeout"),
+            messaging_config=_make_messaging_config(),
+            machine_id=1,
+        )
 
-    assert agent is None
     assert "agent-timeout" not in nats_engine._agents
 
 
@@ -357,3 +387,37 @@ def test_nats_backend_does_not_inherit_redis_config(nats_engine):
 
     # redis_client must NOT have been injected into the NATS messaging config
     assert "redis_client" not in cfg.backend_config
+
+
+@pytest.mark.parametrize("override, expected", [(None, 0.1), ("0.25", 0.25), ("0", 0)])
+def test_accepted_warmup_default_and_override(
+    mock_redis, monkeypatch, override, expected
+):
+    monkeypatch.delenv("FORGE_AGENT_ACCEPTED_WARMUP_SECONDS", raising=False)
+    if override is not None:
+        monkeypatch.setenv("FORGE_AGENT_ACCEPTED_WARMUP_SECONDS", override)
+    with patch("rustic_ai.forge.execution_engine.Redis", return_value=mock_redis):
+        engine = ForgeExecutionEngine(guild_id="guild-1", organization_id="org-1")
+    with patch("rustic_ai.forge.execution_engine.time.sleep") as sleep:
+        engine._wait_for_initial_warmup()
+        if expected:
+            sleep.assert_called_once_with(expected)
+        else:
+            sleep.assert_not_called()
+
+
+def test_nats_status_honours_its_lease():
+    from datetime import datetime, timedelta, timezone
+
+    from rustic_ai.forge.execution_engine import _unexpired_status
+
+    now = datetime.now(timezone.utc)
+    soon = (now + timedelta(seconds=30)).isoformat()
+    past = (now - timedelta(seconds=1)).isoformat()
+    go_time = "2026-11-29T17:29:22.610696123Z"
+
+    assert _unexpired_status({"state": "running", "expires_at": soon})
+    assert _unexpired_status({"state": "running", "expires_at": past}) is None
+    assert _unexpired_status({"state": "running", "expires_at": go_time}) is None
+    # Forge 0.8.1 and earlier wrote no lease; the bucket TTL removes those.
+    assert _unexpired_status({"state": "running"}) == {"state": "running"}

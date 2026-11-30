@@ -797,7 +797,7 @@ wheels = [
 
 [[package]]
 name = "rusticai-core"
-version = "1.5.0"
+version = "1.5.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "aiohttp" },
@@ -820,14 +820,14 @@ dependencies = [
     { name = "types-python-dateutil" },
     { name = "types-pyyaml" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/27/fa/5c0ee52ba97ca9502067ed73e0ac95eb6dd0882e83d76749a095a94c5c29/rusticai_core-1.5.0.tar.gz", hash = "sha256:8c90461bd0407cdf766dfbebfdc6b63df2bde8b845265ba03ae3119e71e5ddb9", size = 163849, upload-time = "2026-11-28T06:25:23.206Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/95/cb/cb09420505a56b9d4f88468d1c46cfbed48d7892fd5e900389f50d7cbb67/rusticai_core-1.5.1.tar.gz", hash = "sha256:f8dd714470f8533f7ea500ab9d352a2940778b924dd801a6c2a797eda03234d6", size = 165039, upload-time = "2026-11-29T21:29:10.094Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/bc/cb/47423746feec396263ceeaf0fcc0ac5922c48a4f4155f41dbea72b8f59ac/rusticai_core-1.5.0-py3-none-any.whl", hash = "sha256:7ba414a45f46c6e1dc7ced23e819233e8baa569de93e3954ee68a26e37ab7148", size = 225848, upload-time = "2026-11-28T06:25:24.072Z" },
+    { url = "https://files.pythonhosted.org/packages/13/e1/2a9bf159f3ffbffad672ed772dab974c995ef85daf3c80e13bb1508ab59f/rusticai_core-1.5.1-py3-none-any.whl", hash = "sha256:405efc19c50ea6de2b6d7d5a0409e749dcfa71e962dca7762b31a73439032d4d", size = 227020, upload-time = "2026-11-29T21:29:11.084Z" },
 ]
 
 [[package]]
 name = "rusticai-forge"
-version = "0.8.1"
+version = "0.8.2"
 source = { editable = "." }
 dependencies = [
     { name = "httpx" },
@@ -850,7 +850,7 @@ requires-dist = [
     { name = "httpx", specifier = ">=0.28.1,<1.0.0" },
     { name = "nats-py", specifier = ">=2.9.0,<3.0.0" },
     { name = "pyzmq", specifier = ">=26.0.0,<28.0.0" },
-    { name = "rusticai-core", specifier = ">=1.5.0,<2.0.0" },
+    { name = "rusticai-core", specifier = ">=1.5.1,<2.0.0" },
     { name = "rusticai-redis", specifier = ">=1.5.0,<2.0.0" },
 ]
 

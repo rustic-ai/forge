@@ -46,6 +46,7 @@ type Server struct {
 	preparationControl control.ControlPlane
 	configurationError error
 	dataDir            string
+	maxFileUploadBytes int64
 	listenAddr         string
 	server             *http.Server
 }
@@ -73,8 +74,15 @@ func NewServer(db store.Store, statusStore supervisor.AgentStatusStore, controlP
 		localUI:            localUI,
 		configurationError: identityErr,
 		dataDir:            forgepath.Resolve("data"),
+		maxFileUploadBytes: filesystem.DefaultMaxFileUploadBytes,
 		listenAddr:         listenAddr,
 	}
+	return s
+}
+
+// WithMaxFileUploadBytes sets the per-file upload limit for all file routes.
+func (s *Server) WithMaxFileUploadBytes(limit int64) *Server {
+	s.maxFileUploadBytes = limit
 	return s
 }
 
@@ -91,6 +99,9 @@ func (s *Server) WithDataDir(dataDir string) *Server {
 // ValidateConfiguration rejects incomplete local identity configuration before
 // any HTTP listener or embedded client starts.
 func (s *Server) ValidateConfiguration() error {
+	if s.maxFileUploadBytes <= 0 {
+		return fmt.Errorf("max-file-upload-bytes must be positive")
+	}
 	if envString("FORGE_IDENTITY_MODE", "local") == "local" && s.configurationError != nil {
 		return fmt.Errorf("configure local identity: %w", s.configurationError)
 	}
@@ -146,11 +157,11 @@ func (s *Server) WithSecureStores(provider *secrets.CachedProvider) error {
 // ResolveAgentCredentialRequirements recomputes the exact Forge-owned
 // credential declaration for one persisted agent. The result is carried only
 // in the internal spawn envelope and is never written into AgentSpec.
-func (s *Server) ResolveAgentCredentialRequirements(agent *protocol.AgentSpec, configPath string) (protocol.CredentialRequirements, error) {
+func (s *Server) ResolveAgentCredentialRequirements(agent *protocol.AgentSpec, dependencyProfiles []string, configPath string) (protocol.CredentialRequirements, error) {
 	if s.credentialRegistry == nil {
 		return protocol.CredentialRequirements{}, fmt.Errorf("credential registry is not configured")
 	}
-	return ResolveAgentCredentialRequirements(agent, s.credentialRegistry, configPath)
+	return ResolveAgentCredentialRequirements(agent, dependencyProfiles, s.credentialRegistry, configPath)
 }
 
 func (s *Server) ClearSecureCaches() {

@@ -130,12 +130,12 @@ func (s *Server) handleCreateLaunchPreparation() http.HandlerFunc {
 			ReplyError(w, http.StatusForbidden, "Insufficient permissions to prepare launch")
 			return
 		}
-		spec, err := materializeBlueprintLaunch(s.store, blueprint, req)
+		launch, err := materializeBlueprintLaunch(s.store, blueprint, req)
 		if err != nil {
 			ReplyError(w, http.StatusUnprocessableEntity, err.Error())
 			return
 		}
-		current, err := s.evaluateRequirements(spec, req.OrgID)
+		current, err := s.evaluateRequirements(launch.Spec, launch.DependencyProfiles, req.OrgID)
 		if err != nil {
 			ReplyError(w, http.StatusInternalServerError, "failed to check launch requirements")
 			return
@@ -146,7 +146,7 @@ func (s *Server) handleCreateLaunchPreparation() http.HandlerFunc {
 			return
 		}
 
-		record, created, err := s.createPreparationRecord(blueprintID, req, spec)
+		record, created, err := s.createPreparationRecord(blueprintID, req, launch.Spec, launch.DependencyProfiles)
 		if err != nil {
 			code := preparationFailureCode(err, "dependency_prepare_failed")
 			ReplyJSON(w, http.StatusServiceUnavailable, LaunchPreparationResponse{
@@ -164,7 +164,7 @@ func (s *Server) handleCreateLaunchPreparation() http.HandlerFunc {
 	}
 }
 
-func (s *Server) createPreparationRecord(blueprintID string, req LaunchGuildFromBlueprintRequest, spec *protocol.GuildSpec) (*launchPreparationRecord, bool, error) {
+func (s *Server) createPreparationRecord(blueprintID string, req LaunchGuildFromBlueprintRequest, spec *protocol.GuildSpec, dependencyProfiles map[string][]string) (*launchPreparationRecord, bool, error) {
 	cache := s.preparationStore()
 	cache.createMu.Lock()
 	defer cache.createMu.Unlock()
@@ -191,7 +191,11 @@ func (s *Server) createPreparationRecord(blueprintID string, req LaunchGuildFrom
 		return nil, false, err
 	}
 	for _, agentSpec := range agentSpecs {
-		nodeID, scheduleErr := scheduler.GlobalScheduler.ScheduleForCapability(agentSpec, protocol.RuntimePreparationV1Capability)
+		nodeID, scheduleErr := scheduler.GlobalScheduler.ScheduleForCapabilityWithDependencyProfiles(
+			agentSpec,
+			dependencyProfiles[agentSpec.ID],
+			protocol.RuntimePreparationV1Capability,
+		)
 		if scheduleErr != nil {
 			for _, value := range agents {
 				scheduler.GlobalNodeRegistry.DeallocateCapacity(value.nodeID, scheduler.RequestedCapacity(value.spec))

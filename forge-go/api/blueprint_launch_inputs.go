@@ -65,12 +65,13 @@ func materializeBlueprintDependencySelections(
 	spec *protocol.GuildSpec,
 	configuration map[string]interface{},
 	configPath string,
-) error {
+) (map[string][]string, error) {
+	agentProfiles := map[string][]string{}
 	schema, _ := bp.Spec["configuration_schema"].(map[string]interface{})
 	properties, _ := schema["properties"].(map[string]interface{})
 	profiles, err := loadConfiguredDependencyProfiles(configPath)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if spec.Properties == nil {
 		spec.Properties = map[string]interface{}{}
@@ -88,43 +89,43 @@ func materializeBlueprintDependencySelections(
 		}
 		annotation, err := decodeDependencyAnnotation(rawAnnotation)
 		if err != nil {
-			return fmt.Errorf("configuration field %q: %w", fieldName, err)
+			return nil, fmt.Errorf("configuration field %q: %w", fieldName, err)
 		}
 		if err := validateDependencyAnnotation(s, bp, fieldName, property, annotation); err != nil {
-			return err
+			return nil, err
 		}
 		value, present := configuration[fieldName]
 		if !present {
 			if configurationFieldRequired(schema, fieldName) {
-				return fmt.Errorf("configuration field %q is required", fieldName)
+				return nil, fmt.Errorf("configuration field %q is required", fieldName)
 			}
 			continue
 		}
 		selected, err := selectedProfileKeys(value, annotation.Selection)
 		if err != nil {
-			return fmt.Errorf("configuration field %q: %w", fieldName, err)
+			return nil, fmt.Errorf("configuration field %q: %w", fieldName, err)
 		}
 		if annotation.Target.Kind == "agent_dependency" && len(selected) != 1 {
-			return fmt.Errorf("configuration field %q must select exactly one profile", fieldName)
+			return nil, fmt.Errorf("configuration field %q must select exactly one profile", fieldName)
 		}
 
 		profileMetadata := map[string]interface{}{}
 		for index, key := range selected {
 			profile, exists := profiles[key]
 			if !exists || !profileMatchesAnnotation(key, profile, annotation) {
-				return fmt.Errorf("profile %q is not allowed for configuration field %q", key, fieldName)
+				return nil, fmt.Errorf("profile %q is not allowed for configuration field %q", key, fieldName)
 			}
 			runtimeSpec := profile.runtimeSpec()
 			if annotation.Target.Kind == "agent_dependency" {
 				agent := findAgent(spec, annotation.Target.AgentID)
 				if agent == nil {
-					return fmt.Errorf("target agent %q not found", annotation.Target.AgentID)
+					return nil, fmt.Errorf("target agent %q not found", annotation.Target.AgentID)
 				}
 				if existing, exists := agent.DependencyMap[annotation.Target.DependencyKey]; exists && !reflect.DeepEqual(existing, runtimeSpec) {
-					return fmt.Errorf("dependency selection conflicts with existing binding for agent %q dependency %q", annotation.Target.AgentID, annotation.Target.DependencyKey)
+					return nil, fmt.Errorf("dependency selection conflicts with existing binding for agent %q dependency %q", annotation.Target.AgentID, annotation.Target.DependencyKey)
 				}
 				agent.DependencyMap[annotation.Target.DependencyKey] = runtimeSpec
-				appendAgentProfileKey(agent, key)
+				agentProfiles[agent.ID] = appendUniqueProfileKey(agentProfiles[agent.ID], key)
 			} else {
 				internalKey := fmt.Sprintf("__selection_%s_%d", fieldName, index)
 				spec.DependencyMap[internalKey] = runtimeSpec
@@ -147,37 +148,14 @@ func materializeBlueprintDependencySelections(
 	if len(snapshots) > 0 {
 		spec.Properties["dependency_selections"] = snapshots
 	}
-	return nil
+	return agentProfiles, nil
 }
 
-func appendAgentProfileKey(agent *protocol.AgentSpec, key string) {
-	if agent.Properties == nil {
-		agent.Properties = map[string]interface{}{}
-	}
-	keys := agentProfileKeys(agent)
+func appendUniqueProfileKey(keys []string, key string) []string {
 	if !containsFold(keys, key) {
 		keys = append(keys, key)
 	}
 	sort.Strings(keys)
-	agent.Properties[protocol.DependencyProfilesProperty] = keys
-}
-
-func agentProfileKeys(agent *protocol.AgentSpec) []string {
-	if agent == nil || agent.Properties == nil {
-		return []string{}
-	}
-	raw := agent.Properties[protocol.DependencyProfilesProperty]
-	keys := []string{}
-	switch values := raw.(type) {
-	case []string:
-		keys = append(keys, values...)
-	case []interface{}:
-		for _, value := range values {
-			if key, ok := value.(string); ok && strings.TrimSpace(key) != "" {
-				keys = append(keys, strings.TrimSpace(key))
-			}
-		}
-	}
 	return keys
 }
 
@@ -229,9 +207,11 @@ func validateDependencyAnnotation(s store.Store, bp *store.Blueprint, fieldName 
 		return fmt.Errorf("configuration field %q cannot resolve agents from the blueprint", fieldName)
 	}
 	className := ""
+	var targetAgent map[string]interface{}
 	for _, rawAgent := range rawAgents {
 		agent, _ := rawAgent.(map[string]interface{})
 		if agent["id"] == annotation.Target.AgentID {
+			targetAgent = agent
 			className, _ = agent["class_name"].(string)
 			break
 		}
@@ -240,13 +220,107 @@ func validateDependencyAnnotation(s store.Store, bp *store.Blueprint, fieldName 
 	if err != nil {
 		return fmt.Errorf("configuration field %q target agent is not registered", fieldName)
 	}
+	registeredKey := false
 	for _, dependency := range catalogAgentToResponse(entry).AgentDependencies {
 		requiredType := dependency.RequiredType
-		if dependency.DependencyKey == annotation.Target.DependencyKey && requiredType != nil && *requiredType == annotation.RequiredType {
-			return nil
+		if dependency.DependencyKey == annotation.Target.DependencyKey {
+			registeredKey = true
+			if requiredType != nil && *requiredType == annotation.RequiredType {
+				return nil
+			}
 		}
 	}
+	if !registeredKey && agentDeclaresNestedPluginDependency(targetAgent, annotation.Target.DependencyKey) {
+		return nil
+	}
 	return fmt.Errorf("configuration field %q dependency type does not match registered agent metadata", fieldName)
+}
+
+func agentDeclaresNestedPluginDependency(agent map[string]interface{}, dependencyKey string) bool {
+	if agent == nil || !stringListContains(agent["additional_dependencies"], dependencyKey) {
+		return false
+	}
+	return nestedPluginDeclaresDependency(agent["properties"], dependencyKey)
+}
+
+func nestedPluginDeclaresDependency(value interface{}, dependencyKey string) bool {
+	switch typed := value.(type) {
+	case map[string]interface{}:
+		kind, isPlugin := typed["kind"].(string)
+		if isPlugin && strings.TrimSpace(kind) != "" && stringListContains(typed["depends_on"], dependencyKey) {
+			return true
+		}
+		for key, nested := range typed {
+			if key == "depends_on" {
+				continue
+			}
+			if nestedPluginDeclaresDependency(nested, dependencyKey) {
+				return true
+			}
+		}
+	case []interface{}:
+		for _, nested := range typed {
+			if nestedPluginDeclaresDependency(nested, dependencyKey) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func stringListContains(value interface{}, expected string) bool {
+	switch typed := value.(type) {
+	case []string:
+		for _, item := range typed {
+			if item == expected {
+				return true
+			}
+		}
+	case []interface{}:
+		for _, item := range typed {
+			if text, ok := item.(string); ok && text == expected {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func nestedPluginDependencyAnnotations(bp *store.Blueprint, agentID string) ([]blueprintDependencyAnnotation, error) {
+	schema, _ := bp.Spec["configuration_schema"].(map[string]interface{})
+	properties, _ := schema["properties"].(map[string]interface{})
+	rawAgents, _ := bp.Spec["agents"].([]interface{})
+	var targetAgent map[string]interface{}
+	for _, rawAgent := range rawAgents {
+		agent, _ := rawAgent.(map[string]interface{})
+		if agent["id"] == agentID {
+			targetAgent = agent
+			break
+		}
+	}
+
+	annotations := []blueprintDependencyAnnotation{}
+	for fieldName, rawProperty := range properties {
+		property, _ := rawProperty.(map[string]interface{})
+		rawAnnotation, ok := property[dependencyAnnotationKey]
+		if !ok {
+			continue
+		}
+		annotation, err := decodeDependencyAnnotation(rawAnnotation)
+		if err != nil {
+			return nil, fmt.Errorf("configuration field %q: %w", fieldName, err)
+		}
+		if annotation.Target.Kind != "agent_dependency" || annotation.Target.AgentID != agentID {
+			continue
+		}
+		if agentDeclaresNestedPluginDependency(targetAgent, annotation.Target.DependencyKey) {
+			annotations = append(annotations, annotation)
+		}
+	}
+	sort.Slice(annotations, func(i, j int) bool {
+		return annotations[i].Target.DependencyKey < annotations[j].Target.DependencyKey
+	})
+	return annotations, nil
 }
 
 func decodeDependencyAnnotation(value interface{}) (blueprintDependencyAnnotation, error) {

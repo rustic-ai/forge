@@ -49,8 +49,8 @@ func TestDeleteGuildCreatorPurgesQuiescentGuildAndIsIdempotent(t *testing.T) {
 	require.NoError(t, os.MkdirAll(guildRuntime, 0o755))
 	require.NoError(t, os.MkdirAll(siblingRuntime, 0o755))
 	defaultFilesystem := filesystem.DependencyConfig{Protocol: "file"}
-	require.NoError(t, srv.fileStore.Upload(context.Background(), defaultFilesystem, model.OrganizationID, model.ID, "", "memory.txt", []byte("guild"), "text/plain", nil))
-	require.NoError(t, srv.fileStore.Upload(context.Background(), defaultFilesystem, model.OrganizationID, "guild-delete-sibling", "", "memory.txt", []byte("sibling"), "text/plain", nil))
+	require.NoError(t, srv.fileStore.Upload(context.Background(), defaultFilesystem, model.OrganizationID, model.ID, "", "memory.txt", bytes.NewBufferString("guild"), int64(len("guild")), "text/plain", nil))
+	require.NoError(t, srv.fileStore.Upload(context.Background(), defaultFilesystem, model.OrganizationID, "guild-delete-sibling", "", "memory.txt", bytes.NewBufferString("sibling"), int64(len("sibling")), "text/plain", nil))
 	guildWorkspace := filepath.Dir(srv.fileStore.Resolver().ResolvePath(model.OrganizationID, model.ID, ""))
 	siblingWorkspace := filepath.Dir(srv.fileStore.Resolver().ResolvePath(model.OrganizationID, "guild-delete-sibling", ""))
 

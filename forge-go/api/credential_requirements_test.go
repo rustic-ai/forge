@@ -48,21 +48,19 @@ llm_local:
 	serp := protocol.NewAgentSpec()
 	serp.ID, serp.Name, serp.ClassName = "serp", "Search", "test.SERPAgent"
 	serp.Resources.Secrets = []string{"MUST_NOT_BE_USED"}
-	resolved, err := ResolveAgentCredentialRequirements(&serp, reg, profilesPath)
+	resolved, err := ResolveAgentCredentialRequirements(&serp, nil, reg, profilesPath)
 	require.NoError(t, err)
 	require.Len(t, resolved.Secrets, 1)
 	require.Equal(t, "SERP_API_KEY", resolved.Secrets[0].Key)
 
 	llm := protocol.NewAgentSpec()
 	llm.ID, llm.Name, llm.ClassName = "llm", "LLM", "test.LLMAgent"
-	llm.Properties[protocol.DependencyProfilesProperty] = []string{"llm_openai"}
-	resolved, err = ResolveAgentCredentialRequirements(&llm, reg, profilesPath)
+	resolved, err = ResolveAgentCredentialRequirements(&llm, []string{"llm_openai"}, reg, profilesPath)
 	require.NoError(t, err)
 	require.Len(t, resolved.Secrets, 1)
 	require.Equal(t, "OPENAI_API_KEY", resolved.Secrets[0].Key)
 
-	llm.Properties[protocol.DependencyProfilesProperty] = []string{"llm_local"}
-	resolved, err = ResolveAgentCredentialRequirements(&llm, reg, profilesPath)
+	resolved, err = ResolveAgentCredentialRequirements(&llm, []string{"llm_local"}, reg, profilesPath)
 	require.NoError(t, err)
 	require.Empty(t, resolved.Secrets)
 }
@@ -96,8 +94,7 @@ func TestResolveAgentCredentialRequirementsRejectsConflictingDeclarations(t *tes
 
 	agent := protocol.NewAgentSpec()
 	agent.ID, agent.Name, agent.ClassName = "agent", "Agent", "test.Agent"
-	agent.Properties[protocol.DependencyProfilesProperty] = []string{"profile"}
-	_, err = ResolveAgentCredentialRequirements(&agent, reg, profilesPath)
+	_, err = ResolveAgentCredentialRequirements(&agent, []string{"profile"}, reg, profilesPath)
 	require.ErrorContains(t, err, "conflicting declarations")
 }
 
@@ -143,8 +140,12 @@ func TestResolveAgentCredentialRequirementsDeduplicatesAndUnionsSources(t *testi
 
 	agent := protocol.NewAgentSpec()
 	agent.ID, agent.Name, agent.ClassName = "agent", "Agent", "test.Agent"
-	agent.Properties[protocol.DependencyProfilesProperty] = []string{"profile"}
-	resolved, err := resolveGuildCredentialRequirements(&protocol.GuildSpec{Agents: []protocol.AgentSpec{agent}}, reg, profilesPath)
+	resolved, err := resolveGuildCredentialRequirements(
+		&protocol.GuildSpec{Agents: []protocol.AgentSpec{agent}},
+		map[string][]string{"agent": {"profile"}},
+		reg,
+		profilesPath,
+	)
 	require.NoError(t, err)
 	require.Len(t, resolved, 1)
 	require.Len(t, resolved[0].Secrets, 1)

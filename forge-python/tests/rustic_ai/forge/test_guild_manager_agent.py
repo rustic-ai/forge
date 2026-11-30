@@ -70,6 +70,44 @@ def requested_agent() -> AgentSpec:
     )
 
 
+def test_add_agent_persists_before_spawn():
+    manager = dynamic_manager()
+    manager.guild_spec.id = "guild-1"
+    calls = []
+    manager.guild = SimpleNamespace(
+        launch_agent=Mock(side_effect=lambda _: calls.append("spawn"))
+    )
+    manager.agent_health = {}
+    manager.metastore.ensure_agent.side_effect = lambda *_: (
+        calls.append("persist") or {"created": True}
+    )
+    agent = requested_agent()
+
+    manager._add_agent(agent)
+
+    manager.metastore.ensure_agent.assert_called_once_with("guild-1", agent)
+    manager.guild.launch_agent.assert_called_once_with(agent)
+    assert calls == ["persist", "spawn"]
+
+
+def test_add_agent_does_not_respawn_an_existing_agent():
+    manager = dynamic_manager()
+    manager.guild_spec.id = "guild-1"
+    manager.guild = SimpleNamespace(
+        launch_agent=Mock(), register_or_launch_agent=Mock()
+    )
+    manager.agent_health = {}
+    manager.metastore.ensure_agent.return_value = {"created": False}
+    agent = requested_agent()
+
+    manager._add_agent(agent)
+
+    # The row exists, but its agent may have failed to start or stopped since:
+    # the guild launches it only if it is not running.
+    manager.guild.launch_agent.assert_not_called()
+    manager.guild.register_or_launch_agent.assert_called_once_with(agent)
+
+
 def launch_request(
     agent_spec: AgentSpec, dependency_selections: dict
 ) -> AgentLaunchRequest:

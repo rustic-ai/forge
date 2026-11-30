@@ -1,13 +1,12 @@
 package api
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"mime"
 	"net/http"
 	"net/url"
+	"os"
 	"path"
 	"strconv"
 	"strings"
@@ -34,36 +33,20 @@ func (s *Server) handleFileUploadCore(w http.ResponseWriter, r *http.Request, gu
 		return
 	}
 
-	if err := r.ParseMultipartForm(32 << 20); err != nil {
-		ReplyError(w, http.StatusBadRequest, "Invalid input: file and filename are required")
-		return
-	}
-
-	file, header, err := r.FormFile("file")
-	if err != nil || header == nil || strings.TrimSpace(header.Filename) == "" {
-		ReplyError(w, http.StatusBadRequest, "Invalid input: file and filename are required")
-		return
-	}
-	defer func() { _ = file.Close() }()
-
-	content, err := io.ReadAll(file)
+	upload, err := s.stageFileUpload(w, r)
 	if err != nil {
-		ReplyError(w, http.StatusInternalServerError, err.Error())
+		var inputErr *uploadInputError
+		if errors.As(err, &inputErr) {
+			ReplyError(w, inputErr.status, inputErr.message)
+		} else {
+			ReplyError(w, http.StatusInternalServerError, "Failed to stage file upload")
+		}
 		return
 	}
-
-	contentType := strings.TrimSpace(header.Header.Get("Content-Type"))
-	if contentType == "" {
-		contentType = "application/octet-stream"
-	}
-
-	fileMeta := map[string]any{}
-	if rawMeta := strings.TrimSpace(r.FormValue("file_meta")); rawMeta != "" {
-		if err := json.Unmarshal([]byte(rawMeta), &fileMeta); err != nil {
-			ReplyError(w, http.StatusInternalServerError, err.Error())
-			return
-		}
-	}
+	defer func() {
+		_ = upload.file.Close()
+		_ = os.Remove(upload.file.Name())
+	}()
 
 	orgID, cfg, statusCode, err := s.resolveFilesystemDependency(guildID)
 	if err != nil {
@@ -71,7 +54,7 @@ func (s *Server) handleFileUploadCore(w http.ResponseWriter, r *http.Request, gu
 		return
 	}
 
-	exists, err := s.fileStore.Exists(r.Context(), cfg, orgID, guildID, agentID, header.Filename)
+	exists, err := s.fileStore.Exists(r.Context(), cfg, orgID, guildID, agentID, upload.filename)
 	if err != nil {
 		if strings.Contains(strings.ToLower(err.Error()), "invalid filename") {
 			ReplyError(w, http.StatusBadRequest, "invalid filename")
@@ -91,10 +74,11 @@ func (s *Server) handleFileUploadCore(w http.ResponseWriter, r *http.Request, gu
 		orgID,
 		guildID,
 		agentID,
-		header.Filename,
-		content,
-		contentType,
-		fileMeta,
+		upload.filename,
+		upload.file,
+		upload.size,
+		upload.contentType,
+		upload.metadata,
 	); err != nil {
 		if errors.Is(err, filesystem.ErrFileAlreadyExists) {
 			ReplyError(w, http.StatusConflict, "File already exists")
@@ -110,10 +94,10 @@ func (s *Server) handleFileUploadCore(w http.ResponseWriter, r *http.Request, gu
 
 	ReplyJSON(w, http.StatusOK, map[string]any{
 		"guild_id":       guildID,
-		"filename":       header.Filename,
-		"url":            "/rustic/api/guilds/" + guildID + "/files/" + url.PathEscape(header.Filename),
-		"content_type":   contentType,
-		"content_length": len(content),
+		"filename":       upload.filename,
+		"url":            "/rustic/api/guilds/" + guildID + "/files/" + url.PathEscape(upload.filename),
+		"content_type":   upload.contentType,
+		"content_length": upload.size,
 	})
 }
 

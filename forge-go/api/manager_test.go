@@ -104,7 +104,7 @@ func TestManagerEnsureGuildAndGetSpec(t *testing.T) {
 }
 
 func TestManagerAgentRouteAndHeartbeatLifecycle(t *testing.T) {
-	ts, _ := newManagerTestServer(t)
+	ts, db := newManagerTestServer(t)
 	dependencyConfig := filepath.Join(t.TempDir(), "agent-dependencies.yaml")
 	require.NoError(t, os.WriteFile(dependencyConfig, []byte(`dynamic_llm:
   class_name: test.LLMResolver
@@ -142,11 +142,27 @@ func TestManagerAgentRouteAndHeartbeatLifecycle(t *testing.T) {
 	agResp := jsonRequest(t, http.MethodPost, ts.URL+"/manager/guilds/g-manager-2/agents/ensure", EnsureAgentRequest{Version: "1", AgentSpec: &agentSpec, DependencyProfiles: []string{"dynamic_llm"}}, nil)
 	defer func() { _ = agResp.Body.Close() }()
 	require.Equal(t, http.StatusCreated, agResp.StatusCode)
+	storedAgent, err := db.GetAgent("g-manager-2", "g-manager-2#a-1")
+	require.NoError(t, err)
+	require.Equal(t, store.JSONBStringList{"dynamic_llm"}, storedAgent.DependencyProfiles)
+	require.NotContains(t, storedAgent.Properties, "_forge_dependency_profiles")
 
-	agentSpec.Properties = map[string]interface{}{protocol.DependencyProfilesProperty: []string{"dynamic_llm"}}
 	idempotentResp := jsonRequest(t, http.MethodPost, ts.URL+"/manager/guilds/g-manager-2/agents/ensure", EnsureAgentRequest{Version: "1", AgentSpec: &agentSpec, DependencyProfiles: []string{"dynamic_llm"}}, nil)
 	defer func() { _ = idempotentResp.Body.Close() }()
 	require.Equal(t, http.StatusOK, idempotentResp.StatusCode)
+
+	// Forge 0.8.1 kept the profiles in the agent's properties. Ensuring such a
+	// row again is not a conflict, and moves the profiles to the column.
+	storedAgent.DependencyProfiles = nil
+	storedAgent.Properties = map[string]interface{}{"_forge_dependency_profiles": []interface{}{"dynamic_llm"}}
+	require.NoError(t, db.UpdateAgent(storedAgent))
+	legacyResp := jsonRequest(t, http.MethodPost, ts.URL+"/manager/guilds/g-manager-2/agents/ensure", EnsureAgentRequest{Version: "1", AgentSpec: &agentSpec, DependencyProfiles: []string{"dynamic_llm"}}, nil)
+	defer func() { _ = legacyResp.Body.Close() }()
+	require.Equal(t, http.StatusOK, legacyResp.StatusCode)
+	migrated, err := db.GetAgent("g-manager-2", "g-manager-2#a-1")
+	require.NoError(t, err)
+	require.Equal(t, store.JSONBStringList{"dynamic_llm"}, migrated.DependencyProfiles)
+	require.NotContains(t, migrated.Properties, "_forge_dependency_profiles")
 
 	// Rustic AI validates nested specs before returning them and materializes
 	// optional Pydantic defaults as explicit nulls. These are the same spec.

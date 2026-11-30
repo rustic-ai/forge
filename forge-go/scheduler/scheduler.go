@@ -19,14 +19,22 @@ func NewScheduler(reg *NodeRegistry) *Scheduler {
 }
 
 func (s *Scheduler) Schedule(agentSpec protocol.AgentSpec) (string, error) {
-	return s.schedule(agentSpec, "")
+	return s.schedule(agentSpec, nil, "")
 }
 
 func (s *Scheduler) ScheduleForCapability(agentSpec protocol.AgentSpec, capability string) (string, error) {
-	return s.schedule(agentSpec, capability)
+	return s.schedule(agentSpec, nil, capability)
 }
 
-func (s *Scheduler) schedule(agentSpec protocol.AgentSpec, capability string) (string, error) {
+func (s *Scheduler) ScheduleWithDependencyProfiles(agentSpec protocol.AgentSpec, dependencyProfiles []string) (string, error) {
+	return s.schedule(agentSpec, dependencyProfiles, "")
+}
+
+func (s *Scheduler) ScheduleForCapabilityWithDependencyProfiles(agentSpec protocol.AgentSpec, dependencyProfiles []string, capability string) (string, error) {
+	return s.schedule(agentSpec, dependencyProfiles, capability)
+}
+
+func (s *Scheduler) schedule(agentSpec protocol.AgentSpec, dependencyProfiles []string, capability string) (string, error) {
 	start := time.Now()
 	defer func() {
 		telemetry.ObserveSchedulerPlacementDuration(time.Since(start))
@@ -43,7 +51,7 @@ func (s *Scheduler) schedule(agentSpec protocol.AgentSpec, capability string) (s
 
 	var bestNode string
 	bestFitScore := -1
-	requiredProfiles := dependencyProfiles(agentSpec)
+	requiredProfiles := normalizedProfileKeys(dependencyProfiles)
 
 	for _, n := range nodes {
 		if capability != "" && !s.registry.Supports(n.NodeID, capability) {
@@ -90,22 +98,6 @@ func RequestedCapacity(agentSpec protocol.AgentSpec) ResourceCapacity {
 		}
 	}
 	return requested
-}
-
-func dependencyProfiles(agentSpec protocol.AgentSpec) []string {
-	raw := agentSpec.Properties[protocol.DependencyProfilesProperty]
-	result := make([]string, 0)
-	switch values := raw.(type) {
-	case []string:
-		result = append(result, values...)
-	case []interface{}:
-		for _, value := range values {
-			if key, ok := value.(string); ok {
-				result = append(result, key)
-			}
-		}
-	}
-	return normalizedProfileKeys(result)
 }
 
 func (r *NodeRegistry) AllocateCapacity(nodeID string, cap ResourceCapacity) {
