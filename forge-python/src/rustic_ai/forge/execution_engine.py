@@ -6,6 +6,7 @@ import re
 import threading
 import time
 import uuid
+from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Type
 
 import nats
@@ -41,6 +42,27 @@ def _decode_redis(value: bytes | str) -> str:
     if isinstance(value, bytes):
         return value.decode("utf-8")
     return value
+
+
+def _unexpired_status(status: Any) -> Optional[dict]:
+    """Return a NATS agent status, or None once its lease has expired.
+
+    Forge keeps each status's lease in the value as ``expires_at``, because the
+    bucket only has one TTL for every entry. Entries without one, written by
+    Forge 0.8.1 and earlier, last until the bucket TTL removes them.
+    """
+    if not isinstance(status, dict):
+        return None
+    expires_at = status.get("expires_at")
+    if not expires_at:
+        return status
+    try:
+        expiry = datetime.fromisoformat(expires_at)
+    except (TypeError, ValueError):
+        return status
+    if expiry.tzinfo is None:
+        expiry = expiry.replace(tzinfo=timezone.utc)
+    return status if datetime.now(timezone.utc) < expiry else None
 
 
 class _NATSControlClient:
@@ -162,7 +184,7 @@ class _NATSControlClient:
                 return None
             try:
                 entry = await kv.get(key)
-                return json.loads(entry.value)
+                return _unexpired_status(json.loads(entry.value))
             except nats.js.errors.KeyNotFoundError:
                 return None
 

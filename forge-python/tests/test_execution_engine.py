@@ -404,3 +404,20 @@ def test_accepted_warmup_default_and_override(
             sleep.assert_called_once_with(expected)
         else:
             sleep.assert_not_called()
+
+
+def test_nats_status_honours_its_lease():
+    from datetime import datetime, timedelta, timezone
+
+    from rustic_ai.forge.execution_engine import _unexpired_status
+
+    now = datetime.now(timezone.utc)
+    soon = (now + timedelta(seconds=30)).isoformat()
+    past = (now - timedelta(seconds=1)).isoformat()
+    go_time = "2026-11-29T17:29:22.610696123Z"
+
+    assert _unexpired_status({"state": "running", "expires_at": soon})
+    assert _unexpired_status({"state": "running", "expires_at": past}) is None
+    assert _unexpired_status({"state": "running", "expires_at": go_time}) is None
+    # Forge 0.8.1 and earlier wrote no lease; the bucket TTL removes those.
+    assert _unexpired_status({"state": "running"}) == {"state": "running"}

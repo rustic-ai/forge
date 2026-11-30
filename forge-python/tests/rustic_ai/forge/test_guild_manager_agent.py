@@ -93,13 +93,19 @@ def test_add_agent_persists_before_spawn():
 def test_add_agent_does_not_respawn_an_existing_agent():
     manager = dynamic_manager()
     manager.guild_spec.id = "guild-1"
-    manager.guild = SimpleNamespace(launch_agent=Mock())
+    manager.guild = SimpleNamespace(
+        launch_agent=Mock(), register_or_launch_agent=Mock()
+    )
     manager.agent_health = {}
     manager.metastore.ensure_agent.return_value = {"created": False}
+    agent = requested_agent()
 
-    manager._add_agent(requested_agent())
+    manager._add_agent(agent)
 
+    # The row exists, but its agent may have failed to start or stopped since:
+    # the guild launches it only if it is not running.
     manager.guild.launch_agent.assert_not_called()
+    manager.guild.register_or_launch_agent.assert_called_once_with(agent)
 
 
 def launch_request(

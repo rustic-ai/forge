@@ -16,7 +16,8 @@ const agentStatusKVBucket = "agent-status"
 // NATSAgentStatusStore implements AgentStatusStore using a NATS JetStream KV bucket.
 // A single bucket "agent-status" with TTL 300s (max needed) is used for all guilds/agents.
 // Per-entry lease expiry is stored in the value because legacy NATS KV only exposes
-// a bucket-wide TTL.
+// a bucket-wide TTL. Entries written by Forge 0.8.1 and earlier have no expiry in
+// the value; they stay live until the bucket TTL removes them.
 type NATSAgentStatusStore struct {
 	js  nats.JetStreamContext
 	kv  nats.KeyValue
@@ -95,9 +96,9 @@ func (s *NATSAgentStatusStore) RefreshStatus(ctx context.Context, guildID, agent
 	if err := json.Unmarshal(entry.Value(), &status); err != nil {
 		return fmt.Errorf("supervisor: failed to unmarshal status: %w", err)
 	}
-	if status.ExpiresAt == nil || !s.now().Before(*status.ExpiresAt) {
+	if status.ExpiresAt != nil && !s.now().Before(*status.ExpiresAt) {
 		err := s.kv.Delete(key, nats.LastRevision(entry.Revision()))
-		if errors.Is(err, nats.ErrKeyExists) {
+		if errors.Is(err, nats.ErrKeyRevisionMismatch) {
 			return nil
 		}
 		return err
@@ -109,7 +110,7 @@ func (s *NATSAgentStatusStore) RefreshStatus(ctx context.Context, guildID, agent
 		return fmt.Errorf("supervisor: failed to marshal status: %w", err)
 	}
 	_, err = s.kv.Update(key, b, entry.Revision())
-	if errors.Is(err, nats.ErrKeyExists) {
+	if errors.Is(err, nats.ErrKeyRevisionMismatch) {
 		return nil
 	}
 	return err
@@ -129,9 +130,9 @@ func (s *NATSAgentStatusStore) GetStatus(ctx context.Context, guildID, agentID s
 	if err := json.Unmarshal(entry.Value(), &status); err != nil {
 		return nil, fmt.Errorf("supervisor: failed to unmarshal status: %w", err)
 	}
-	if status.ExpiresAt == nil || !s.now().Before(*status.ExpiresAt) {
+	if status.ExpiresAt != nil && !s.now().Before(*status.ExpiresAt) {
 		err := s.kv.Delete(key, nats.LastRevision(entry.Revision()))
-		if errors.Is(err, nats.ErrKeyExists) {
+		if errors.Is(err, nats.ErrKeyRevisionMismatch) {
 			return s.GetStatus(ctx, guildID, agentID)
 		}
 		if err != nil && !errors.Is(err, nats.ErrKeyNotFound) {

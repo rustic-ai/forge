@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -273,9 +274,21 @@ func (s *Server) HandleManagerEnsureAgent(w http.ResponseWriter, r *http.Request
 			return
 		}
 		if !agentSpecsEquivalent(store.ToAgentSpec(existing), &spec) ||
-			!reflect.DeepEqual([]string(existing.DependencyProfiles), validatedProfiles) {
+			!slices.Equal(existing.LaunchDependencyProfiles(), validatedProfiles) {
 			ReplyError(w, http.StatusConflict, "agent id already exists with a different specification")
 			return
+		}
+		if len(existing.DependencyProfiles) == 0 && len(validatedProfiles) > 0 {
+			// Stored by Forge 0.8.1 or earlier, with the profiles in its
+			// properties: move them to the column.
+			model := store.FromAgentSpec(&spec, guildID)
+			model.Position = existing.Position
+			model.Status = existing.Status
+			model.DependencyProfiles = append(store.JSONBStringList(nil), validatedProfiles...)
+			if err := s.store.UpdateAgent(model); err != nil {
+				ReplyError(w, http.StatusInternalServerError, "failed to update agent")
+				return
+			}
 		}
 		ReplyJSON(w, http.StatusOK, EnsureAgentResponse{
 			AgentID: spec.ID,

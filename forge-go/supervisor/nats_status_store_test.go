@@ -113,7 +113,10 @@ func TestNATSAgentStatusStore_ExpiredLeaseIsAbsent(t *testing.T) {
 	assert.Nil(t, status)
 }
 
-func TestNATSAgentStatusStore_StatusWithoutLeaseIsNotLive(t *testing.T) {
+// Forge 0.8.1 and earlier wrote status without a lease in the value. During a
+// rolling upgrade those entries must stay live, or the reconciler would spawn
+// the agent again; refreshing one gives it a lease.
+func TestNATSAgentStatusStore_StatusWithoutLeaseIsLive(t *testing.T) {
 	nc := startNATSForSupervisor(t)
 	store, err := NewNATSAgentStatusStore(nc)
 	require.NoError(t, err)
@@ -127,7 +130,15 @@ func TestNATSAgentStatusStore_StatusWithoutLeaseIsNotLive(t *testing.T) {
 
 	status, err := store.GetStatus(ctx, guildID, agentID)
 	require.NoError(t, err)
-	assert.Nil(t, status)
+	require.NotNil(t, status)
+	assert.Equal(t, "running", status.State)
+	assert.Nil(t, status.ExpiresAt)
+
+	require.NoError(t, store.RefreshStatus(ctx, guildID, agentID, 30*time.Second))
+	status, err = store.GetStatus(ctx, guildID, agentID)
+	require.NoError(t, err)
+	require.NotNil(t, status)
+	require.NotNil(t, status.ExpiresAt)
 }
 
 func TestNATSAgentStatusStore_ExpiredLeaseDoesNotSurviveStoreRestart(t *testing.T) {

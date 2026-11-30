@@ -126,14 +126,27 @@ class GuildManagerAgent(Agent[GuildManagerAgentProps]):
             raise RuntimeError("Guild is not initialized")
 
         ensure_response = self.metastore.ensure_agent(self.guild_id, agent_spec)
-        if ensure_response.get("created", True):
-            self.guild.launch_agent(agent_spec)
+        self._start_agent(agent_spec, ensure_response.get("created", True))
 
         self.agent_health[agent_spec.id] = Heartbeat(
             checktime=datetime.now(),
             checkstatus=HeartbeatStatus.PENDING_LAUNCH,
             checkmeta={},
         ).model_dump()
+
+    def _start_agent(self, agent_spec: AgentSpec, created: bool) -> None:
+        """Start an agent whose row Forge has just stored.
+
+        A new row is always launched. An existing row may belong to an agent
+        that is running, or to one whose earlier launch failed or whose
+        process has since stopped, so it is launched only if it is not running.
+        """
+        if self.guild is None:
+            raise RuntimeError("Guild is not initialized")
+        if created:
+            self.guild.launch_agent(agent_spec)
+        else:
+            self.guild.register_or_launch_agent(agent_spec)
 
     def _announce_guild_refresh(self, ctx: ProcessContext) -> None:
         try:
@@ -281,8 +294,7 @@ class GuildManagerAgent(Agent[GuildManagerAgentProps]):
         ensure_response = self.metastore.ensure_agent(
             self.guild_id, agent_spec, profile_keys
         )
-        if ensure_response.get("created", True):
-            self.guild.launch_agent(agent_spec)
+        self._start_agent(agent_spec, ensure_response.get("created", True))
 
         self.state_manager.update_state(
             StateUpdateRequest(
