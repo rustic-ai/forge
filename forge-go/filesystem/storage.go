@@ -53,9 +53,10 @@ type localUploadLock struct {
 	users int
 }
 
-// fileblob's IfNotExist check and rename are not atomic with respect to other
-// writers. Serialize uploads of the same local object within this Forge process.
-// Remote object stores still rely on their own conditional writes.
+// Serialize uploads of the same local object within this Forge process, so the
+// Exists check and the write happen as one step. fileblob's IfNotExist check is
+// only atomic within one process; remote object stores rely on their own
+// conditional writes.
 func acquireLocalUpload(ctx context.Context, scope Scope, key string) (func(), error) {
 	lockKey := scope.BucketURL + "/" + key
 	localUploadLocks.Lock()
@@ -169,7 +170,10 @@ func (s *LocalFileStore) Upload(
 
 	writeCtx, abort := context.WithCancel(ctx)
 	defer abort()
-	writer, err := bucket.NewWriter(writeCtx, key, &blob.WriterOptions{IfNotExist: true})
+	// Ask the store not to overwrite an object written since the Exists check.
+	// S3-compatible stores without conditional writes reject the header that
+	// asks for this, so S3 writes keep relying on that check alone.
+	writer, err := bucket.NewWriter(writeCtx, key, &blob.WriterOptions{IfNotExist: scope.Protocol != "s3"})
 	if err != nil {
 		return fmt.Errorf("failed to open file for writing: %w", err)
 	}

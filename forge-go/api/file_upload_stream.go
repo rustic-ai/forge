@@ -124,7 +124,8 @@ func (s *Server) stageFileUpload(w http.ResponseWriter, r *http.Request) (_ *sta
 		}
 		switch part.FormName() {
 		case "file":
-			filename := disposition["filename"]
+			// FileName keeps only the base name, as Forge 0.8.1 did.
+			filename := part.FileName()
 			if staged != nil || strings.TrimSpace(filename) == "" {
 				return nil, invalidUpload()
 			}
@@ -170,7 +171,11 @@ func (s *Server) stageFileUpload(w http.ResponseWriter, r *http.Request) (_ *sta
 				return nil, &uploadInputError{http.StatusBadRequest, "Invalid file metadata"}
 			}
 		default:
-			return nil, invalidUpload()
+			// Forge 0.8.1 ignored other form fields, and uploaders may send
+			// their own; read past them. The body size limit still applies.
+			if _, drainErr := io.Copy(io.Discard, part); drainErr != nil {
+				return nil, classifyUploadReadError(drainErr)
+			}
 		}
 		if closeErr := part.Close(); closeErr != nil {
 			return nil, classifyUploadReadError(closeErr)

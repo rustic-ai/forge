@@ -257,8 +257,9 @@ func StartServer(ctx context.Context, cfg *ServerConfig) error {
 
 		managerID := gm.ID + "#manager_agent"
 		if agentID == managerID {
-			// The Guild Manager is synthetic rather than an agents-table row. Rebuild
-			// its spec from the persisted guild instead of trusting the queued payload.
+			// Rebuild the Guild Manager's spec from the persisted guild instead of
+			// trusting the queued payload. Its stored row leaves out the manager API
+			// token, which BuildGuildManagerSpawnRequest takes from the environment.
 			managerRequest, buildErr := guild.BuildGuildManagerSpawnRequest(
 				store.ToGuildSpec(gm), gm.OrganizationID, gm.CreatedBy,
 			)

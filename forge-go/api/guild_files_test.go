@@ -293,6 +293,36 @@ func multipartUploadRequest(t *testing.T, targetPath, filename, content, metadat
 	return req
 }
 
+// Forge 0.8.1 stored only the base of a client's filename and ignored form
+// fields other than file and file_meta. Uploads keep both behaviours.
+func TestFileUploadKeepsBaseNameAndIgnoresOtherFields(t *testing.T) {
+	t.Setenv("FORGE_FILESYSTEM_GLOBAL_ROOT", t.TempDir())
+	_, _, _, mux, cleanup := setupTestServer(t)
+	defer cleanup()
+	createGuildWithFilesystemDependency(t, mux, "named-files", "named-files#agent", "named")
+
+	var body bytes.Buffer
+	writer := multipart.NewWriter(&body)
+	require.NoError(t, writer.WriteField("upload_source", "chat"))
+	part, err := writer.CreateFormFile("file", "../reports/q4.txt")
+	require.NoError(t, err)
+	_, err = part.Write([]byte("totals"))
+	require.NoError(t, err)
+	require.NoError(t, writer.WriteField("file_meta", `{"source":"test"}`))
+	require.NoError(t, writer.Close())
+	req := httptest.NewRequest(http.MethodPost, "/api/guilds/named-files/files/", &body)
+	req.Header.Set("Content-Type", writer.FormDataContentType())
+
+	rr := httptest.NewRecorder()
+	mux.ServeHTTP(rr, req)
+	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+	var uploaded struct {
+		Filename string `json:"filename"`
+	}
+	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &uploaded))
+	assert.Equal(t, "q4.txt", uploaded.Filename)
+}
+
 func TestFileUploadLimitAndMultipartValidation(t *testing.T) {
 	t.Setenv("FORGE_FILESYSTEM_GLOBAL_ROOT", t.TempDir())
 	srv, _, _, mux, cleanup := setupTestServer(t)
@@ -316,7 +346,6 @@ func TestFileUploadLimitAndMultipartValidation(t *testing.T) {
 		{"bad metadata", "/api/guilds/bounded-files/files/", "bad-meta.txt", "a", "{bad", false, -2, http.StatusBadRequest},
 		{"metadata at limit", "/api/guilds/bounded-files/files/", "exact-meta.txt", "a", `{"k":"` + strings.Repeat("x", int(maxUploadMetadataBytes)-8) + `"}`, true, -2, http.StatusOK},
 		{"large metadata", "/api/guilds/bounded-files/files/", "large-meta.txt", "a", strings.Repeat("x", int(maxUploadMetadataBytes)+1), true, -2, http.StatusRequestEntityTooLarge},
-		{"unsafe filename", "/api/guilds/bounded-files/files/", "../escape.txt", "a", "", false, -2, http.StatusBadRequest},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			req := multipartUploadRequest(t, tc.target, tc.filename, tc.content, tc.metadata, tc.metaFirst)
