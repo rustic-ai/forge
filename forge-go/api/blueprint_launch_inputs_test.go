@@ -604,3 +604,52 @@ func testNestedPluginDependencyBlueprint() *store.Blueprint {
 		},
 	}
 }
+
+// A blueprint template sees each model picked for a multiple selection with its
+// name, while the configuration the guild keeps still holds the keys.
+func TestProfileSelectionTemplateValuesNameTheSelectedModels(t *testing.T) {
+	db, err := store.NewGormStore("sqlite", "file::memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	registerTestLLMAgent(t, db)
+	configPath := filepath.Join(t.TempDir(), "dependencies.yaml")
+	config := `
+local:
+  class_name: example.LLMResolver
+  provided_type: ` + testLLMType + `
+  catalog:
+    display_name: Local Model
+    capabilities: [chat]
+    selectable: true
+  properties:
+    model: local/model
+`
+	if err := os.WriteFile(configPath, []byte(config), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	bp, err := db.CreateBlueprint(testDependencyBlueprint())
+	if err != nil {
+		t.Fatal(err)
+	}
+	configuration := map[string]interface{}{
+		"model":          "local",
+		"dynamic_models": []interface{}{"local", "unlisted"},
+	}
+
+	view := profileSelectionTemplateValues(bp, configuration, configPath)
+
+	want := []interface{}{
+		map[string]interface{}{"key": "local", "display_name": "Local Model"},
+		map[string]interface{}{"key": "unlisted", "display_name": "unlisted"},
+	}
+	if !reflect.DeepEqual(view["dynamic_models"], want) {
+		t.Fatalf("template dynamic_models = %#v, want %#v", view["dynamic_models"], want)
+	}
+	if view["model"] != "local" {
+		t.Fatalf("single selections must stay keys: %#v", view["model"])
+	}
+	if !reflect.DeepEqual(configuration["dynamic_models"], []interface{}{"local", "unlisted"}) {
+		t.Fatalf("configuration was changed: %#v", configuration)
+	}
+}

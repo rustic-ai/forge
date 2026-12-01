@@ -63,11 +63,15 @@ func materializeBlueprintLaunch(
 	if err := json.Unmarshal(specBytes, &guildSpec); err != nil {
 		return nil, fmt.Errorf("invalid guild spec: %w", err)
 	}
+	// Templates see the selected profiles with their names; the guild keeps the keys.
+	configuration := guildSpec.Configuration
+	guildSpec.Configuration = profileSelectionTemplateValues(blueprint, configuration, dependencyConfigPath())
 	rendered, err := guild.RenderConfiguration(&guildSpec)
 	if err != nil {
 		return nil, fmt.Errorf("invalid guild spec: %w", err)
 	}
 	guildSpec = *rendered
+	guildSpec.Configuration = configuration
 	if req.GuildID != nil {
 		guildSpec.ID = *req.GuildID
 	}
