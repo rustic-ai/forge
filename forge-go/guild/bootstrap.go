@@ -284,12 +284,38 @@ func applyDefaults(spec *protocol.GuildSpec) {
 		}
 	}
 
-	// State manager default (env var override supported)
+	applyStateManagerDefault(spec)
+}
+
+// applyStateManagerDefault sets the state manager from RUSTIC_AI_STATE_MANAGER
+// when the spec doesn't name one.
+func applyStateManagerDefault(spec *protocol.GuildSpec) {
+	if spec.Properties == nil {
+		spec.Properties = make(map[string]interface{})
+	}
 	if spec.Properties["state_manager"] == nil {
 		if sm := os.Getenv("RUSTIC_AI_STATE_MANAGER"); sm != "" {
 			spec.Properties["state_manager"] = sm
 		}
 	}
+}
+
+// ApplyStateManagerDefaults gives a stored guild the state manager defaults a
+// new guild gets at bootstrap. A guild stored before a default was configured
+// has none, and its manager would otherwise read the state manager from the
+// environment without the configuration it needs.
+func ApplyStateManagerDefaults(spec *protocol.GuildSpec, orgID string) {
+	applyStateManagerDefault(spec)
+	applyStateManagerConfig(spec, orgID, spec.ID)
+}
+
+// BuildPersistedGuildManagerSpawnRequest builds the Guild Manager's spawn
+// request from the stored guild. Every manager spawn is dispatched this way,
+// so a stored guild that predates a state manager default gets it here.
+func BuildPersistedGuildManagerSpawnRequest(model *store.GuildModel) (protocol.SpawnRequest, error) {
+	spec := store.ToGuildSpec(model)
+	ApplyStateManagerDefaults(spec, model.OrganizationID)
+	return BuildGuildManagerSpawnRequest(spec, model.OrganizationID, model.CreatedBy)
 }
 
 func applyStateManagerConfig(spec *protocol.GuildSpec, orgID, guildID string) {

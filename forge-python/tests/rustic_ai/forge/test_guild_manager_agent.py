@@ -4,10 +4,17 @@ from unittest.mock import Mock
 import pytest
 
 from rustic_ai.core.agents.system.models import AgentLaunchRequest, ConflictResponse
-from rustic_ai.core.guild import AgentSpec
+from rustic_ai.core.guild import AgentSpec, GuildTopics
 from rustic_ai.core.guild.agent_ext.mixins.health import HeartbeatStatus
 from rustic_ai.core.guild.agent_ext.depends.dependency_resolver import DependencySpec
 from rustic_ai.core.guild.metastore.models import AgentStatus, GuildStatus
+from rustic_ai.core.state.models import (
+    StateFetchError,
+    StateFetchRequest,
+    StateFetchResponse,
+    StateOwner,
+)
+from rustic_ai.core.utils.basic_class_utils import get_qualified_class_name
 from rustic_ai.forge.agents.system.guild_manager_agent import GuildManagerAgent
 from rustic_ai.forge.metastore.manager_client import ManagerAPIError
 
@@ -41,9 +48,7 @@ def dynamic_manager() -> GuildManagerAgent:
         },
         dependency_map={
             "snapshot_llm": DependencySpec(class_name="example.Qwen"),
-            "snapshot_filesystem": DependencySpec(
-                class_name="example.LocalFilesystem"
-            ),
+            "snapshot_filesystem": DependencySpec(class_name="example.LocalFilesystem"),
         },
     )
     manager.metastore = Mock()
@@ -405,3 +410,134 @@ def test_agent_status_from_heartbeat_mapping():
         GuildManagerAgent._heartbeat_to_agent_status(HeartbeatStatus.ERROR)
         == AgentStatus.ERROR
     )
+
+
+def state_manager_with(saved: dict) -> Mock:
+    """A state manager that returns the given (owner, agent_id) -> (state, version)."""
+
+    def get_state(request: StateFetchRequest) -> StateFetchResponse:
+        key = (
+            request.state_owner,
+            request.agent_id if request.state_owner == StateOwner.AGENT else None,
+        )
+        value = saved.get(key)
+        if isinstance(value, Exception):
+            raise value
+        state, version = value or ({}, 0)
+        return StateFetchResponse(
+            state_owner=request.state_owner,
+            guild_id=request.guild_id,
+            agent_id=request.agent_id,
+            state=state,
+            version=version,
+            timestamp=0,
+            fetch_timestamp=0,
+            is_latest=True,
+        )
+
+    manager = Mock()
+    manager.get_state.side_effect = get_state
+    return manager
+
+
+def restarting_manager(saved: dict) -> GuildManagerAgent:
+    manager = object.__new__(GuildManagerAgent)
+    manager.id = "guild-1#manager_agent"
+    manager.guild_spec = SimpleNamespace(id="guild-1")
+    manager.state_manager = state_manager_with(saved)
+    manager._announce_guild_refresh = Mock()
+    return manager
+
+
+def sent_states(ctx: Mock) -> list:
+    sent = []
+    for call in ctx._direct_send.call_args_list:
+        assert call.kwargs["format"] == get_qualified_class_name(StateFetchResponse)
+        assert call.kwargs["topics"] == [GuildTopics.STATE_TOPIC]
+        payload = call.kwargs["payload"]
+        sent.append(
+            (
+                payload["state_owner"],
+                payload["agent_id"],
+                payload["state"],
+                payload["version"],
+            )
+        )
+    return sent
+
+
+@pytest.mark.parametrize(
+    "prev_status",
+    [None, HeartbeatStatus.STARTING, HeartbeatStatus.PENDING_LAUNCH],
+)
+def test_started_agent_receives_its_saved_state_and_the_guild_state(prev_status):
+    manager = restarting_manager(
+        {
+            (StateOwner.AGENT, "todo_agent"): ({"tasks": [{"id": "t1"}]}, 3),
+            (StateOwner.GUILD, None): ({"agents": {}}, 7),
+        }
+    )
+    ctx = Mock()
+
+    manager._check_and_refresh_guild(
+        ctx, "todo_agent", prev_status, AgentStatus.RUNNING
+    )
+
+    manager._announce_guild_refresh.assert_called_once_with(ctx)
+    assert sent_states(ctx) == [
+        (StateOwner.AGENT, "todo_agent", {"tasks": [{"id": "t1"}]}, 3),
+        (StateOwner.GUILD, None, {"agents": {}}, 7),
+    ]
+
+
+def test_agent_with_nothing_saved_gets_no_agent_state():
+    manager = restarting_manager({(StateOwner.GUILD, None): ({"agents": {}}, 2)})
+    ctx = Mock()
+
+    manager._check_and_refresh_guild(ctx, "new_agent", None, AgentStatus.RUNNING)
+
+    assert sent_states(ctx) == [(StateOwner.GUILD, None, {"agents": {}}, 2)]
+
+
+@pytest.mark.parametrize(
+    ("sender", "prev_status", "new_status"),
+    [
+        ("todo_agent", HeartbeatStatus.OK, AgentStatus.RUNNING),
+        ("todo_agent", HeartbeatStatus.STARTING, AgentStatus.STARTING),
+        ("guild-1#manager_agent", None, AgentStatus.RUNNING),
+    ],
+)
+def test_no_state_is_sent_unless_an_agent_has_just_started(
+    sender, prev_status, new_status
+):
+    manager = restarting_manager(
+        {
+            (StateOwner.AGENT, sender): ({"tasks": []}, 1),
+            (StateOwner.GUILD, None): ({}, 1),
+        }
+    )
+    ctx = Mock()
+
+    manager._check_and_refresh_guild(ctx, sender, prev_status, new_status)
+
+    manager.state_manager.get_state.assert_not_called()
+    ctx._direct_send.assert_not_called()
+
+
+def test_a_failed_state_load_is_reported_and_the_guild_state_still_sent():
+    manager = restarting_manager(
+        {
+            (StateOwner.AGENT, "todo_agent"): RuntimeError("disk unavailable"),
+            (StateOwner.GUILD, None): ({"agents": {}}, 4),
+        }
+    )
+    ctx = Mock()
+
+    manager._check_and_refresh_guild(ctx, "todo_agent", None, AgentStatus.RUNNING)
+
+    ctx.send_error.assert_called_once()
+    error = ctx.send_error.call_args.args[0]
+    assert isinstance(error, StateFetchError)
+    assert error.state_fetch_request.agent_id == "todo_agent"
+    assert error.error == "disk unavailable"
+    assert sent_states(ctx) == [(StateOwner.GUILD, None, {"agents": {}}, 4)]

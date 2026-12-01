@@ -608,6 +608,47 @@ class GuildManagerAgent(Agent[GuildManagerAgentProps]):
         )
         if should_refresh:
             self._announce_guild_refresh(ctx)
+            self._send_saved_state(ctx, sender_id)
+
+    def _send_saved_state(self, ctx: ProcessContext, agent_id: str) -> None:
+        """Give an agent that has just started the state saved for it.
+
+        An agent starts with an empty local copy of its own state and of the
+        guild state, and only fills it from state responses. After a relaunch,
+        nothing else would send it what the state manager kept, so it is sent
+        here once the agent is running. Nothing is sent for state that was
+        never saved (version 0).
+        """
+        requests = [
+            StateFetchRequest(
+                state_owner=StateOwner.AGENT,
+                guild_id=self.guild_id,
+                agent_id=agent_id,
+            ),
+            StateFetchRequest(state_owner=StateOwner.GUILD, guild_id=self.guild_id),
+        ]
+        for request in requests:
+            try:
+                saved = self.state_manager.get_state(request)
+            except Exception as err:
+                logging.error(
+                    "Failed to load saved %s state for %s: %s",
+                    request.state_owner,
+                    agent_id,
+                    err,
+                )
+                ctx.send_error(
+                    StateFetchError(state_fetch_request=request, error=str(err))
+                )
+                continue
+            if saved.version <= 0:
+                continue
+            ctx._direct_send(
+                priority=Priority.NORMAL,
+                format=get_qualified_class_name(StateFetchResponse),
+                payload=saved.model_dump(),
+                topics=[GuildTopics.STATE_TOPIC],
+            )
 
     @processor(Heartbeat, handle_essential=True)
     def update_agent_status(self, ctx: ProcessContext[Heartbeat]) -> None:

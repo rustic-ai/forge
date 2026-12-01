@@ -151,6 +151,52 @@ func materializeBlueprintDependencySelections(
 	return agentProfiles, nil
 }
 
+// profileSelectionTemplateValues returns the launch configuration as the
+// blueprint's templates see it. Each multiple profile selection becomes a list
+// of {key, display_name} objects, so a template can show the selected models
+// by name. The configuration itself keeps the plain keys. A value that isn't a
+// valid selection is left as it is: materializing the selections reports it.
+func profileSelectionTemplateValues(bp *store.Blueprint, configuration map[string]interface{}, configPath string) map[string]interface{} {
+	schema, _ := bp.Spec["configuration_schema"].(map[string]interface{})
+	properties, _ := schema["properties"].(map[string]interface{})
+	if len(properties) == 0 || len(configuration) == 0 {
+		return configuration
+	}
+	profiles, err := loadConfiguredDependencyProfiles(configPath)
+	if err != nil {
+		return configuration
+	}
+	view := make(map[string]interface{}, len(configuration))
+	for key, value := range configuration {
+		view[key] = value
+	}
+	for fieldName, rawProperty := range properties {
+		property, _ := rawProperty.(map[string]interface{})
+		rawAnnotation, ok := property[dependencyAnnotationKey]
+		if !ok {
+			continue
+		}
+		annotation, err := decodeDependencyAnnotation(rawAnnotation)
+		if err != nil || annotation.Selection != "multiple" {
+			continue
+		}
+		keys, err := selectedProfileKeys(configuration[fieldName], annotation.Selection)
+		if err != nil {
+			continue
+		}
+		entries := make([]interface{}, 0, len(keys))
+		for _, key := range keys {
+			displayName := key
+			if profile, exists := profiles[key]; exists {
+				displayName = profile.publicEntry(key).DisplayName
+			}
+			entries = append(entries, map[string]interface{}{"key": key, "display_name": displayName})
+		}
+		view[fieldName] = entries
+	}
+	return view
+}
+
 func appendUniqueProfileKey(keys []string, key string) []string {
 	if !containsFold(keys, key) {
 		keys = append(keys, key)
