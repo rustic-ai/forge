@@ -143,6 +143,33 @@ func (s *NATSAgentStatusStore) GetStatus(ctx context.Context, guildID, agentID s
 	return &status, nil
 }
 
+// Clear removes every status entry and returns how many it removed.
+//
+// It is for a store that only this process uses: entries left there by a
+// previous run describe processes that ended with that run, and would
+// otherwise read as live until their lease expires.
+func (s *NATSAgentStatusStore) Clear(ctx context.Context) (int, error) {
+	keys, err := s.kv.Keys(nats.Context(ctx))
+	if errors.Is(err, nats.ErrNoKeysFound) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, fmt.Errorf("supervisor: failed to list agent statuses: %w", err)
+	}
+	removed := 0
+	for _, key := range keys {
+		err := s.kv.Delete(key)
+		if errors.Is(err, nats.ErrKeyNotFound) {
+			continue
+		}
+		if err != nil {
+			return removed, fmt.Errorf("supervisor: failed to remove agent status %q: %w", key, err)
+		}
+		removed++
+	}
+	return removed, nil
+}
+
 // DeleteStatus removes the status entry for an agent.
 func (s *NATSAgentStatusStore) DeleteStatus(ctx context.Context, guildID, agentID string) error {
 	err := s.kv.Delete(statusKVKey(guildID, agentID))

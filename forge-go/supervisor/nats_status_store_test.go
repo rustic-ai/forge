@@ -264,3 +264,46 @@ func TestNATSAgentStatusStore_StateTransitions(t *testing.T) {
 		assert.Equal(t, state, got.State)
 	}
 }
+
+// Statuses left in an embedded NATS by a previous run must not read as live.
+func TestNATSAgentStatusStore_ClearRemovesEveryStatus(t *testing.T) {
+	nc := startNATSForSupervisor(t)
+	store, err := NewNATSAgentStatusStore(nc)
+	require.NoError(t, err)
+	ctx := context.Background()
+
+	entries := [][2]string{
+		{"guild-1", "guild-1#manager_agent"},
+		{"guild-1", "todo_agent"},
+		{"guild-2", "guild-2#manager_agent"},
+	}
+	for _, entry := range entries {
+		require.NoError(t, store.WriteStatus(ctx, entry[0], entry[1], &AgentStatusJSON{State: "running", Timestamp: time.Now()}, 30*time.Second))
+	}
+
+	removed, err := store.Clear(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, len(entries), removed)
+	for _, entry := range entries {
+		status, err := store.GetStatus(ctx, entry[0], entry[1])
+		require.NoError(t, err)
+		assert.Nil(t, status, "%s/%s should be gone", entry[0], entry[1])
+	}
+
+	// The store works as before afterwards.
+	require.NoError(t, store.WriteStatus(ctx, "guild-1", "todo_agent", &AgentStatusJSON{State: "running", Timestamp: time.Now()}, 30*time.Second))
+	status, err := store.GetStatus(ctx, "guild-1", "todo_agent")
+	require.NoError(t, err)
+	require.NotNil(t, status)
+	assert.Equal(t, "running", status.State)
+}
+
+func TestNATSAgentStatusStore_ClearEmptyStore(t *testing.T) {
+	nc := startNATSForSupervisor(t)
+	store, err := NewNATSAgentStatusStore(nc)
+	require.NoError(t, err)
+
+	removed, err := store.Clear(context.Background())
+	require.NoError(t, err)
+	assert.Equal(t, 0, removed)
+}

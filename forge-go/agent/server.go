@@ -83,6 +83,8 @@ func StartServer(ctx context.Context, cfg *ServerConfig) error {
 		redisClient *redis.Client
 		redisAddr   string
 		natsURL     string
+		// Set when this server booted its own NATS, which no other node shares.
+		ownsEmbeddedNATS bool
 	)
 
 	switch backend {
@@ -122,6 +124,7 @@ func StartServer(ctx context.Context, cfg *ServerConfig) error {
 			}
 			defer embeddedNATS.Close()
 			natsURL = embeddedNATS.ClientURL()
+			ownsEmbeddedNATS = true
 			l.Info("Embedded NATS started", "nats_url", natsURL)
 		}
 		if cfg.RedisURL != "" {
@@ -191,6 +194,17 @@ func StartServer(ctx context.Context, cfg *ServerConfig) error {
 		if err != nil {
 			nc.Close()
 			return fmt.Errorf("failed to create NATS agent status store: %w", err)
+		}
+		if ownsEmbeddedNATS {
+			// The embedded NATS keeps its data across restarts. Statuses still there
+			// belong to agents of the previous run, which ended with it; left alone,
+			// they read as running until their lease expires and a relaunch of
+			// those guilds is skipped.
+			if removed, err := natsStatus.Clear(serverCtx); err != nil {
+				l.Warn("Could not clear agent statuses left by the previous run", "error", err)
+			} else if removed > 0 {
+				l.Info("Cleared agent statuses left by the previous run", "count", removed)
+			}
 		}
 		msgBackend = natsBackend
 		controlPlane = natsCP
