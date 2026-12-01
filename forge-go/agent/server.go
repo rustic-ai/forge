@@ -260,9 +260,7 @@ func StartServer(ctx context.Context, cfg *ServerConfig) error {
 			// Rebuild the Guild Manager's spec from the persisted guild instead of
 			// trusting the queued payload. Its stored row leaves out the manager API
 			// token, which BuildGuildManagerSpawnRequest takes from the environment.
-			managerRequest, buildErr := guild.BuildGuildManagerSpawnRequest(
-				store.ToGuildSpec(gm), gm.OrganizationID, gm.CreatedBy,
-			)
+			managerRequest, buildErr := guild.BuildPersistedGuildManagerSpawnRequest(gm)
 			if buildErr != nil {
 				_ = responder.SendError(ctx, req.RequestID, "failed to rebuild persisted guild manager for spawn dispatch")
 				return

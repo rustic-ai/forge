@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/rustic-ai/forge/forge-go/forgepath"
 	"github.com/rustic-ai/forge/forge-go/guild/store"
 	"github.com/rustic-ai/forge/forge-go/protocol"
 	"github.com/stretchr/testify/require"
@@ -640,4 +641,69 @@ func TestBuildGuildManagerSpawnRequest_LeavesManagerOutOfItsGuildSpec(t *testing
 	require.Equal(t, "g-relaunch#a-0", clientGuildSpec.Agents[0].ID)
 
 	require.Len(t, spec.Agents, 2, "the caller's spec must not change")
+}
+
+func TestApplyStateManagerDefaults_FillsAStoredGuildWithoutAStateManager(t *testing.T) {
+	t.Setenv("RUSTIC_AI_STATE_MANAGER", "rustic_ai.core.state.manager.diskcache_state_manager.DiskCacheStateManager")
+	spec := &protocol.GuildSpec{ID: "guild-42"}
+
+	ApplyStateManagerDefaults(spec, "org-1")
+
+	require.Equal(t, "rustic_ai.core.state.manager.diskcache_state_manager.DiskCacheStateManager", spec.Properties["state_manager"])
+	cfg, ok := spec.Properties["state_manager_config"].(map[string]interface{})
+	require.True(t, ok, "state_manager_config should be a map")
+	require.Equal(t, filepath.Join(forgepath.ForgeHome(), "state_stores", "org-1", "guild-42"), cfg["cache_dir"])
+}
+
+func TestApplyStateManagerDefaults_KeepsTheGuildsOwnStateManager(t *testing.T) {
+	t.Setenv("RUSTIC_AI_STATE_MANAGER", "rustic_ai.core.state.manager.diskcache_state_manager.DiskCacheStateManager")
+	spec := &protocol.GuildSpec{
+		ID: "guild-42",
+		Properties: map[string]interface{}{
+			"state_manager": "rustic_ai.core.state.manager.in_memory_state_manager.InMemoryStateManager",
+		},
+	}
+
+	ApplyStateManagerDefaults(spec, "org-1")
+
+	require.Equal(t, "rustic_ai.core.state.manager.in_memory_state_manager.InMemoryStateManager", spec.Properties["state_manager"])
+	require.Nil(t, spec.Properties["state_manager_config"])
+}
+
+func TestApplyStateManagerDefaults_LeavesTheGuildAloneWithoutADefault(t *testing.T) {
+	t.Setenv("RUSTIC_AI_STATE_MANAGER", "")
+	spec := &protocol.GuildSpec{ID: "guild-42", Properties: map[string]interface{}{}}
+
+	ApplyStateManagerDefaults(spec, "org-1")
+
+	require.Nil(t, spec.Properties["state_manager"])
+	require.Nil(t, spec.Properties["state_manager_config"])
+}
+
+// Every Guild Manager spawn is rebuilt from the stored guild. A guild stored
+// before a state manager default existed must get the default, with its
+// configuration, in that rebuilt spec.
+func TestBuildPersistedGuildManagerSpawnRequest_AppliesStateManagerDefaults(t *testing.T) {
+	diskCache := "rustic_ai.core.state.manager.diskcache_state_manager.DiskCacheStateManager"
+	t.Setenv("RUSTIC_AI_STATE_MANAGER", diskCache)
+	model := &store.GuildModel{
+		ID:             "guild-old",
+		Name:           "Old Guild",
+		OrganizationID: "org-1",
+		CreatedBy:      "user-1",
+		Properties:     store.JSONB{},
+		BackendConfig:  store.JSONB{},
+		DependencyMap:  store.JSONB{},
+	}
+
+	req, err := BuildPersistedGuildManagerSpawnRequest(model)
+	require.NoError(t, err)
+
+	require.Equal(t, "guild-old#manager_agent", req.AgentSpec.ID)
+	spec, ok := req.AgentSpec.Properties["guild_spec"].(*protocol.GuildSpec)
+	require.True(t, ok, "manager properties should carry the guild spec")
+	require.Equal(t, diskCache, spec.Properties["state_manager"])
+	cfg, ok := spec.Properties["state_manager_config"].(map[string]interface{})
+	require.True(t, ok, "state_manager_config should be set")
+	require.Equal(t, filepath.Join(forgepath.ForgeHome(), "state_stores", "org-1", "guild-old"), cfg["cache_dir"])
 }
