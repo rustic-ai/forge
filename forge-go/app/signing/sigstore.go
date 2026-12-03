@@ -221,15 +221,19 @@ func SignSigstore(ctx context.Context, manifest []byte, idToken string) ([]byte,
 	return SigstoreBundleSignature(bundleJSON)
 }
 
+// ErrNoAmbientToken means the environment offers no identity token.
+var ErrNoAmbientToken = errors.New("no identity token: pass --identity-token, set SIGSTORE_ID_TOKEN, run in GitHub Actions with id-token: write, or sign in with --login")
+
 // AmbientIDToken returns an OIDC token from the environment: SIGSTORE_ID_TOKEN,
-// or GitHub Actions' token service when the job has id-token: write.
+// or GitHub Actions' token service when the job has id-token: write. It
+// returns ErrNoAmbientToken when there is neither.
 func AmbientIDToken(ctx context.Context) (string, error) {
 	if token := os.Getenv("SIGSTORE_ID_TOKEN"); token != "" {
 		return token, nil
 	}
 	requestURL, requestToken := os.Getenv("ACTIONS_ID_TOKEN_REQUEST_URL"), os.Getenv("ACTIONS_ID_TOKEN_REQUEST_TOKEN")
 	if requestURL == "" || requestToken == "" {
-		return "", errors.New("no identity token: pass --identity-token, set SIGSTORE_ID_TOKEN, or run in GitHub Actions with id-token: write")
+		return "", ErrNoAmbientToken
 	}
 	parsed, err := url.Parse(requestURL)
 	if err != nil {

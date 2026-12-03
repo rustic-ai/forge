@@ -12,6 +12,7 @@ import (
 
 	cdx "github.com/CycloneDX/cyclonedx-go"
 	"github.com/spf13/cobra"
+	"golang.org/x/term"
 
 	"github.com/rustic-ai/forge/forge-go/app"
 	"github.com/rustic-ai/forge/forge-go/app/signing"
@@ -23,6 +24,8 @@ var (
 	appSignKey        string
 	appSignSigstore   bool
 	appSignToken      string
+	appSignLogin      bool
+	appSignProvider   string
 	appSignBundle     string
 	appSignOutput     string
 	appSignReplace    bool
@@ -78,9 +81,11 @@ var appSignCmd = &cobra.Command{
 other file. Choose one:
 
   --key <file.key>          sign with an Ed25519 key from 'forge app keygen'
-  --sigstore                sign keylessly with Sigstore. The identity token
-                            comes from --identity-token, SIGSTORE_ID_TOKEN, or
-                            GitHub Actions (with id-token: write).
+  --sigstore                sign keylessly with Sigstore. The identity comes
+                            from --identity-token, SIGSTORE_ID_TOKEN, GitHub
+                            Actions (with id-token: write), or else a browser
+                            sign-in with GitHub, Google or Microsoft (in a
+                            terminal, or with --login).
   --bundle <file.json>      attach a Sigstore bundle made elsewhere, such as
                             'forge app manifest pkg.rustic > m.json &&
                             cosign sign-blob --bundle b.json m.json'
@@ -96,6 +101,17 @@ The package is rewritten in place unless -o is given.`,
 		}
 		if chosen != 1 {
 			return errors.New("choose exactly one of --key, --sigstore or --bundle")
+		}
+		if (appSignLogin || appSignProvider != "" || appSignToken != "") && !appSignSigstore {
+			return errors.New("--login, --oidc-provider and --identity-token go with --sigstore")
+		}
+		if appSignLogin && appSignToken != "" {
+			return errors.New("choose --login or --identity-token, not both")
+		}
+		if appSignProvider != "" {
+			if _, ok := signing.LoginProviders[strings.ToLower(appSignProvider)]; !ok {
+				return fmt.Errorf("unknown --oidc-provider %q (use github, google or microsoft)", appSignProvider)
+			}
 		}
 		pkg, err := readPackageFile(args[0])
 		if err != nil {
@@ -131,14 +147,12 @@ The package is rewritten in place unless -o is given.`,
 				return err
 			}
 		default:
+			token, err := sigstoreIDToken(cmd)
+			if err != nil {
+				return err
+			}
 			ctx, cancel := context.WithTimeout(cmd.Context(), 3*time.Minute)
 			defer cancel()
-			token := appSignToken
-			if token == "" {
-				if token, err = signing.AmbientIDToken(ctx); err != nil {
-					return err
-				}
-			}
 			kind = signing.TypeSigstore
 			if signature, err = signing.SignSigstore(ctx, manifest, token); err != nil {
 				return err
@@ -169,6 +183,41 @@ The package is rewritten in place unless -o is given.`,
 		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Signed %s as %s (%s), written to %s\n", filepath.Base(args[0]), signer.Display, name, target)
 		return nil
 	},
+}
+
+// sigstoreIDToken picks the identity to sign as: --identity-token, then
+// SIGSTORE_ID_TOKEN or GitHub Actions, then a browser sign-in when --login is
+// given or the command runs in a terminal.
+func sigstoreIDToken(cmd *cobra.Command) (string, error) {
+	if appSignToken != "" {
+		return appSignToken, nil
+	}
+	ctx := cmd.Context()
+	if !appSignLogin {
+		token, err := signing.AmbientIDToken(ctx)
+		if err == nil || !errors.Is(err, signing.ErrNoAmbientToken) || !isTerminal(os.Stdin) {
+			return token, err
+		}
+	}
+	out := cmd.ErrOrStderr()
+	_, _ = fmt.Fprintln(out, "Signing in to Sigstore. The identity you sign in with (usually your email")
+	_, _ = fmt.Fprintln(out, "address) goes into the signing certificate and Sigstore's public")
+	_, _ = fmt.Fprintln(out, "transparency log, where anyone can see it and it can't be removed.")
+	token, subject, err := signLogin(ctx, signing.LoginOptions{Provider: appSignProvider, Input: cmd.InOrStdin(), Output: out})
+	if err != nil {
+		return "", err
+	}
+	_, _ = fmt.Fprintf(out, "Signed in as %s\n", subject)
+	return token, nil
+}
+
+// signLogin is swapped out in tests.
+var signLogin = signing.LoginIDToken
+
+// isTerminal reports whether f is an interactive terminal (not a pipe or
+// /dev/null, as in CI). A variable so tests can set it.
+var isTerminal = func(f *os.File) bool {
+	return term.IsTerminal(int(f.Fd()))
 }
 
 func writeFileAtomic(path string, data []byte) error {
@@ -379,6 +428,8 @@ func init() {
 	appSignCmd.Flags().StringVar(&appSignKey, "key", "", "Ed25519 private key (PKCS#8 PEM) to sign with")
 	appSignCmd.Flags().BoolVar(&appSignSigstore, "sigstore", false, "sign keylessly with Sigstore's public instance")
 	appSignCmd.Flags().StringVar(&appSignToken, "identity-token", "", "OIDC identity token for --sigstore (default $SIGSTORE_ID_TOKEN or GitHub Actions)")
+	appSignCmd.Flags().BoolVar(&appSignLogin, "login", false, "with --sigstore, sign in through the browser even when another identity is available")
+	appSignCmd.Flags().StringVar(&appSignProvider, "oidc-provider", "", "with --sigstore sign-in, go straight to github, google or microsoft")
 	appSignCmd.Flags().StringVar(&appSignBundle, "bundle", "", "attach a Sigstore bundle made with cosign sign-blob --bundle")
 	appSignCmd.Flags().StringVarP(&appSignOutput, "output", "o", "", "write the signed package here instead of in place")
 	appSignCmd.Flags().BoolVar(&appSignReplace, "replace", false, "remove existing signatures first")
