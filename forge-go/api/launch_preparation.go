@@ -214,7 +214,7 @@ func (s *Server) createPreparationRecord(blueprintID string, req LaunchGuildFrom
 		key := ""
 		if entry.Runtime == registry.RuntimeUVX && agentSpec.ForgeLock != nil {
 			// Locked agents share an environment per lock, not per requirement list.
-			key = nodeID + ":locked:" + lockedenv.Key(agentSpec.ForgeLock)
+			key = nodeID + ":locked:" + lockedenv.Key(agentSpec.ForgeLock, registry.AgentRequirements(entry, agentSpec.ForgeExtraDeps)...)
 		} else if entry.Runtime == registry.RuntimeUVX {
 			requirements := registry.DependencyRequirements(entry, agentSpec.ForgeExtraDeps)
 			sort.Strings(requirements)

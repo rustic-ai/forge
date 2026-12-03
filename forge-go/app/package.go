@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -16,6 +17,9 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
+
+	"golang.org/x/text/unicode/norm"
 
 	"github.com/rustic-ai/forge/forge-go/registry"
 )
@@ -47,6 +51,9 @@ type BlueprintDoc struct {
 	AgentIcons     map[string]string      `json:"agent_icons,omitempty"`
 	Spec           map[string]interface{} `json:"spec"`
 }
+
+// ErrPackageTooLarge is returned for a package over MaxPackageBytes.
+var ErrPackageTooLarge = errors.New("the package is too large")
 
 // Package is an app package held in memory.
 type Package struct {
@@ -114,7 +121,27 @@ func (p *Package) RegistryEntries() ([]registry.AgentRegistryEntry, error) {
 	if len(data) == 0 {
 		return nil, nil
 	}
-	return registry.ParseEntries(data, RegistryFile)
+	entries, err := registry.ParseEntries(data, RegistryFile)
+	if err != nil {
+		return nil, err
+	}
+	// The host keeps the first entry for a class and skips later ones, so a
+	// class listed twice would show one definition at review and run
+	// another. Packages may not do that.
+	classes, ids := map[string]bool{}, map[string]bool{}
+	for _, entry := range entries {
+		if classes[entry.ClassName] {
+			return nil, fmt.Errorf("%s lists agent class %s more than once", RegistryFile, entry.ClassName)
+		}
+		classes[entry.ClassName] = true
+		if entry.ID != "" {
+			if ids[entry.ID] {
+				return nil, fmt.Errorf("%s lists entry id %s more than once", RegistryFile, entry.ID)
+			}
+			ids[entry.ID] = true
+		}
+	}
+	return entries, nil
 }
 
 // Profiles parses the dependency profiles the app adds.
@@ -266,7 +293,7 @@ func (p *Package) RemoveSignatures() {
 // Read opens a package, checks its paths, sizes and hashes, and parses it.
 func Read(data []byte) (*Package, error) {
 	if len(data) > MaxPackageBytes {
-		return nil, fmt.Errorf("package is larger than %d MB", MaxPackageBytes>>20)
+		return nil, fmt.Errorf("%w (the limit is %d MiB)", ErrPackageTooLarge, MaxPackageBytes>>20)
 	}
 	reader, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
 	if err != nil {
@@ -361,6 +388,9 @@ func fromFiles(files map[string][]byte) (*Package, error) {
 	if !ok {
 		return nil, fmt.Errorf("package has no %s", ManifestFile)
 	}
+	if err := checkPathCollisions(files); err != nil {
+		return nil, err
+	}
 	delete(files, ManifestFile)
 	signatures := map[string][]byte{}
 	for name, data := range files {
@@ -370,9 +400,7 @@ func fromFiles(files map[string][]byte) (*Package, error) {
 		}
 	}
 	var manifest Manifest
-	decoder := json.NewDecoder(bytes.NewReader(manifestJSON))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&manifest); err != nil {
+	if err := decodeStrictJSON(manifestJSON, &manifest); err != nil {
 		return nil, fmt.Errorf("parse %s: %w", ManifestFile, err)
 	}
 	if err := manifest.Validate(); err != nil {
@@ -395,11 +423,16 @@ func fromFiles(files map[string][]byte) (*Package, error) {
 	}
 
 	var blueprint BlueprintDoc
-	if err := json.Unmarshal(files[BlueprintFile], &blueprint); err != nil {
+	if err := decodeStrictJSON(files[BlueprintFile], &blueprint); err != nil {
 		return nil, fmt.Errorf("parse %s: %w", BlueprintFile, err)
 	}
 	if len(blueprint.Spec) == 0 {
 		return nil, fmt.Errorf("%s has no spec", BlueprintFile)
+	}
+	// The manifest's exposure is what's checked and shown before install, so
+	// blueprint.json may not say something else.
+	if exposureOrPrivate(blueprint.Exposure) != exposureOrPrivate(manifest.Blueprint.Exposure) {
+		return nil, fmt.Errorf("%s exposure %q differs from the manifest's %q", BlueprintFile, blueprint.Exposure, manifest.Blueprint.Exposure)
 	}
 	if err := checkManifestFiles(&manifest, files); err != nil {
 		return nil, err
@@ -408,6 +441,93 @@ func fromFiles(files map[string][]byte) (*Package, error) {
 		signatures = nil
 	}
 	return &Package{Manifest: manifest, Blueprint: blueprint, files: files, signatures: signatures, manifestRaw: manifestJSON}, nil
+}
+
+func exposureOrPrivate(exposure string) string {
+	if exposure == "" {
+		return "private"
+	}
+	return exposure
+}
+
+// decodeStrictJSON decodes one JSON value into out, refusing unknown fields,
+// duplicate object keys and anything after the value. Signatures cover the
+// raw bytes, so every reader must see the same document.
+func decodeStrictJSON(data []byte, out interface{}) error {
+	if err := checkDuplicateKeys(data); err != nil {
+		return err
+	}
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(out); err != nil {
+		return err
+	}
+	if _, err := decoder.Token(); err != io.EOF {
+		return errors.New("unexpected data after the JSON document")
+	}
+	return nil
+}
+
+// checkDuplicateKeys reports an object that names the same key twice.
+func checkDuplicateKeys(data []byte) error {
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.UseNumber()
+	var walk func() error
+	walk = func() error {
+		token, err := decoder.Token()
+		if err != nil {
+			return err
+		}
+		delim, ok := token.(json.Delim)
+		if !ok {
+			return nil
+		}
+		switch delim {
+		case '{':
+			seen := map[string]bool{}
+			for decoder.More() {
+				key, err := decoder.Token()
+				if err != nil {
+					return err
+				}
+				name, _ := key.(string)
+				if seen[name] {
+					return fmt.Errorf("key %q appears more than once", name)
+				}
+				seen[name] = true
+				if err := walk(); err != nil {
+					return err
+				}
+			}
+		case '[':
+			for decoder.More() {
+				if err := walk(); err != nil {
+					return err
+				}
+			}
+		}
+		_, err = decoder.Token() // the closing delimiter
+		return err
+	}
+	return walk()
+}
+
+// checkPathCollisions refuses names that differ only by letter case or
+// Unicode normalisation: they collapse into one file on macOS and Windows
+// disks, so the installed copy would no longer match its hashes.
+func checkPathCollisions(files map[string][]byte) error {
+	seen := map[string]string{}
+	for name := range files {
+		if !utf8.ValidString(name) {
+			return fmt.Errorf("package path %q is not valid UTF-8", name)
+		}
+		folded := strings.ToLower(norm.NFC.String(name))
+		if other, ok := seen[folded]; ok {
+			return fmt.Errorf("package paths %q and %q differ only by letter case or normalisation", other, name)
+		}
+		seen[folded] = name
+	}
+	return nil
 }
 
 // checkPackagePath rejects names that could escape the folder a package is
@@ -460,13 +580,8 @@ func checkManifestFiles(manifest *Manifest, files map[string][]byte) error {
 		}
 	}
 	if manifest.Locks != nil {
-		for class, name := range manifest.Locks.Environments {
-			if !strings.HasPrefix(name, LocksDir) || checkPackagePath(name) != nil {
-				return fmt.Errorf("lock for %s has an invalid path %q", class, name)
-			}
-			if _, ok := files[name]; !ok {
-				return fmt.Errorf("package is missing %s", name)
-			}
+		if err := manifest.Locks.Validate(files); err != nil {
+			return err
 		}
 	}
 	return nil

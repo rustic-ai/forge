@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -62,9 +63,29 @@ type Publisher struct {
 
 // SigstoreIdentity is an OIDC issuer and certificate subject. Subject may
 // contain * wildcards, each matching any run of characters.
+//
+// Subject and SourceRef are patterns: * matches any run of characters except
+// "/", ** matches anything. SourceRepository must match exactly when set; set
+// it for CI identities, since the subject alone names only the workflow file.
 type SigstoreIdentity struct {
-	Issuer  string `yaml:"issuer" json:"issuer"`
-	Subject string `yaml:"subject" json:"subject"`
+	Issuer           string `yaml:"issuer" json:"issuer"`
+	Subject          string `yaml:"subject" json:"subject"`
+	SourceRepository string `yaml:"source_repository,omitempty" json:"source_repository,omitempty"`
+	SourceRef        string `yaml:"source_ref,omitempty" json:"source_ref,omitempty"`
+}
+
+// matches reports whether a Sigstore signer has this identity.
+func (identity SigstoreIdentity) matches(signer *Signer) bool {
+	if identity.Issuer != signer.Issuer || !wildcardMatch(identity.Subject, signer.Subject) {
+		return false
+	}
+	if identity.SourceRepository != "" && identity.SourceRepository != signer.SourceRepository {
+		return false
+	}
+	if identity.SourceRef != "" && !wildcardMatch(identity.SourceRef, signer.SourceRef) {
+		return false
+	}
+	return true
 }
 
 // TrustStore is trusted-publishers.yaml.
@@ -184,7 +205,7 @@ func (p Publisher) accepts(signer *Signer) bool {
 		}
 	case TypeSigstore:
 		for _, identity := range p.Sigstore {
-			if identity.Issuer == signer.Issuer && wildcardMatch(identity.Subject, signer.Subject) {
+			if identity.matches(signer) {
 				return true
 			}
 		}
@@ -193,25 +214,33 @@ func (p Publisher) accepts(signer *Signer) bool {
 }
 
 // wildcardMatch matches value against pattern, where * matches any run of
-// characters and everything else is literal.
+// characters other than "/", ** matches any run of characters, and
+// everything else is literal. So ".../release.yml@refs/tags/*" accepts any
+// tag but not refs/tags/x/y, and "https://github.com/org/*" doesn't reach
+// into other paths.
 func wildcardMatch(pattern, value string) bool {
-	parts := strings.Split(pattern, "*")
-	if len(parts) == 1 {
-		return pattern == value
-	}
-	if !strings.HasPrefix(value, parts[0]) {
-		return false
-	}
-	value = value[len(parts[0]):]
-	last := parts[len(parts)-1]
-	for _, part := range parts[1 : len(parts)-1] {
-		idx := strings.Index(value, part)
-		if idx < 0 {
-			return false
+	var expr strings.Builder
+	expr.WriteString("^")
+	for i := 0; i < len(pattern); {
+		switch {
+		case strings.HasPrefix(pattern[i:], "**"):
+			expr.WriteString(".*")
+			i += 2
+		case pattern[i] == '*':
+			expr.WriteString("[^/]*")
+			i++
+		default:
+			next := strings.Index(pattern[i:], "*")
+			if next < 0 {
+				next = len(pattern) - i
+			}
+			expr.WriteString(regexp.QuoteMeta(pattern[i : i+next]))
+			i += next
 		}
-		value = value[idx+len(part):]
 	}
-	return strings.HasSuffix(value, last)
+	expr.WriteString("$")
+	matched, err := regexp.MatchString(expr.String(), value)
+	return err == nil && matched
 }
 
 // Pin is the signer recorded when an app id was installed.
@@ -363,6 +392,11 @@ func CheckPolicy(mode string, result TrustResult, bundled bool) error {
 		if result.Status == StatusUnsigned {
 			return fmt.Errorf("%w: app trust mode %q needs a signed package", ErrNotAllowed, mode)
 		}
+		// A signature that couldn't be checked (Sigstore's roots out of
+		// reach) proves nothing: anyone can copy a real bundle into a package.
+		if result.Signer == nil {
+			return fmt.Errorf("%w: app trust mode %q needs a signature that can be checked (%s)", ErrNotAllowed, mode, result.Problem)
+		}
 		if result.PinChanged {
 			return fmt.Errorf("%w: this version is signed by someone else than the installed one", ErrNotAllowed)
 		}
@@ -424,7 +458,17 @@ func PublisherDomain(appID string) (string, string, error) {
 	for i, label := range labels {
 		reversed[len(labels)-1-i] = label
 	}
-	domain, err := publicsuffix.EffectiveTLDPlusOne(strings.Join(reversed, "."))
+	name := strings.Join(reversed, ".")
+	// Only names under a known top-level domain: an id like "1.0.0.127.x"
+	// would otherwise send Forge to an IP address.
+	tld := reversed[len(reversed)-1]
+	if strings.Trim(tld, "0123456789") == "" {
+		return "", "", fmt.Errorf("app id %q has no publisher domain (numeric top-level label)", appID)
+	}
+	if suffix, icann := publicsuffix.PublicSuffix(name); !icann && !strings.Contains(suffix, ".") {
+		return "", "", fmt.Errorf("app id %q has no publisher domain (%s isn't a known top-level domain)", appID, suffix)
+	}
+	domain, err := publicsuffix.EffectiveTLDPlusOne(name)
 	if err != nil {
 		return "", "", err
 	}
@@ -498,7 +542,9 @@ func (d *DomainVerifier) document(ctx context.Context, domain string) *Publisher
 		entry.Error = err.Error()
 		entry.Publisher = nil
 	}
-	if cachePath != "" {
+	// A request that was cancelled (the caller went away) says nothing about
+	// the domain, so it isn't remembered.
+	if cachePath != "" && ctx.Err() == nil {
 		if data, err := json.Marshal(entry); err == nil {
 			if os.MkdirAll(d.CacheDir, 0o755) == nil {
 				_ = os.WriteFile(cachePath, data, 0o644)

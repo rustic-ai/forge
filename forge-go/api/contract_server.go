@@ -397,19 +397,21 @@ func (s *Server) DisconnectOAuthProvider(c *gin.Context, orgID, providerID strin
 }
 
 func (s *Server) InspectApp(c *gin.Context) {
-	s.dispatch(c, s.handleInspectApp(), nil)
+	s.dispatch(c, sameSiteOnly(s.handleInspectApp()), nil)
 }
 
 func (s *Server) InstallApp(c *gin.Context) {
-	s.dispatch(c, s.handleInstallApp(), nil)
+	s.dispatch(c, sameSiteOnly(s.handleInstallApp()), nil)
 }
 
-func (s *Server) ListApps(c *gin.Context) {
+// ListApps reads organization_id from the request itself.
+func (s *Server) ListApps(c *gin.Context, _ contract.ListAppsParams) {
 	s.dispatch(c, s.handleListApps(), nil)
 }
 
-func (s *Server) UninstallApp(c *gin.Context, appID string, version string) {
-	s.dispatch(c, s.handleUninstallApp(), map[string]string{"app_id": appID, "version": version})
+// UninstallApp reads organization_id from the request itself.
+func (s *Server) UninstallApp(c *gin.Context, appID string, version string, _ contract.UninstallAppParams) {
+	s.dispatch(c, sameSiteOnly(s.handleUninstallApp()), map[string]string{"app_id": appID, "version": version})
 }
 
 func (s *Server) ExportBlueprint(c *gin.Context, blueprintID string) {

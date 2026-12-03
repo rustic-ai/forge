@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -32,6 +33,8 @@ var (
 	appPackNoLicenses bool
 	appInstallServer  string
 	appInstallJSONOut bool
+	appInstallUser    string
+	appInstallOrg     string
 )
 
 // AppCmd groups the commands that build and install .rustic app packages.
@@ -121,7 +124,7 @@ var appPackCmd = &cobra.Command{
 		if err := os.MkdirAll(filepath.Dir(output), 0o755); err != nil {
 			return err
 		}
-		if err := os.WriteFile(output, data, 0o644); err != nil {
+		if err := writeFileAtomic(output, data); err != nil {
 			return err
 		}
 		sum := sha256.Sum256(data)
@@ -153,8 +156,8 @@ var appInspectCmd = &cobra.Command{
 		if m.Listing.Category != "" {
 			_, _ = fmt.Fprintf(out, "  Category: %s\n", m.Listing.Category)
 		}
-		for engine, constraint := range m.Engines {
-			_, _ = fmt.Fprintf(out, "  Needs:    %s %s\n", engine, constraint)
+		for _, engine := range sortedKeys(m.Engines) {
+			_, _ = fmt.Fprintf(out, "  Needs:    %s %s\n", engine, m.Engines[engine])
 		}
 		if m.BuiltWith != "" {
 			_, _ = fmt.Fprintf(out, "  Built with Forge %s\n", m.BuiltWith)
@@ -169,7 +172,7 @@ var appInspectCmd = &cobra.Command{
 		}
 		if profiles, err := pkg.Profiles(); err == nil && len(profiles) > 0 {
 			_, _ = fmt.Fprintln(out, "  Profiles added:")
-			for key := range profiles {
+			for _, key := range sortedKeys(profiles) {
 				_, _ = fmt.Fprintf(out, "    %s\n", key)
 			}
 		}
@@ -199,8 +202,13 @@ var appInstallCmd = &cobra.Command{
 		if _, err := part.Write(data); err != nil {
 			return err
 		}
-		if err := writer.WriteField("source", "cli"); err != nil {
-			return err
+		fields := [][2]string{{"source", "cli"}, {"user_id", appInstallUser}, {"organization_id", appInstallOrg}}
+		for _, field := range fields {
+			if value := strings.TrimSpace(field[1]); value != "" {
+				if err := writer.WriteField(field[0], value); err != nil {
+					return err
+				}
+			}
 		}
 		if err := writer.Close(); err != nil {
 			return err
@@ -224,6 +232,10 @@ var appInstallCmd = &cobra.Command{
 		if resp.StatusCode >= 300 {
 			return fmt.Errorf("install failed (%s): %s", resp.Status, strings.TrimSpace(string(respBody)))
 		}
+		if appInstallJSONOut {
+			// Keep stdout pure JSON.
+			return nil
+		}
 		var installed struct {
 			AppID       string `json:"app_id"`
 			Version     string `json:"version"`
@@ -233,6 +245,15 @@ var appInstallCmd = &cobra.Command{
 		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Installed %s %s (blueprint %s)\n", installed.AppID, installed.Version, installed.BlueprintID)
 		return nil
 	},
+}
+
+func sortedKeys[V any](m map[string]V) []string {
+	keys := make([]string, 0, len(m))
+	for key := range m {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	return keys
 }
 
 func uniqueValues(m map[string]string) map[string]bool {
@@ -322,7 +343,9 @@ func init() {
 	appPackCmd.Flags().BoolVar(&appPackNoLock, "no-lock", false, "don't lock agent packages or write an SBOM (offline builds); agents then resolve packages at launch")
 	appPackCmd.Flags().BoolVar(&appPackNoLicenses, "no-licenses", false, "skip installing each environment to read licences; faster, but the SBOM has no licences")
 	appInstallCmd.Flags().StringVar(&appInstallServer, "server", "http://localhost:9090", "Forge server URL")
-	appInstallCmd.Flags().BoolVar(&appInstallJSONOut, "json", false, "print the server's JSON response")
+	appInstallCmd.Flags().BoolVar(&appInstallJSONOut, "json", false, "print only the server's JSON response")
+	appInstallCmd.Flags().StringVar(&appInstallUser, "user", "", "install for this user id (default the server's local identity)")
+	appInstallCmd.Flags().StringVar(&appInstallOrg, "org", "", "install into this organization id (default the server's local identity)")
 
 	for _, cmd := range []*cobra.Command{appInitCmd, appValidateCmd, appPackCmd, appInspectCmd, appInstallCmd} {
 		cmd.SilenceUsage = true

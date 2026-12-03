@@ -107,7 +107,7 @@
           "locks": {
             "type": "object",
             "additionalProperties": true,
-            "description": "Locked Python environments: python, platform and environments (agent class to lock file)."
+            "description": "Locked Python environments: python, platform, environments (agent class to lock file, for classes with one environment) and agents (agent name to lock file)."
           },
           "sbom": {
             "type": "string",
@@ -202,6 +202,24 @@
             "items": {
               "$ref": "#/components/schemas/AppFilesystemPermission"
             }
+          },
+          "executable": {
+            "type": "string",
+            "description": "Program a binary agent runs."
+          },
+          "args": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Arguments a binary agent runs with."
+          },
+          "with_dependencies": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Extra packages installed with the agent's package."
           }
         }
       },
@@ -441,7 +459,7 @@
           },
           "identity": {
             "type": "string",
-            "description": "Key fingerprint, or issuer|subject for Sigstore."
+            "description": "Key fingerprint, or issuer|subject (|source repository when present) for Sigstore."
           },
           "display": {
             "type": "string"
@@ -454,6 +472,14 @@
           },
           "public_key": {
             "type": "string"
+          },
+          "source_repository": {
+            "type": "string",
+            "description": "Sigstore: the repository the signing workflow ran in."
+          },
+          "source_ref": {
+            "type": "string",
+            "description": "Sigstore: the git ref the signing workflow ran for."
           }
         }
       },
@@ -647,6 +673,10 @@
             "items": {
               "type": "string"
             }
+          },
+          "details_missing": {
+            "type": "boolean",
+            "description": "The advisory's details could not be fetched, so severity is unknown."
           }
         }
       },
@@ -656,6 +686,7 @@
         "required": [
           "status",
           "checked",
+          "total",
           "counts",
           "items"
         ],
@@ -693,7 +724,16 @@
           },
           "checked_at": {
             "type": "string",
-            "format": "date-time"
+            "format": "date-time",
+            "description": "When the check ran. Absent when it did not."
+          },
+          "total": {
+            "type": "integer",
+            "description": "Advisories found, including any left out of items."
+          },
+          "incomplete": {
+            "type": "boolean",
+            "description": "Some packages could not be checked."
           }
         }
       },
@@ -4048,6 +4088,28 @@
               }
             },
             "description": "The package could not be read"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "description": "Request from another site"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "description": "Package too large"
           }
         },
         "tags": [
@@ -4076,6 +4138,17 @@
         },
         "tags": [
           "apps"
+        ],
+        "parameters": [
+          {
+            "name": "organization_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "List what this organization has: its own installs and its blueprints for versions other organizations installed."
+          }
         ]
       },
       "post": {
@@ -4124,6 +4197,39 @@
               }
             },
             "description": "The package can't be installed"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "description": "Request from another site"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "description": "Package too large"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "description": "Install failed"
           }
         },
         "tags": [
@@ -4151,6 +4257,15 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "organization_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Uninstall this organization's copy. Without it, the primary install."
           }
         ],
         "responses": {
@@ -4178,6 +4293,28 @@
               }
             },
             "description": "Guilds still use the app"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "description": "Request from another site"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "description": "Uninstall failed"
           }
         },
         "tags": [
@@ -5445,7 +5582,7 @@
         "responses": {
           "200": {
             "content": {
-              "application/json": {
+              "application/vnd.cyclonedx+json": {
                 "schema": {
                   "type": "object",
                   "additionalProperties": true

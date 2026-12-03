@@ -101,12 +101,19 @@ func (v *SigstoreVerifier) VerifyEntity(ctx context.Context, manifest []byte, en
 	if issuer == "" || subject == "" {
 		return nil, errors.New("sigstore certificate has no issuer or subject")
 	}
+	identity := issuer + "|" + subject
+	repository := cert.SourceRepositoryURI
+	if repository != "" {
+		identity += "|" + repository
+	}
 	return &Signer{
-		Type:     TypeSigstore,
-		Identity: issuer + "|" + subject,
-		Display:  subject,
-		Issuer:   issuer,
-		Subject:  subject,
+		Type:             TypeSigstore,
+		Identity:         identity,
+		Display:          subject,
+		Issuer:           issuer,
+		Subject:          subject,
+		SourceRepository: repository,
+		SourceRef:        cert.SourceRepositoryRef,
 	}, nil
 }
 
@@ -128,24 +135,49 @@ func PublicGoodTrustedMaterial(context.Context) (root.TrustedMaterial, error) {
 	if publicGood != nil && time.Since(publicGoodTime) < 24*time.Hour {
 		return publicGood, nil
 	}
-	client, err := tufClient()
+	trusted, err := fetchTrustedRoot(false)
 	if err != nil {
-		return nil, err
-	}
-	trusted, err := root.GetTrustedRoot(client)
-	if err != nil {
-		return nil, err
+		// Offline: keep checking signatures with the roots already in hand,
+		// in memory or in the TUF cache on disk, while their metadata is
+		// still valid.
+		if publicGood != nil {
+			return publicGood, nil
+		}
+		cached, cacheErr := fetchTrustedRoot(true)
+		if cacheErr != nil {
+			return nil, err
+		}
+		trusted = cached
 	}
 	publicGood, publicGoodTime = trusted, time.Now()
 	return trusted, nil
 }
 
+func fetchTrustedRoot(cacheOnly bool) (root.TrustedMaterial, error) {
+	client, err := newTUFClient(cacheOnly)
+	if err != nil {
+		return nil, err
+	}
+	return root.GetTrustedRoot(client)
+}
+
 func tufClient() (*tuf.Client, error) {
+	return newTUFClient(false)
+}
+
+// newTUFClient returns a TUF client for Sigstore's public-good instance,
+// cached in FORGE_HOME/sigstore/tuf. cacheOnly uses the cached metadata
+// without contacting the network.
+func newTUFClient(cacheOnly bool) (*tuf.Client, error) {
 	cache := forgepath.Resolve("sigstore")
 	if err := os.MkdirAll(cache, 0o755); err != nil {
 		return nil, err
 	}
-	return tuf.New(tuf.DefaultOptions().WithCachePath(filepath.Join(cache, "tuf")))
+	opts := tuf.DefaultOptions().WithCachePath(filepath.Join(cache, "tuf"))
+	if cacheOnly {
+		opts = opts.WithForceCache()
+	}
+	return tuf.New(opts)
 }
 
 // SigstoreBundleSignature wraps a Sigstore bundle (as written by

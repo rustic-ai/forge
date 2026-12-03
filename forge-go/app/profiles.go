@@ -72,8 +72,11 @@ func LoadHost(registryPath string, dependencyPaths ...string) (*Host, []string) 
 				warnings = append(warnings, parseErr.Error())
 			} else {
 				host.Registry = map[string]registry.AgentRegistryEntry{}
+				// First entry wins, as in the live registry.
 				for _, entry := range entries {
-					host.Registry[entry.ClassName] = entry
+					if _, exists := host.Registry[entry.ClassName]; !exists {
+						host.Registry[entry.ClassName] = entry
+					}
 				}
 			}
 		} else {

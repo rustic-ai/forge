@@ -756,13 +756,21 @@ type AgentTag struct {
 
 // AppAgentInfo defines model for AppAgentInfo.
 type AppAgentInfo struct {
-	ClassName  string                    `json:"class_name"`
+	// Args Arguments a binary agent runs with.
+	Args      *[]string `json:"args,omitempty"`
+	ClassName string    `json:"class_name"`
+
+	// Executable Program a binary agent runs.
+	Executable *string                   `json:"executable,omitempty"`
 	Filesystem []AppFilesystemPermission `json:"filesystem"`
 	Image      *string                   `json:"image,omitempty"`
 	Network    []string                  `json:"network"`
 	Package    *string                   `json:"package,omitempty"`
 	Runtime    *string                   `json:"runtime,omitempty"`
 	Source     AppAgentInfoSource        `json:"source"`
+
+	// WithDependencies Extra packages installed with the agent's package.
+	WithDependencies *[]string `json:"with_dependencies,omitempty"`
 }
 
 // AppAgentInfoSource defines model for AppAgentInfo.Source.
@@ -864,7 +872,7 @@ type AppManifest struct {
 	License   *string                `json:"license,omitempty"`
 	Listing   AppListing             `json:"listing"`
 
-	// Locks Locked Python environments: python, platform and environments (agent class to lock file).
+	// Locks Locked Python environments: python, platform, environments (agent class to lock file, for classes with one environment) and agents (agent name to lock file).
 	Locks        *map[string]interface{} `json:"locks,omitempty"`
 	Publisher    *string                 `json:"publisher,omitempty"`
 	Requirements *map[string]interface{} `json:"requirements,omitempty"`
@@ -906,11 +914,17 @@ type AppSignatureCheck struct {
 type AppSigner struct {
 	Display string `json:"display"`
 
-	// Identity Key fingerprint, or issuer|subject for Sigstore.
+	// Identity Key fingerprint, or issuer|subject (|source repository when present) for Sigstore.
 	Identity  string  `json:"identity"`
 	Issuer    *string `json:"issuer,omitempty"`
 	PublicKey *string `json:"public_key,omitempty"`
-	Subject   *string `json:"subject,omitempty"`
+
+	// SourceRef Sigstore: the git ref the signing workflow ran for.
+	SourceRef *string `json:"source_ref,omitempty"`
+
+	// SourceRepository Sigstore: the repository the signing workflow ran in.
+	SourceRepository *string `json:"source_repository,omitempty"`
+	Subject          *string `json:"subject,omitempty"`
 
 	// Type ed25519 or sigstore.
 	Type string `json:"type"`
@@ -960,13 +974,21 @@ type AppTrustStatus string
 
 // AppVulnerabilities Known advisories for the SBOM's Python packages, from OSV. Informational only.
 type AppVulnerabilities struct {
-	Checked   int                      `json:"checked"`
-	CheckedAt *time.Time               `json:"checked_at,omitempty"`
-	Counts    map[string]int           `json:"counts"`
-	Items     []AppVulnerability       `json:"items"`
-	Problem   *string                  `json:"problem,omitempty"`
-	Status    AppVulnerabilitiesStatus `json:"status"`
-	Truncated *bool                    `json:"truncated,omitempty"`
+	Checked int `json:"checked"`
+
+	// CheckedAt When the check ran. Absent when it did not.
+	CheckedAt *time.Time     `json:"checked_at,omitempty"`
+	Counts    map[string]int `json:"counts"`
+
+	// Incomplete Some packages could not be checked.
+	Incomplete *bool                    `json:"incomplete,omitempty"`
+	Items      []AppVulnerability       `json:"items"`
+	Problem    *string                  `json:"problem,omitempty"`
+	Status     AppVulnerabilitiesStatus `json:"status"`
+
+	// Total Advisories found, including any left out of items.
+	Total     int   `json:"total"`
+	Truncated *bool `json:"truncated,omitempty"`
 }
 
 // AppVulnerabilitiesStatus defines model for AppVulnerabilities.Status.
@@ -974,13 +996,16 @@ type AppVulnerabilitiesStatus string
 
 // AppVulnerability defines model for AppVulnerability.
 type AppVulnerability struct {
-	Aliases  *[]string                `json:"aliases,omitempty"`
-	Id       string                   `json:"id"`
-	Package  string                   `json:"package"`
-	Severity AppVulnerabilitySeverity `json:"severity"`
-	Summary  *string                  `json:"summary,omitempty"`
-	Url      string                   `json:"url"`
-	Version  string                   `json:"version"`
+	Aliases *[]string `json:"aliases,omitempty"`
+
+	// DetailsMissing The advisory's details could not be fetched, so severity is unknown.
+	DetailsMissing *bool                    `json:"details_missing,omitempty"`
+	Id             string                   `json:"id"`
+	Package        string                   `json:"package"`
+	Severity       AppVulnerabilitySeverity `json:"severity"`
+	Summary        *string                  `json:"summary,omitempty"`
+	Url            string                   `json:"url"`
+	Version        string                   `json:"version"`
 }
 
 // AppVulnerabilitySeverity defines model for AppVulnerability.Severity.
@@ -2106,6 +2131,18 @@ type GetMessageSchemaByFormatParams struct {
 // GetAgentByClassNameParams defines parameters for GetAgentByClassName.
 type GetAgentByClassNameParams struct {
 	Sqldb *string `form:"sqldb,omitempty" json:"sqldb,omitempty"`
+}
+
+// ListAppsParams defines parameters for ListApps.
+type ListAppsParams struct {
+	// OrganizationId List what this organization has: its own installs and its blueprints for versions other organizations installed.
+	OrganizationId *string `form:"organization_id,omitempty" json:"organization_id,omitempty"`
+}
+
+// UninstallAppParams defines parameters for UninstallApp.
+type UninstallAppParams struct {
+	// OrganizationId Uninstall this organization's copy. Without it, the primary install.
+	OrganizationId *string `form:"organization_id,omitempty" json:"organization_id,omitempty"`
 }
 
 // ListBlueprintsParams defines parameters for ListBlueprints.
@@ -3376,7 +3413,7 @@ type ServerInterface interface {
 	GetAgentByClassName(c *gin.Context, className string, params GetAgentByClassNameParams)
 	// ListApps List Installed Apps
 	// (GET /catalog/apps)
-	ListApps(c *gin.Context)
+	ListApps(c *gin.Context, params ListAppsParams)
 	// InstallApp Install App Package
 	// (POST /catalog/apps)
 	InstallApp(c *gin.Context)
@@ -3385,7 +3422,7 @@ type ServerInterface interface {
 	InspectApp(c *gin.Context)
 	// UninstallApp Uninstall App
 	// (DELETE /catalog/apps/{app_id}/{version})
-	UninstallApp(c *gin.Context, appId string, version string)
+	UninstallApp(c *gin.Context, appId string, version string, params UninstallAppParams)
 	// ListBlueprints List Blueprints
 	// (GET /catalog/blueprints/)
 	ListBlueprints(c *gin.Context, params ListBlueprintsParams)
@@ -4540,6 +4577,20 @@ func (siw *ServerInterfaceWrapper) GetAgentByClassName(c *gin.Context) {
 // ListApps operation middleware
 func (siw *ServerInterfaceWrapper) ListApps(c *gin.Context) {
 
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params ListAppsParams
+
+	// ------------- Optional query parameter "organization_id" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "organization_id", c.Request.URL.Query(), &params.OrganizationId, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter organization_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
 	for _, middleware := range siw.HandlerMiddlewares {
 		middleware(c)
 		if c.IsAborted() {
@@ -4547,7 +4598,7 @@ func (siw *ServerInterfaceWrapper) ListApps(c *gin.Context) {
 		}
 	}
 
-	siw.Handler.ListApps(c)
+	siw.Handler.ListApps(c, params)
 }
 
 // InstallApp operation middleware
@@ -4600,6 +4651,17 @@ func (siw *ServerInterfaceWrapper) UninstallApp(c *gin.Context) {
 		return
 	}
 
+	// Parameter object where we will unmarshal all parameters from the context
+	var params UninstallAppParams
+
+	// ------------- Optional query parameter "organization_id" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "organization_id", c.Request.URL.Query(), &params.OrganizationId, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter organization_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
 	for _, middleware := range siw.HandlerMiddlewares {
 		middleware(c)
 		if c.IsAborted() {
@@ -4607,7 +4669,7 @@ func (siw *ServerInterfaceWrapper) UninstallApp(c *gin.Context) {
 		}
 	}
 
-	siw.Handler.UninstallApp(c, appId, version)
+	siw.Handler.UninstallApp(c, appId, version, params)
 }
 
 // ListBlueprints operation middleware

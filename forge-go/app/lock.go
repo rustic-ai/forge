@@ -7,11 +7,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"sort"
 	"strings"
 
+	"github.com/rustic-ai/forge/forge-go/lockedenv"
 	"github.com/rustic-ai/forge/forge-go/registry"
 )
 
@@ -44,25 +44,26 @@ type LockResult struct {
 // agentEnvironment is one Python environment: the agents that share a
 // requirement set.
 type agentEnvironment struct {
-	classes      []string
+	classes []string
+	// agents are the names of the blueprint agents in this environment.
+	agents       []string
 	requirements []string
 }
 
 // lockedRequirement is one entry of a uv-exported requirements file.
-type lockedRequirement struct {
-	name    string // normalized
-	version string
-	text    string // the entry's lines, including hashes
-}
-
-var (
-	requirementNamePattern = regexp.MustCompile(`^([A-Za-z0-9][A-Za-z0-9._-]*)(\[[^\]]*\])?\s*(==\s*([^\s;\\]+))?`)
-	nameNormalizer         = regexp.MustCompile(`[-_.]+`)
-)
+type lockedRequirement = lockedenv.Requirement
 
 // normalizePackageName applies PEP 503 normalization.
 func normalizePackageName(name string) string {
-	return strings.ToLower(nameNormalizer.ReplaceAllString(name, "-"))
+	return lockedenv.NormalizeName(name)
+}
+
+// ValidateLockFile checks a lock file's contents: every entry pinned with ==
+// and hashed, and nothing pip would follow elsewhere (index or find-links
+// options, -r/-c/-e includes, URL, VCS or path requirements). Forge runs
+// the same check before it installs or pins a lock.
+func ValidateLockFile(data []byte) error {
+	return lockedenv.ValidateLock(data)
 }
 
 // Lock resolves the Python packages each agent of pkg runs, writes one lock
@@ -86,6 +87,7 @@ func Lock(ctx context.Context, pkg *Package, host *Host, opts LockOptions) (*Loc
 			Python:       opts.Python,
 			Platform:     append([]string(nil), opts.Platform...),
 			Environments: map[string]string{},
+			Agents:       map[string]string{},
 		},
 		Files:    map[string][]byte{},
 		Warnings: warnings,
@@ -99,10 +101,11 @@ func Lock(ctx context.Context, pkg *Package, host *Host, opts LockOptions) (*Loc
 	}
 	platformVersions := map[string]string{}
 	for _, requirement := range platform {
-		platformVersions[requirement.name] = requirement.version
+		platformVersions[requirement.Name] = requirement.Version
 	}
 
 	usedNames := map[string]bool{}
+	classLocks := map[string]map[string]bool{}
 	for i, environment := range environments {
 		dir := filepath.Join(work, fmt.Sprintf("env-%d", i))
 		full, bom, err := resolveEnvironment(ctx, opts, dir, environment.requirements, true)
@@ -118,24 +121,39 @@ func Lock(ctx context.Context, pkg *Package, host *Host, opts LockOptions) (*Loc
 		}
 		var app []lockedRequirement
 		for _, requirement := range full {
-			hostVersion, provided := platformVersions[requirement.name]
+			hostVersion, provided := platformVersions[requirement.Name]
 			if !provided {
 				app = append(app, requirement)
 				continue
 			}
-			if hostVersion != requirement.version {
+			if hostVersion != requirement.Version {
 				result.Warnings = append(result.Warnings, fmt.Sprintf(
 					"%s needs %s %s, but the platform resolves %s; launch will check that they still fit",
-					strings.Join(environment.classes, ", "), requirement.name, requirement.version, hostVersion))
+					strings.Join(environment.classes, ", "), requirement.Name, requirement.Version, hostVersion))
 			}
 		}
 		name := lockFileName(environment.classes, usedNames)
 		result.Files[name] = renderLock(environment, opts.Platform, app)
+		for _, agent := range environment.agents {
+			result.Set.Agents[agent] = name
+		}
 		for _, class := range environment.classes {
-			result.Set.Environments[class] = name
+			if classLocks[class] == nil {
+				classLocks[class] = map[string]bool{}
+			}
+			classLocks[class][name] = true
 		}
 		if err := sbom.addEnvironment(bom, environment.classes, platformVersions, licenses); err != nil {
 			return nil, fmt.Errorf("read the SBOM for %s: %w", strings.Join(environment.classes, ", "), err)
+		}
+	}
+	// A class is looked up by name only when all its agents share one
+	// environment; agents of a class with several are found by agent name.
+	for class, names := range classLocks {
+		if len(names) == 1 {
+			for name := range names {
+				result.Set.Environments[class] = name
+			}
 		}
 	}
 	for _, image := range images {
@@ -174,6 +192,9 @@ func (p *Package) WithLocks(result *LockResult) (*Package, error) {
 		return nil, err
 	}
 	if err := checkManifestFiles(&locked.Manifest, locked.files); err != nil {
+		return nil, err
+	}
+	if err := locked.Manifest.Locks.Validate(locked.files); err != nil {
 		return nil, err
 	}
 	return locked, nil
@@ -275,6 +296,9 @@ func agentEnvironments(pkg *Package, host *Host) ([]agentEnvironment, []string, 
 		if !contains(environment.classes, className) {
 			environment.classes = append(environment.classes, className)
 		}
+		if name, _ := agent["name"].(string); strings.TrimSpace(name) != "" {
+			environment.agents = append(environment.agents, strings.TrimSpace(name))
+		}
 	}
 	sort.Strings(keys)
 	environments := make([]agentEnvironment, 0, len(keys))
@@ -342,51 +366,13 @@ func pythonSpecifier(python string) string {
 }
 
 // parseLockedRequirements splits a uv-exported requirements file into
-// entries. Each entry starts on an unindented line; hashes and comments
-// that follow on indented lines belong to it.
+// entries and rejects anything that isn't a hashed, pinned package.
 func parseLockedRequirements(data []byte) ([]lockedRequirement, error) {
-	var out []lockedRequirement
-	var current *lockedRequirement
-	flush := func() {
-		if current != nil {
-			current.text = strings.TrimRight(current.text, "\n") + "\n"
-			out = append(out, *current)
-			current = nil
-		}
+	requirements, err := lockedenv.ParseLock(data)
+	if err != nil {
+		return nil, fmt.Errorf("exported requirements: %w", err)
 	}
-	for _, line := range strings.Split(string(data), "\n") {
-		trimmed := strings.TrimSpace(line)
-		if trimmed == "" {
-			continue
-		}
-		indented := strings.HasPrefix(line, " ") || strings.HasPrefix(line, "\t")
-		if !indented && strings.HasPrefix(trimmed, "#") {
-			flush()
-			continue
-		}
-		if indented {
-			if current != nil && !strings.HasPrefix(trimmed, "#") {
-				current.text += line + "\n"
-			}
-			continue
-		}
-		flush()
-		if strings.HasPrefix(trimmed, "-") {
-			return nil, fmt.Errorf("unexpected option in exported requirements: %s", trimmed)
-		}
-		match := requirementNamePattern.FindStringSubmatch(trimmed)
-		if match == nil || match[4] == "" {
-			return nil, fmt.Errorf("exported requirement %q is not pinned with ==", trimmed)
-		}
-		current = &lockedRequirement{name: normalizePackageName(match[1]), version: match[4], text: line + "\n"}
-	}
-	flush()
-	for _, requirement := range out {
-		if !strings.Contains(requirement.text, "--hash=") {
-			return nil, fmt.Errorf("exported requirement %s has no hashes", requirement.name)
-		}
-	}
-	return out, nil
+	return requirements, nil
 }
 
 func renderLock(environment agentEnvironment, platform []string, requirements []lockedRequirement) []byte {
@@ -396,7 +382,7 @@ func renderLock(environment agentEnvironment, platform []string, requirements []
 	fmt.Fprintf(&b, "# Requirements: %s\n", strings.Join(environment.requirements, ", "))
 	fmt.Fprintf(&b, "# Provided by the host, not listed: %s\n", strings.Join(platform, ", "))
 	for _, requirement := range requirements {
-		b.WriteString(requirement.text)
+		b.WriteString(requirement.Text)
 	}
 	return []byte(b.String())
 }

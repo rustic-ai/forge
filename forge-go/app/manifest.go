@@ -84,8 +84,42 @@ type LockSet struct {
 	// against (rusticai-forge, rusticai-core). Locks leave these packages
 	// out: the host installs them.
 	Platform []string `json:"platform"`
-	// Environments maps an agent class name to its lock file under locks/.
+	// Environments maps an agent class name to its lock file under locks/,
+	// for classes whose agents all share one environment.
 	Environments map[string]string `json:"environments"`
+	// Agents maps each locked blueprint agent, by agent name, to its lock
+	// file under locks/. Names are required and unique in a guild and
+	// survive launch; blueprint agent ids are optional and generated at
+	// launch when absent. Launch looks agents up here first, then by class.
+	Agents map[string]string `json:"agents,omitempty"`
+}
+
+// Validate checks that every lock the set names is a locks/ path present in
+// files (a package's files by path).
+func (l *LockSet) Validate(files map[string][]byte) error {
+	if l == nil {
+		return nil
+	}
+	check := func(kind, key, name string) error {
+		if !strings.HasPrefix(name, LocksDir) || checkPackagePath(name) != nil {
+			return fmt.Errorf("lock for %s %s has an invalid path %q", kind, key, name)
+		}
+		if _, ok := files[name]; !ok {
+			return fmt.Errorf("package is missing %s", name)
+		}
+		return nil
+	}
+	for class, name := range l.Environments {
+		if err := check("class", class, name); err != nil {
+			return err
+		}
+	}
+	for agent, name := range l.Agents {
+		if err := check("agent", agent, name); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Listing is what the install review, the catalog and the website show.
@@ -143,8 +177,8 @@ func (m *Manifest) Validate() error {
 	if !appIDPattern.MatchString(m.ID) {
 		problems = append(problems, fmt.Sprintf("id %q must be reverse-DNS, such as com.example.my-app", m.ID))
 	}
-	if !ValidVersion(m.Version) {
-		problems = append(problems, fmt.Sprintf("version %q must be a semantic version, such as 1.0.0", m.Version))
+	if !ValidAppVersion(m.Version) {
+		problems = append(problems, fmt.Sprintf("version %q must be a semantic version such as 1.0.0 or 1.0.0-beta.1, with no leading v or build metadata", m.Version))
 	}
 	if strings.TrimSpace(m.Listing.Name) == "" {
 		problems = append(problems, "listing.name is required")

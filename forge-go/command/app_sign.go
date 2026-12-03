@@ -31,6 +31,7 @@ var (
 	appSignReplace    bool
 	appVerifyTrust    string
 	appVerifyNoDomain bool
+	appVerifyRequire  string
 	appSBOMJSON       bool
 	appSBOMOSV        bool
 )
@@ -82,7 +83,9 @@ other file. Choose one:
 
   --key <file.key>          sign with an Ed25519 key from 'forge app keygen'
   --sigstore                sign keylessly with Sigstore. The identity comes
-                            from --identity-token, SIGSTORE_ID_TOKEN, GitHub
+                            from --identity-token (use "-" to read it from
+                            stdin, so it doesn't show in the process list),
+                            SIGSTORE_ID_TOKEN, GitHub
                             Actions (with id-token: write), or else a browser
                             sign-in with GitHub, Google or Microsoft (in a
                             terminal, or with --login).
@@ -189,6 +192,17 @@ The package is rewritten in place unless -o is given.`,
 // SIGSTORE_ID_TOKEN or GitHub Actions, then a browser sign-in when --login is
 // given or the command runs in a terminal.
 func sigstoreIDToken(cmd *cobra.Command) (string, error) {
+	if appSignToken == "-" {
+		data, err := io.ReadAll(io.LimitReader(cmd.InOrStdin(), 64<<10))
+		if err != nil {
+			return "", fmt.Errorf("reading the identity token from stdin: %w", err)
+		}
+		token := strings.TrimSpace(string(data))
+		if token == "" {
+			return "", errors.New("--identity-token -: stdin was empty")
+		}
+		return token, nil
+	}
 	if appSignToken != "" {
 		return appSignToken, nil
 	}
@@ -220,32 +234,115 @@ var isTerminal = func(f *os.File) bool {
 	return term.IsTerminal(int(f.Fd()))
 }
 
+// writeFileAtomic replaces path with data through a temporary file and a
+// rename, so a reader never sees half a file. An existing file keeps its
+// mode (new files get 0644). When path is a symlink, the file it points to
+// is replaced and the link kept.
 func writeFileAtomic(path string, data []byte) error {
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".rustic-*")
+	mode := os.FileMode(0o644)
+	if info, err := os.Lstat(path); err == nil {
+		if info.Mode()&os.ModeSymlink != 0 {
+			resolved, err := filepath.EvalSymlinks(path)
+			if err != nil {
+				return fmt.Errorf("%s is a symlink to a missing file; not writing through it: %w", path, err)
+			}
+			path = resolved
+			if info, err = os.Stat(path); err != nil {
+				return err
+			}
+		}
+		if !info.Mode().IsRegular() {
+			return fmt.Errorf("%s exists and is not a regular file", path)
+		}
+		mode = info.Mode().Perm()
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*.tmp")
 	if err != nil {
 		return err
 	}
-	if _, err := tmp.Write(data); err != nil {
+	fail := func(err error) error {
 		_ = tmp.Close()
 		_ = os.Remove(tmp.Name())
 		return err
+	}
+	if _, err := tmp.Write(data); err != nil {
+		return fail(err)
+	}
+	if err := tmp.Sync(); err != nil {
+		return fail(err)
+	}
+	if err := tmp.Chmod(mode); err != nil {
+		return fail(err)
 	}
 	if err := tmp.Close(); err != nil {
 		_ = os.Remove(tmp.Name())
 		return err
 	}
-	if err := os.Chmod(tmp.Name(), 0o644); err != nil {
+	if err := os.Rename(tmp.Name(), path); err != nil {
 		_ = os.Remove(tmp.Name())
 		return err
 	}
-	return os.Rename(tmp.Name(), path)
+	return nil
+}
+
+// Values of verify --require.
+const (
+	requireNone     = "none"
+	requireSigned   = "signed"
+	requireVerified = "verified"
+)
+
+// checkRequirement applies verify --require to a trust result. An invalid
+// signature always fails.
+func checkRequirement(result signing.TrustResult, require string) error {
+	if result.Status == signing.StatusInvalid {
+		return fmt.Errorf("the package's signature is invalid: %s", result.Problem)
+	}
+	switch require {
+	case "", requireNone:
+		return nil
+	case requireVerified:
+		if result.Status != signing.StatusVerified {
+			reason := "its publisher isn't verified"
+			switch {
+			case result.Status == signing.StatusUnsigned:
+				reason = "it is unsigned"
+			case result.Signer == nil && result.Problem != "":
+				reason = "its signature couldn't be checked: " + result.Problem
+			}
+			return fmt.Errorf("--require verified: %s", reason)
+		}
+	case requireSigned:
+		switch {
+		case result.Status == signing.StatusUnsigned:
+			return errors.New("--require signed: it is unsigned")
+		case result.Signer == nil:
+			return fmt.Errorf("--require signed: its signature couldn't be checked: %s", valueOr(result.Problem, "no valid signature"))
+		}
+	default:
+		return fmt.Errorf("unknown --require %q (use none, signed or verified)", require)
+	}
+	return nil
 }
 
 var appVerifyCmd = &cobra.Command{
 	Use:   "verify <file.rustic>",
 	Short: "Check a package's signatures and whether its publisher is trusted",
-	Args:  cobra.ExactArgs(1),
+	Long: `Prints who signed the package and whether a trust source vouches for them.
+It fails when a signature is invalid. With --require it also fails when:
+
+  --require signed     the package is unsigned, or no signature could be checked
+  --require verified   the publisher isn't verified`,
+	Args: cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
+		require := strings.ToLower(strings.TrimSpace(appVerifyRequire))
+		switch require {
+		case "", requireNone, requireSigned, requireVerified:
+		default:
+			return fmt.Errorf("unknown --require %q (use none, signed or verified)", appVerifyRequire)
+		}
 		pkg, err := readPackageFile(args[0])
 		if err != nil {
 			return err
@@ -255,10 +352,7 @@ var appVerifyCmd = &cobra.Command{
 			return err
 		}
 		printTrust(cmd.OutOrStdout(), result, true)
-		if result.Status == signing.StatusInvalid {
-			return errors.New("the package's signature is invalid")
-		}
-		return nil
+		return checkRequirement(result, require)
 	},
 }
 
@@ -347,6 +441,9 @@ var appSBOMCmd = &cobra.Command{
 	Short: "List the software a package's agents run, from its SBOM",
 	Args:  cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
+		if appSBOMJSON && appSBOMOSV {
+			return errors.New("--check prints a table and can't be combined with --json")
+		}
 		pkg, err := readPackageFile(args[0])
 		if err != nil {
 			return err
@@ -400,10 +497,19 @@ func printVulnerabilities(out io.Writer, report *app.VulnerabilityReport) {
 	case app.VulnStatusUnavailable:
 		_, _ = fmt.Fprintf(out, "\nVulnerability check unavailable: %s\n", report.Problem)
 	case app.VulnStatusFound:
-		_, _ = fmt.Fprintf(out, "\n%d known vulnerabilities (OSV):\n", len(report.Items))
+		_, _ = fmt.Fprintf(out, "\n%d known vulnerabilities (OSV):\n", max(report.Total, len(report.Items)))
 		for _, v := range report.Items {
-			_, _ = fmt.Fprintf(out, "  %-8s %s %s: %s %s\n", v.Severity, v.Package, v.Version, v.ID, v.Summary)
+			summary := v.Summary
+			if v.DetailsMissing {
+				summary = "(details unavailable)"
+			}
+			_, _ = fmt.Fprintf(out, "  %-8s %s %s: %s %s\n", v.Severity, v.Package, v.Version, v.ID, summary)
 		}
+		if report.Truncated {
+			_, _ = fmt.Fprintf(out, "  ...and %d more; see https://osv.dev\n", report.Total-len(report.Items))
+		}
+	case app.VulnStatusOff:
+		_, _ = fmt.Fprintln(out, "\nVulnerability check is off")
 	}
 }
 
@@ -427,7 +533,7 @@ func init() {
 	appKeygenCmd.Flags().StringVarP(&appKeygenOutput, "output", "o", "", "path and name of the key files, without extension (default ./rustic-signing)")
 	appSignCmd.Flags().StringVar(&appSignKey, "key", "", "Ed25519 private key (PKCS#8 PEM) to sign with")
 	appSignCmd.Flags().BoolVar(&appSignSigstore, "sigstore", false, "sign keylessly with Sigstore's public instance")
-	appSignCmd.Flags().StringVar(&appSignToken, "identity-token", "", "OIDC identity token for --sigstore (default $SIGSTORE_ID_TOKEN or GitHub Actions)")
+	appSignCmd.Flags().StringVar(&appSignToken, "identity-token", "", "OIDC identity token for --sigstore, or - to read it from stdin (default $SIGSTORE_ID_TOKEN or GitHub Actions)")
 	appSignCmd.Flags().BoolVar(&appSignLogin, "login", false, "with --sigstore, sign in through the browser even when another identity is available")
 	appSignCmd.Flags().StringVar(&appSignProvider, "oidc-provider", "", "with --sigstore sign-in, go straight to github, google or microsoft")
 	appSignCmd.Flags().StringVar(&appSignBundle, "bundle", "", "attach a Sigstore bundle made with cosign sign-blob --bundle")
@@ -437,6 +543,7 @@ func init() {
 		cmd.Flags().StringVar(&appVerifyTrust, "trust", "", "trusted publishers file (default $FORGE_TRUSTED_PUBLISHERS or FORGE_HOME/trusted-publishers.yaml)")
 		cmd.Flags().BoolVar(&appVerifyNoDomain, "no-domain-check", false, "don't check the publisher's /.well-known/rustic-publisher.json")
 	}
+	appVerifyCmd.Flags().StringVar(&appVerifyRequire, "require", requireNone, "fail unless the package is at least: none, signed or verified")
 	appSBOMCmd.Flags().BoolVar(&appSBOMJSON, "json", false, "print the CycloneDX JSON as stored")
 	appSBOMCmd.Flags().BoolVar(&appSBOMOSV, "check", false, "look up known vulnerabilities on OSV (sends package names and versions to osv.dev)")
 

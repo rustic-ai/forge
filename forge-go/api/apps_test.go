@@ -61,6 +61,7 @@ type testAppOptions struct {
 	engines  map[string]string
 	badSpec  bool
 	noAgents bool
+	registry string // replaces registry.yaml when set
 }
 
 func buildTestApp(t *testing.T, opts testAppOptions) *app.Package {
@@ -106,6 +107,9 @@ func buildTestApp(t *testing.T, opts testAppOptions) *app.Package {
 		app.RegistryFile: []byte("entries:\n  - id: EchoAgent\n    class_name: " + testAppAgentClass +
 			"\n    runtime: uvx\n    package: " + opts.pkg + "\n    network:\n      - api.example.com\n"),
 		"assets/icon.svg": []byte("<svg/>"),
+	}
+	if opts.registry != "" {
+		extra[app.RegistryFile] = []byte(opts.registry)
 	}
 	if !opts.noAgents {
 		extra[app.AgentsFile] = []byte(`{"` + testAppAgentClass + `": {"qualified_class_name": "` + testAppAgentClass +
@@ -355,9 +359,8 @@ func TestAppInstallRollsBackOnFailure(t *testing.T) {
 	if layers := applayers.Installed(); len(layers) != 0 {
 		t.Fatalf("app layer left after rollback: %+v", layers)
 	}
-	entries, _ := os.ReadDir(filepath.Join(env.appsDir, "com.example.echo"))
-	if len(entries) != 0 {
-		t.Fatalf("files left after rollback: %v", entries)
+	if _, err := os.Stat(filepath.Join(env.appsDir, "com.example.echo")); !os.IsNotExist(err) {
+		t.Fatalf("app folder left after rollback: %v", err)
 	}
 	if _, err := env.db.GetAgentByClassName(testAppAgentClass); err == nil {
 		t.Fatalf("catalog agent left after rollback")

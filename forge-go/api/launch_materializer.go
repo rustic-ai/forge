@@ -118,11 +118,20 @@ func attachAppLocks(s store.Store, blueprintID string, spec *protocol.GuildSpec)
 	}
 	for i := range spec.Agents {
 		agent := &spec.Agents[i]
-		file, ok := manifest.Locks.Environments[agent.ClassName]
+		// Locks are found by agent name first: agents of one class can have
+		// different requirements, and so different locks. Names are required,
+		// unique and kept from the blueprint; ids may be generated at launch.
+		// Environments, by class, holds only classes with a single lock.
+		file, ok := manifest.Locks.Agents[agent.Name]
+		if !ok {
+			file, ok = manifest.Locks.Environments[agent.ClassName]
+		}
 		if !ok || manifest.Files[file] == "" {
 			continue
 		}
-		agent.ForgeLock = &protocol.AgentLock{App: install.AppID, Version: install.Version, File: file, SHA256: manifest.Files[file]}
+		agent.ForgeLock = &protocol.AgentLock{
+			App: install.AppID, Version: install.Version, File: file, SHA256: manifest.Files[file], Python: manifest.Locks.Python,
+		}
 	}
 }
 

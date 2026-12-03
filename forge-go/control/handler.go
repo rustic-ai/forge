@@ -15,6 +15,7 @@ import (
 	"github.com/rustic-ai/forge/forge-go/guild/store"
 	"github.com/rustic-ai/forge/forge-go/helper/envvars"
 	"github.com/rustic-ai/forge/forge-go/infraevents"
+	"github.com/rustic-ai/forge/forge-go/lockedenv"
 	"github.com/rustic-ai/forge/forge-go/protocol"
 	"github.com/rustic-ai/forge/forge-go/registry"
 	"github.com/rustic-ai/forge/forge-go/secrets"
@@ -411,14 +412,19 @@ func (h *ControlQueueHandler) handleSpawn(ctx context.Context, req *protocol.Spa
 	}
 
 	orgID := h.resolveOrganizationForSpawn(req, guildOrgID)
-	if h.dependencyPrewarmer != nil && entry.Runtime == registry.RuntimeUVX {
+	sup := h.supervisorForOrganization(orgID)
+	// A locked agent that runs in a container gets its lock's pins there; a
+	// host environment built for it would never be used.
+	inContainer := sup != nil && supervisor.RunsInContainer(sup, entry)
+	lockedInContainer := inContainer && req.AgentSpec.ForgeLock != nil
+	if h.dependencyPrewarmer != nil && entry.Runtime == registry.RuntimeUVX && !lockedInContainer {
 		metadata := dependencies.Metadata{
 			GuildID: req.GuildID, AgentID: req.AgentSpec.ID, OrganizationID: orgID, RequestID: req.RequestID,
 		}
 		prepareErr := h.dependencyPrewarmer.PreparePython(ctx)
 		if prepareErr == nil {
 			if req.AgentSpec.ID == req.GuildID+"#manager_agent" {
-				prepareErr = h.dependencyPrewarmer.PrepareGuild(ctx, metadata, entry, req.AgentSpec.ForgeExtraDeps, guildSpec)
+				prepareErr = h.dependencyPrewarmer.PrepareGuild(ctx, metadata, entry, req.AgentSpec.ForgeExtraDeps, h.withoutContainerLockedAgents(sup, guildSpec))
 			} else {
 				prepareErr = h.dependencyPrewarmer.PrepareLocked(ctx, metadata, entry, &req.AgentSpec)
 			}
@@ -463,7 +469,6 @@ func (h *ControlQueueHandler) handleSpawn(ctx context.Context, req *protocol.Spa
 	envVars = injectClientProperty(envVars, "organization_id", orgID)
 
 	slog.Info("handleSpawn: env vars built OK", "agent_id", req.AgentSpec.ID, "env_count", len(envVars))
-	sup := h.supervisorForOrganization(orgID)
 	if sup == nil {
 		_ = h.emitSpawnRejected(ctx, req, "spawn rejected because no supervisor is available", map[string]any{
 			"reason": "no_supervisor_available",
@@ -496,6 +501,9 @@ func (h *ControlQueueHandler) handleSpawn(ctx context.Context, req *protocol.Spa
 	}
 	h.recordAgentOrganization(req.GuildID, req.AgentSpec.ID, orgID)
 	slog.Info("handleSpawn: supervisor launch OK", "agent_id", req.AgentSpec.ID, "org", orgID)
+	if !inContainer {
+		h.recordLockedEnvironment(ctx, req, entry)
+	}
 
 	msg := &protocol.SpawnResponse{
 		RequestID: req.RequestID,
@@ -721,4 +729,46 @@ func extractGuildSpec(props map[string]interface{}) *protocol.GuildSpec {
 		return nil
 	}
 	return &parsed
+}
+
+// withoutContainerLockedAgents returns spec without the locked agents that
+// run in a container under sup, so guild preparation doesn't build host
+// environments for them.
+func (h *ControlQueueHandler) withoutContainerLockedAgents(sup supervisor.AgentSupervisor, spec *protocol.GuildSpec) *protocol.GuildSpec {
+	if sup == nil || spec == nil {
+		return spec
+	}
+	filtered := *spec
+	filtered.Agents = make([]protocol.AgentSpec, 0, len(spec.Agents))
+	for _, agent := range spec.Agents {
+		if agent.ForgeLock != nil {
+			if entry, err := h.registry.Lookup(agent.ClassName); err == nil && supervisor.RunsInContainer(sup, entry) {
+				continue
+			}
+		}
+		filtered.Agents = append(filtered.Agents, agent)
+	}
+	return &filtered
+}
+
+// recordLockedEnvironment stores what this node built for a locked agent,
+// when the status store keeps environment records, so the guild SBOM can
+// describe agents on every node.
+func (h *ControlQueueHandler) recordLockedEnvironment(ctx context.Context, req *protocol.SpawnRequest, entry *registry.AgentRegistryEntry) {
+	lock := req.AgentSpec.ForgeLock
+	if lock == nil || entry.Runtime != registry.RuntimeUVX {
+		return
+	}
+	records, ok := h.statusStore.(supervisor.EnvironmentRecordStore)
+	if !ok {
+		return
+	}
+	record, err := lockedenv.RecordFor(lock, registry.AgentRequirements(entry, req.AgentSpec.ForgeExtraDeps), h.nodeID)
+	if err != nil {
+		slog.Warn("handleSpawn: locked environment not found after launch", "agent_id", req.AgentSpec.ID, "error", err)
+		return
+	}
+	if err := records.WriteEnvironment(ctx, req.GuildID, req.AgentSpec.ID, record); err != nil {
+		slog.Warn("handleSpawn: failed to record locked environment", "agent_id", req.AgentSpec.ID, "error", err)
+	}
 }

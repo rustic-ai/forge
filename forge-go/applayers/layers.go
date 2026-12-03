@@ -12,6 +12,8 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
+	"strings"
 
 	"github.com/rustic-ai/forge/forge-go/forgepath"
 )
@@ -40,7 +42,8 @@ func Root() string {
 	return forgepath.Resolve("apps")
 }
 
-// Installed lists the installed app versions, sorted by app id then version.
+// Installed lists the installed app versions, sorted by app id and then
+// newest version first.
 // Folders without the installed marker (an install in progress, or one that
 // failed) are skipped.
 func Installed() []Layer {
@@ -73,9 +76,91 @@ func Installed() []Layer {
 		if layers[i].AppID != layers[j].AppID {
 			return layers[i].AppID < layers[j].AppID
 		}
-		return layers[i].Version < layers[j].Version
+		// Newest version first: registry and profile layers keep the first
+		// definition they see, so the latest install of an app wins.
+		return compareVersions(layers[i].Version, layers[j].Version) > 0
 	})
 	return layers
+}
+
+// compareVersions orders MAJOR.MINOR.PATCH[-PRE] versions numerically
+// (1.10.0 after 1.9.0); a release sorts after its prereleases. Versions that
+// don't parse compare as strings, after the ones that do.
+func compareVersions(a, b string) int {
+	pa, okA := parseVersion(a)
+	pb, okB := parseVersion(b)
+	switch {
+	case okA && !okB:
+		return 1
+	case !okA && okB:
+		return -1
+	case !okA && !okB:
+		return strings.Compare(a, b)
+	}
+	for i := 0; i < 3; i++ {
+		if pa.nums[i] != pb.nums[i] {
+			if pa.nums[i] < pb.nums[i] {
+				return -1
+			}
+			return 1
+		}
+	}
+	switch {
+	case pa.pre == pb.pre:
+		return 0
+	case pa.pre == "":
+		return 1
+	case pb.pre == "":
+		return -1
+	}
+	left, right := strings.Split(pa.pre, "."), strings.Split(pb.pre, ".")
+	for i := 0; i < len(left) && i < len(right); i++ {
+		ln, lerr := strconv.Atoi(left[i])
+		rn, rerr := strconv.Atoi(right[i])
+		switch {
+		case lerr == nil && rerr == nil && ln != rn:
+			if ln < rn {
+				return -1
+			}
+			return 1
+		case lerr == nil && rerr != nil:
+			return -1
+		case lerr != nil && rerr == nil:
+			return 1
+		case lerr != nil && rerr != nil && left[i] != right[i]:
+			return strings.Compare(left[i], right[i])
+		}
+	}
+	switch {
+	case len(left) < len(right):
+		return -1
+	case len(left) > len(right):
+		return 1
+	}
+	return 0
+}
+
+type parsedVersion struct {
+	nums [3]int
+	pre  string
+}
+
+func parseVersion(value string) (parsedVersion, bool) {
+	core, pre, _ := strings.Cut(value, "-")
+	parts := strings.Split(core, ".")
+	if len(parts) != 3 {
+		return parsedVersion{}, false
+	}
+	var v parsedVersion
+	for i, part := range parts {
+		n, err := strconv.Atoi(part)
+		if err != nil || n < 0 {
+			return parsedVersion{}, false
+		}
+		v.nums[i] = n
+	}
+	v.pre = pre
+	return v, true
 }
 
 // Files returns, for every installed app that has it, the path to name

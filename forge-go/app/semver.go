@@ -30,6 +30,17 @@ func parseSemver(value string) (semver, error) {
 	return semver{major: major, minor: minor, patch: patch, pre: m[4]}, nil
 }
 
+// appVersionPattern is the form an app's own version must take: plain
+// MAJOR.MINOR.PATCH with an optional prerelease. No "v", build metadata or
+// spaces, so one version has one spelling (it names the install and its
+// folder).
+var appVersionPattern = regexp.MustCompile(`^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$`)
+
+// ValidAppVersion reports whether value is a canonical app version.
+func ValidAppVersion(value string) bool {
+	return appVersionPattern.MatchString(value)
+}
+
 // ValidVersion reports whether value is a semantic version.
 func ValidVersion(value string) bool {
 	_, err := parseSemver(value)

@@ -248,7 +248,11 @@ func (d *DockerSupervisor) Launch(ctx context.Context, guildID string, agentSpec
 		}
 		cmd = append(cmd, entry.Args...)
 	} else {
-		cmd = resolveContainerCommand(entry, agentSpec)
+		resolved, err := resolveContainerCommand(entry, agentSpec)
+		if err != nil {
+			return err
+		}
+		cmd = resolved
 	}
 
 	if len(cmd) > 0 {
@@ -449,7 +453,11 @@ func (d *DockerSupervisor) relaunchContainer(ctx context.Context, guildID string
 		}
 		cmd = append(cmd, entry.Args...)
 	} else {
-		cmd = resolveContainerCommand(entry, agentSpec)
+		resolved, err := resolveContainerCommand(entry, agentSpec)
+		if err != nil {
+			return err
+		}
+		cmd = resolved
 	}
 
 	if len(cmd) > 0 {

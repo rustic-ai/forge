@@ -31,6 +31,13 @@ type Signer struct {
 	// Issuer and Subject are set for Sigstore signers.
 	Issuer  string `json:"issuer,omitempty"`
 	Subject string `json:"subject,omitempty"`
+	// SourceRepository and SourceRef are the repository and git ref a CI
+	// signature was made from (Fulcio certificate extensions). For GitHub
+	// Actions the subject names the workflow file that ran, which a
+	// reusable workflow shares with every repository that calls it; these
+	// name the repository that triggered the run.
+	SourceRepository string `json:"source_repository,omitempty"`
+	SourceRef        string `json:"source_ref,omitempty"`
 	// PublicKey is set for key signers (base64 of the raw key).
 	PublicKey string `json:"public_key,omitempty"`
 }

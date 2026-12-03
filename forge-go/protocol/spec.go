@@ -856,6 +856,9 @@ type AgentLock struct {
 	File string `json:"file"`
 	// SHA256 is the lock file's hash from the package manifest.
 	SHA256 string `json:"sha256"`
+	// Python is the interpreter version the lock was resolved for (the
+	// manifest's locks.python).
+	Python string `json:"python,omitempty"`
 }
 
 // Validate checks the AgentSpec for correctness.

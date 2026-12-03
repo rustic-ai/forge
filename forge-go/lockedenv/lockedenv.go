@@ -14,9 +14,14 @@
 //     the agent's own requirements are re-resolved on top ("re-resolved"),
 //     unless the app trust mode is "trusted", which refuses instead.
 //
-// environment.json records what was installed; its presence marks the
-// environment complete. Agents then run as <env>/bin/python -m
-// rustic_ai.forge.agent_runner instead of through uvx.
+// Lock files are validated before use (see ParseLock). A lock resolved for
+// another Python minor version is treated like one that doesn't fit.
+//
+// An environment is built in envs/.tmp-<key>-<random> and renamed into
+// place once its environment.json (written last, atomically) records what
+// was installed, so envs/<key> only ever holds a finished environment.
+// Agents then run as <env>/bin/python -m rustic_ai.forge.agent_runner
+// instead of through uvx.
 package lockedenv
 
 import (
@@ -27,10 +32,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"sort"
 	"strings"
@@ -52,15 +59,37 @@ const (
 	StatusReResolved = "re-resolved"
 )
 
+// BuildTimeout bounds one environment build. A build runs on its own
+// context: a caller that stops waiting doesn't cancel it for the others.
+var BuildTimeout = 30 * time.Minute
+
+// Unfinished builds live in envs/.tmp-<key>-<random> and are moved into
+// place when complete. Ones older than staleBuildAge were left behind by a
+// crash and are removed.
+const (
+	tempPrefix    = ".tmp-"
+	staleBuildAge = time.Hour
+	// installedLock is the copy of the validated lock the build installs
+	// from, kept in the environment.
+	installedLock = "forge-lock.txt"
+)
+
 // Environment is environment.json.
 type Environment struct {
-	App      string   `json:"app"`
-	Version  string   `json:"version"`
-	LockFile string   `json:"lock_file"`
-	LockHash string   `json:"lock_sha256"`
-	Status   string   `json:"status"`
-	Python   string   `json:"python"`
-	Platform []string `json:"platform"`
+	App      string `json:"app"`
+	Version  string `json:"version"`
+	LockFile string `json:"lock_file"`
+	LockHash string `json:"lock_sha256"`
+	// Key is the environment's folder name under FORGE_HOME/envs.
+	Key    string `json:"key,omitempty"`
+	Status string `json:"status"`
+	Python string `json:"python"`
+	// LockPython is the Python version the lock was resolved for.
+	LockPython string   `json:"lock_python,omitempty"`
+	Platform   []string `json:"platform"`
+	// Requirements are the agent's own requirements, installed on top only
+	// when the environment was re-resolved.
+	Requirements []string `json:"requirements,omitempty"`
 	// HostExtraDeps are FORGE_EXTRA_DEPS installed on top, not from the lock.
 	HostExtraDeps []string `json:"host_extra_deps,omitempty"`
 	// Packages is `uv pip freeze`: what the environment really holds.
@@ -81,7 +110,7 @@ var (
 
 type build struct {
 	done chan struct{}
-	dir  string
+	env  *Environment
 	err  error
 }
 
@@ -103,9 +132,32 @@ func LockPath(lock *protocol.AgentLock) (string, error) {
 	return filepath.Join(applayers.Root(), lock.App, lock.Version, filepath.FromSlash(clean)), nil
 }
 
+// ReadLock reads lock's file, checks it against the hash from the package
+// manifest and validates its contents (see ParseLock).
+func ReadLock(lock *protocol.AgentLock) ([]byte, []Requirement, error) {
+	lockPath, err := LockPath(lock)
+	if err != nil {
+		return nil, nil, err
+	}
+	data, err := os.ReadFile(lockPath)
+	if err != nil {
+		return nil, nil, fmt.Errorf("read lock %s: %w", lock.File, err)
+	}
+	sum := sha256.Sum256(data)
+	if lock.SHA256 == "" || !strings.EqualFold(hex.EncodeToString(sum[:]), lock.SHA256) {
+		return nil, nil, fmt.Errorf("lock %s of %s %s does not match the installed package's hash", lock.File, lock.App, lock.Version)
+	}
+	requirements, err := ParseLock(data)
+	if err != nil {
+		return nil, nil, fmt.Errorf("lock %s of %s %s is not a valid lock: %w", lock.File, lock.App, lock.Version, err)
+	}
+	return data, requirements, nil
+}
+
 // Key identifies an environment: the lock, the platform it sits on, the
-// interpreter and the host's extra packages and package index.
-func Key(lock *protocol.AgentLock) string {
+// interpreter, the host's extra packages and package index, and the agent's
+// own requirements (they decide what a re-resolve installs).
+func Key(lock *protocol.AgentLock, requirements ...string) string {
 	index := strings.Join([]string{
 		os.Getenv("UV_INDEX"), os.Getenv("UV_INDEX_URL"), os.Getenv("UV_DEFAULT_INDEX"), os.Getenv("UV_EXTRA_INDEX_URL"),
 	}, "\x00")
@@ -113,15 +165,16 @@ func Key(lock *protocol.AgentLock) string {
 		runtime.GOOS, runtime.GOARCH, registry.UVPython(),
 		strings.Join(registry.PlatformRequirements(), ","),
 		strings.Join(hostExtraDeps(), ","),
-		index, lock.SHA256,
+		index, lock.SHA256, lock.Python,
+		strings.Join(normalizeRequirements(requirements), "\x00"),
 	}, "\x00")
 	sum := sha256.Sum256([]byte(material))
 	return hex.EncodeToString(sum[:16])
 }
 
-// Dir is where the environment for lock lives.
-func Dir(lock *protocol.AgentLock) string {
-	return filepath.Join(forgepath.Resolve("envs"), Key(lock))
+// Dir is where the environment for lock and requirements lives.
+func Dir(lock *protocol.AgentLock, requirements ...string) string {
+	return filepath.Join(forgepath.Resolve("envs"), Key(lock, requirements...))
 }
 
 // Python is the interpreter of an environment.
@@ -137,13 +190,15 @@ func Command(dir string) []string {
 	return []string{Python(dir), "-m", "rustic_ai.forge.agent_runner"}
 }
 
-// Ready reports whether lock's environment is already built.
-func Ready(lock *protocol.AgentLock) bool {
-	_, err := os.Stat(filepath.Join(Dir(lock), MarkerFile))
+// Ready reports whether the environment for lock and requirements is built:
+// its environment.json is complete and names this lock.
+func Ready(lock *protocol.AgentLock, requirements ...string) bool {
+	_, err := readReady(Dir(lock, requirements...), lock)
 	return err == nil
 }
 
-// Read returns an environment's environment.json.
+// Read returns an environment's environment.json. A file that is truncated
+// or lacks the fields every finished build writes is an error.
 func Read(dir string) (*Environment, error) {
 	data, err := os.ReadFile(filepath.Join(dir, MarkerFile))
 	if err != nil {
@@ -151,144 +206,311 @@ func Read(dir string) (*Environment, error) {
 	}
 	var env Environment
 	if err := json.Unmarshal(data, &env); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("invalid %s in %s: %w", MarkerFile, dir, err)
+	}
+	if env.Status != StatusLocked && env.Status != StatusReResolved {
+		return nil, fmt.Errorf("invalid %s in %s: unknown status %q", MarkerFile, dir, env.Status)
+	}
+	if env.LockHash == "" || env.BuiltAt == "" {
+		return nil, fmt.Errorf("invalid %s in %s: incomplete", MarkerFile, dir)
 	}
 	return &env, nil
 }
 
-// Ensure builds lock's environment if it isn't built yet and returns its
-// folder. requirements are the agent's own requirements, used only to
-// re-resolve when the platform no longer fits the lock. Concurrent calls for
-// the same environment share one build.
-func Ensure(ctx context.Context, lock *protocol.AgentLock, requirements []string) (string, error) {
-	dir := Dir(lock)
-	if Ready(lock) {
-		return dir, nil
+// readReady returns dir's environment.json if it is valid and for lock.
+func readReady(dir string, lock *protocol.AgentLock) (*Environment, error) {
+	env, err := Read(dir)
+	if err != nil {
+		return nil, err
 	}
-	mu.Lock()
-	if b, ok := inflight[dir]; ok {
-		mu.Unlock()
-		select {
-		case <-b.done:
-			return b.dir, b.err
-		case <-ctx.Done():
-			return "", ctx.Err()
-		}
+	if !strings.EqualFold(env.LockHash, lock.SHA256) {
+		return nil, fmt.Errorf("%s holds lock %s, not %s", dir, env.LockHash, lock.SHA256)
 	}
-	b := &build{done: make(chan struct{}), dir: dir}
-	inflight[dir] = b
-	mu.Unlock()
-
-	b.err = create(ctx, lock, requirements, dir)
-	mu.Lock()
-	delete(inflight, dir)
-	mu.Unlock()
-	close(b.done)
-	return dir, b.err
+	return env, nil
 }
 
-func create(ctx context.Context, lock *protocol.AgentLock, requirements []string, dir string) error {
-	lockPath, err := LockPath(lock)
-	if err != nil {
-		return err
+// usable refuses an environment that was re-resolved when the app trust
+// mode is trusted. Such an environment was built under a weaker mode; in
+// trusted mode only exactly locked packages may run.
+func usable(env *Environment, dir string) error {
+	if env.Status == StatusReResolved && registry.AppTrustMode() == registry.AppTrustTrusted {
+		return fmt.Errorf("the environment of %s %s (%s) was re-resolved because the lock didn't fit (%s), and app trust mode is trusted; remove %s to rebuild it from the lock",
+			env.App, env.Version, env.LockFile, env.Problem, dir)
 	}
-	data, err := os.ReadFile(lockPath)
-	if err != nil {
-		return fmt.Errorf("read lock %s: %w", lock.File, err)
-	}
-	sum := sha256.Sum256(data)
-	if hex.EncodeToString(sum[:]) != lock.SHA256 {
-		return fmt.Errorf("lock %s of %s %s does not match the installed package's hash", lock.File, lock.App, lock.Version)
-	}
+	return nil
+}
 
-	// A folder without the marker is a build that didn't finish.
-	if err := os.RemoveAll(dir); err != nil {
-		return err
+// Ensure builds lock's environment if it isn't built yet and returns its
+// folder. requirements are the agent's own requirements, used to re-resolve
+// when the platform no longer fits the lock. Concurrent calls for the same
+// environment share one build, which runs on its own context with
+// BuildTimeout: when ctx ends the caller stops waiting, but the build goes on
+// for the others.
+func Ensure(ctx context.Context, lock *protocol.AgentLock, requirements []string) (string, error) {
+	if lock == nil {
+		return "", errors.New("no lock")
 	}
-	if err := os.MkdirAll(filepath.Dir(dir), 0o755); err != nil {
-		return err
+	dir := Dir(lock, requirements...)
+	if env, err := readReady(dir, lock); err == nil {
+		return dir, usable(env, dir)
 	}
-	fail := func(err error) error {
-		_ = os.RemoveAll(dir)
-		return err
+	mu.Lock()
+	if env, err := readReady(dir, lock); err == nil {
+		mu.Unlock()
+		return dir, usable(env, dir)
 	}
+	b, ok := inflight[dir]
+	if !ok {
+		b = &build{done: make(chan struct{})}
+		inflight[dir] = b
+		lockCopy := *lock
+		reqs := append([]string(nil), requirements...)
+		go func() {
+			buildCtx, cancel := context.WithTimeout(context.Background(), BuildTimeout)
+			defer cancel()
+			env, err := create(buildCtx, &lockCopy, reqs, dir)
+			mu.Lock()
+			b.env, b.err = env, err
+			delete(inflight, dir)
+			mu.Unlock()
+			close(b.done)
+		}()
+	}
+	mu.Unlock()
+	select {
+	case <-b.done:
+		if b.err != nil {
+			return "", b.err
+		}
+		return dir, usable(b.env, dir)
+	case <-ctx.Done():
+		return "", ctx.Err()
+	}
+}
+
+// create builds the environment in a temporary folder next to dir and moves
+// it into place when complete, so dir only ever holds a finished
+// environment. If another build (here or in another process) finished
+// first, its environment is used and this one discarded.
+func create(ctx context.Context, lock *protocol.AgentLock, requirements []string, dir string) (*Environment, error) {
+	data, _, err := ReadLock(lock)
+	if err != nil {
+		return nil, err
+	}
+	envs := filepath.Dir(dir)
+	if err := os.MkdirAll(envs, 0o755); err != nil {
+		return nil, err
+	}
+	removeStaleBuilds(envs)
+	tmp, err := os.MkdirTemp(envs, tempPrefix+filepath.Base(dir)+"-")
+	if err != nil {
+		return nil, err
+	}
+	published := false
+	defer func() {
+		if !published {
+			_ = os.RemoveAll(tmp)
+		}
+	}()
 
 	uv := registry.ResolveUVCommand()
-	env := RuntimeEnv()
-	python := Python(dir)
-	run := func(args ...string) ([]byte, error) { return Run(ctx, uv, args, env) }
+	runEnv := RuntimeEnv()
+	python := Python(tmp)
+	run := func(args ...string) ([]byte, error) { return Run(ctx, uv, args, runEnv) }
+	hostPython := registry.UVPython()
 
-	if _, err := run("venv", "--quiet", "--python", registry.UVPython(), dir); err != nil {
-		return fail(fmt.Errorf("create environment: %w", err))
+	// --relocatable: the folder is renamed into place once built.
+	if _, err := run("venv", "--relocatable", "--quiet", "--python", hostPython, tmp); err != nil {
+		return nil, fmt.Errorf("create environment: %w", err)
+	}
+	lockCopy := filepath.Join(tmp, installedLock)
+	if err := os.WriteFile(lockCopy, data, 0o644); err != nil {
+		return nil, err
 	}
 	platform := registry.PlatformRequirements()
 	if _, err := run(append([]string{"pip", "install", "--quiet", "--python", python}, platform...)...); err != nil {
-		return fail(fmt.Errorf("install platform packages: %w", err))
+		return nil, fmt.Errorf("install platform packages: %w", err)
 	}
-	if _, err := run("pip", "install", "--quiet", "--python", python, "--require-hashes", "--no-deps", "-r", lockPath); err != nil {
-		return fail(fmt.Errorf("install locked packages (hashes checked): %w", err))
+
+	// A lock resolved for another Python minor version would install wheels
+	// built for it, or none; treat it like a lock that doesn't fit.
+	problem := pythonMismatch(lock.Python, hostPython)
+	if problem == "" {
+		if _, err := run("pip", "install", "--quiet", "--python", python, "--require-hashes", "--no-deps", "-r", lockCopy); err != nil {
+			return nil, fmt.Errorf("install locked packages (hashes checked): %w", err)
+		}
 	}
 	extras := hostExtraDeps()
 	if len(extras) > 0 {
 		if _, err := run(append([]string{"pip", "install", "--quiet", "--python", python}, extras...)...); err != nil {
-			return fail(fmt.Errorf("install FORGE_EXTRA_DEPS: %w", err))
+			return nil, fmt.Errorf("install FORGE_EXTRA_DEPS: %w", err)
+		}
+	}
+	if problem == "" {
+		if out, err := run("pip", "check", "--python", python); err != nil {
+			problem = strings.TrimSpace(string(out) + " " + err.Error())
 		}
 	}
 
-	status, problem := StatusLocked, ""
-	if out, err := run("pip", "check", "--python", python); err != nil {
-		problem = strings.TrimSpace(string(out) + " " + err.Error())
+	status := StatusLocked
+	if problem != "" {
 		if registry.AppTrustMode() == registry.AppTrustTrusted {
-			return fail(fmt.Errorf("the locked packages of %s %s don't fit this Forge's platform packages, and app trust mode is trusted: %s", lock.App, lock.Version, problem))
+			return nil, fmt.Errorf("the locked packages of %s %s don't fit this Forge, and app trust mode is trusted: %s", lock.App, lock.Version, problem)
 		}
 		if len(requirements) == 0 {
-			return fail(fmt.Errorf("the locked packages don't fit this Forge's platform packages: %s", problem))
+			return nil, fmt.Errorf("the locked packages of %s %s don't fit this Forge: %s", lock.App, lock.Version, problem)
 		}
+		slog.Warn("locked packages don't fit this Forge; re-resolving the agent's requirements instead, so the environment is not exactly what was packed",
+			"app", lock.App, "version", lock.Version, "lock", lock.File, "problem", problem, "requirements", requirements)
 		if _, err := run(append([]string{"pip", "install", "--quiet", "--python", python}, requirements...)...); err != nil {
-			return fail(fmt.Errorf("re-resolve %s: %w", strings.Join(requirements, " "), err))
+			return nil, fmt.Errorf("re-resolve %s: %w", strings.Join(requirements, " "), err)
 		}
 		status = StatusReResolved
 	}
 
 	freeze, err := run("pip", "freeze", "--python", python)
 	if err != nil {
-		return fail(fmt.Errorf("list installed packages: %w", err))
+		return nil, fmt.Errorf("list installed packages: %w", err)
 	}
-	record := Environment{
-		App: lock.App, Version: lock.Version, LockFile: lock.File, LockHash: lock.SHA256,
-		Status: status, Python: registry.UVPython(), Platform: platform, HostExtraDeps: extras,
+	record := &Environment{
+		App: lock.App, Version: lock.Version, LockFile: lock.File, LockHash: lock.SHA256, Key: filepath.Base(dir),
+		Status: status, Python: hostPython, LockPython: lock.Python, Platform: platform,
+		Requirements: normalizeRequirements(requirements), HostExtraDeps: extras,
 		Packages: freezeLines(freeze), Problem: problem, BuiltAt: time.Now().UTC().Format(time.RFC3339),
 	}
+	if err := writeMarker(tmp, record); err != nil {
+		return nil, err
+	}
+
+	if err := os.Rename(tmp, dir); err != nil {
+		if existing, readErr := readReady(dir, lock); readErr == nil {
+			return existing, nil // another build won; ours is discarded
+		}
+		// dir is an unfinished folder (an older Forge built in place).
+		if err := os.RemoveAll(dir); err != nil {
+			return nil, err
+		}
+		if err := os.Rename(tmp, dir); err != nil {
+			if existing, readErr := readReady(dir, lock); readErr == nil {
+				return existing, nil
+			}
+			return nil, fmt.Errorf("move the environment into place: %w", err)
+		}
+	}
+	published = true
+	return record, nil
+}
+
+// writeMarker writes environment.json atomically: a reader sees the whole
+// file or none.
+func writeMarker(dir string, record *Environment) error {
 	encoded, err := json.MarshalIndent(record, "", "  ")
 	if err != nil {
-		return fail(err)
+		return err
 	}
-	if err := os.WriteFile(filepath.Join(dir, MarkerFile), append(encoded, '\n'), 0o644); err != nil {
-		return fail(err)
+	file, err := os.CreateTemp(dir, ".environment-*.json")
+	if err != nil {
+		return err
+	}
+	name := file.Name()
+	if _, err := file.Write(append(encoded, '\n')); err != nil {
+		_ = file.Close()
+		_ = os.Remove(name)
+		return err
+	}
+	if err := file.Sync(); err != nil {
+		_ = file.Close()
+		_ = os.Remove(name)
+		return err
+	}
+	if err := file.Close(); err != nil {
+		_ = os.Remove(name)
+		return err
+	}
+	if err := os.Chmod(name, 0o644); err != nil {
+		_ = os.Remove(name)
+		return err
+	}
+	if err := os.Rename(name, filepath.Join(dir, MarkerFile)); err != nil {
+		_ = os.Remove(name)
+		return err
 	}
 	return nil
 }
 
-// PinnedRequirements returns the lock's requirements without hashes, for
-// runtimes that can't use a host environment (containers). Versions are
-// pinned, but hashes are not enforced there.
-func PinnedRequirements(lock *protocol.AgentLock) ([]string, error) {
-	lockPath, err := LockPath(lock)
+// removeStaleBuilds removes unfinished build folders a crashed Forge left
+// behind. Builds in progress are younger than BuildTimeout, well under
+// staleBuildAge.
+func removeStaleBuilds(envs string) {
+	entries, err := os.ReadDir(envs)
 	if err != nil {
-		return nil, err
+		return
 	}
-	data, err := os.ReadFile(lockPath)
-	if err != nil {
-		return nil, err
-	}
-	var out []string
-	for _, line := range strings.Split(string(data), "\n") {
-		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, " ") || strings.HasPrefix(line, "\t") {
+	for _, entry := range entries {
+		if !entry.IsDir() || !strings.HasPrefix(entry.Name(), tempPrefix) {
 			continue
 		}
-		out = append(out, strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(line), "\\")))
+		info, err := entry.Info()
+		if err != nil || time.Since(info.ModTime()) < staleBuildAge {
+			continue
+		}
+		_ = os.RemoveAll(filepath.Join(envs, entry.Name()))
+	}
+}
+
+var pythonMinorPattern = regexp.MustCompile(`^(\d+)\.(\d+)(?:\.|$)`)
+
+// pythonMismatch describes a difference in Python minor version between the
+// lock and this Forge, or returns "" when they match or either isn't a plain
+// version (a constraint or an interpreter path can't be compared).
+func pythonMismatch(lockPython, hostPython string) string {
+	lockMatch := pythonMinorPattern.FindStringSubmatch(strings.TrimSpace(lockPython))
+	hostMatch := pythonMinorPattern.FindStringSubmatch(strings.TrimSpace(hostPython))
+	if lockMatch == nil || hostMatch == nil {
+		return ""
+	}
+	if lockMatch[1] == hostMatch[1] && lockMatch[2] == hostMatch[2] {
+		return ""
+	}
+	return fmt.Sprintf("the lock was resolved for Python %s, but this Forge runs Python %s", lockPython, hostPython)
+}
+
+// PinnedRequirements returns the lock's requirements without hashes, for
+// runtimes that can't use a host environment (containers). The lock is
+// checked against its hash and validated first. Versions are pinned, but
+// hashes are not enforced there.
+func PinnedRequirements(lock *protocol.AgentLock) ([]string, error) {
+	_, requirements, err := ReadLock(lock)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]string, 0, len(requirements))
+	for _, requirement := range requirements {
+		first, _, _ := strings.Cut(requirement.Text, "\n")
+		first = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(first), `\`))
+		var kept []string
+		for _, token := range strings.Fields(first) {
+			if !strings.HasPrefix(token, "--hash=") {
+				kept = append(kept, token)
+			}
+		}
+		out = append(out, strings.Join(kept, " "))
 	}
 	return out, nil
+}
+
+func normalizeRequirements(requirements []string) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, requirement := range requirements {
+		requirement = strings.TrimSpace(requirement)
+		if requirement != "" && !seen[requirement] {
+			seen[requirement] = true
+			out = append(out, requirement)
+		}
+	}
+	sort.Strings(out)
+	return out
 }
 
 // RuntimeEnv is the environment uv runs with: Forge's own cache and managed

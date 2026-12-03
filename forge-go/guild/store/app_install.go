@@ -11,9 +11,13 @@ import (
 // files live on disk under the apps folder; this row ties them to the
 // blueprint the install created.
 type AppInstall struct {
-	AppID       string    `gorm:"primaryKey" json:"app_id"`
-	Version     string    `gorm:"primaryKey" json:"version"`
-	BlueprintID string    `gorm:"index" json:"blueprint_id"`
+	AppID       string `gorm:"primaryKey" json:"app_id"`
+	Version     string `gorm:"primaryKey" json:"version"`
+	BlueprintID string `gorm:"index" json:"blueprint_id"`
+	// OrgID owns BlueprintID. Other organizations get their own blueprint
+	// for the same installed files (AppOrgBlueprint). Empty on installs
+	// recorded before this column existed.
+	OrgID       string    `gorm:"index" json:"org_id,omitempty"`
 	Manifest    JSONB     `gorm:"type:jsonb" json:"manifest"`
 	Source      string    `json:"source"`
 	InstalledAt time.Time `gorm:"autoCreateTime" json:"installed_at"`
@@ -37,6 +41,36 @@ func (AppInstall) TableName() string {
 	return "app_install"
 }
 
+// AppOrgBlueprint is the blueprint another organization got for an app
+// version that is already installed. The files on disk are shared.
+type AppOrgBlueprint struct {
+	AppID       string    `gorm:"primaryKey" json:"app_id"`
+	Version     string    `gorm:"primaryKey" json:"version"`
+	OrgID       string    `gorm:"primaryKey" json:"org_id"`
+	BlueprintID string    `gorm:"index" json:"blueprint_id"`
+	CreatedAt   time.Time `gorm:"autoCreateTime" json:"created_at"`
+}
+
+func (AppOrgBlueprint) TableName() string {
+	return "app_org_blueprint"
+}
+
+// AppSignerPin remembers who signed an app id and the highest version
+// installed. It outlives uninstalls, so removing an app doesn't reset the
+// pin, and an unsigned install in between doesn't clear it.
+type AppSignerPin struct {
+	AppID          string    `gorm:"primaryKey" json:"app_id"`
+	SignerType     string    `json:"signer_type,omitempty"`
+	SignerIdentity string    `json:"signer_identity,omitempty"`
+	SignerDisplay  string    `json:"signer_display,omitempty"`
+	HighestVersion string    `json:"highest_version,omitempty"`
+	UpdatedAt      time.Time `gorm:"autoUpdateTime" json:"updated_at"`
+}
+
+func (AppSignerPin) TableName() string {
+	return "app_signer_pin"
+}
+
 // AppStore manages installed app packages.
 type AppStore interface {
 	CreateAppInstall(install *AppInstall) error
@@ -44,6 +78,17 @@ type AppStore interface {
 	GetAppInstall(appID, version string) (*AppInstall, error)
 	GetAppInstallForBlueprint(blueprintID string) (*AppInstall, error)
 	DeleteAppInstall(appID, version string) error
+	// UpdateAppInstallOwner moves an install's primary blueprint to another
+	// organization's (used when the owning organization uninstalls).
+	UpdateAppInstallOwner(appID, version, orgID, blueprintID string) error
+
+	CreateAppOrgBlueprint(row *AppOrgBlueprint) error
+	ListAppOrgBlueprints(appID, version string) ([]AppOrgBlueprint, error)
+	ListAppOrgBlueprintsForOrg(orgID string) ([]AppOrgBlueprint, error)
+	DeleteAppOrgBlueprint(appID, version, orgID string) error
+
+	GetAppSignerPin(appID string) (*AppSignerPin, error)
+	SaveAppSignerPin(pin *AppSignerPin) error
 
 	// DeleteBlueprint removes a blueprint and the rows that hang off it.
 	DeleteBlueprint(id string) error
@@ -80,16 +125,79 @@ func (s *gormStore) GetAppInstall(appID, version string) (*AppInstall, error) {
 	return &install, nil
 }
 
+// GetAppInstallForBlueprint finds the install a blueprint came from, whether
+// it is the install's own blueprint or another organization's.
 func (s *gormStore) GetAppInstallForBlueprint(blueprintID string) (*AppInstall, error) {
 	var install AppInstall
 	err := s.db.Where("blueprint_id = ?", blueprintID).First(&install).Error
-	if err != nil {
+	if err == nil {
+		return &install, nil
+	}
+	if !errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, err
+	}
+	var row AppOrgBlueprint
+	if err := s.db.Where("blueprint_id = ?", blueprintID).First(&row).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, ErrNotFound
 		}
 		return nil, err
 	}
-	return &install, nil
+	return s.GetAppInstall(row.AppID, row.Version)
+}
+
+func (s *gormStore) UpdateAppInstallOwner(appID, version, orgID, blueprintID string) error {
+	result := s.db.Model(&AppInstall{}).Where("app_id = ? AND version = ?", appID, version).
+		Updates(map[string]interface{}{"org_id": orgID, "blueprint_id": blueprintID})
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *gormStore) CreateAppOrgBlueprint(row *AppOrgBlueprint) error {
+	return s.db.Create(row).Error
+}
+
+func (s *gormStore) ListAppOrgBlueprints(appID, version string) ([]AppOrgBlueprint, error) {
+	var rows []AppOrgBlueprint
+	err := s.db.Where("app_id = ? AND version = ?", appID, version).Order("created_at ASC").Find(&rows).Error
+	return rows, err
+}
+
+func (s *gormStore) ListAppOrgBlueprintsForOrg(orgID string) ([]AppOrgBlueprint, error) {
+	var rows []AppOrgBlueprint
+	err := s.db.Where("org_id = ?", orgID).Order("app_id ASC, version ASC").Find(&rows).Error
+	return rows, err
+}
+
+func (s *gormStore) DeleteAppOrgBlueprint(appID, version, orgID string) error {
+	result := s.db.Where("app_id = ? AND version = ? AND org_id = ?", appID, version, orgID).Delete(&AppOrgBlueprint{})
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *gormStore) GetAppSignerPin(appID string) (*AppSignerPin, error) {
+	var pin AppSignerPin
+	if err := s.db.Where("app_id = ?", appID).First(&pin).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+	return &pin, nil
+}
+
+func (s *gormStore) SaveAppSignerPin(pin *AppSignerPin) error {
+	return s.db.Save(pin).Error
 }
 
 func (s *gormStore) DeleteAppInstall(appID, version string) error {

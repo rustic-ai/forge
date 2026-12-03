@@ -71,6 +71,8 @@ func NewGormStore(driverName, dsn string) (Store, error) {
 		&Board{}, &BoardMessage{},
 		&SecretMetadataModel{},
 		&AppInstall{},
+		&AppOrgBlueprint{},
+		&AppSignerPin{},
 	); err != nil {
 		return nil, fmt.Errorf("failed to auto-migrate database schema: %w", err)
 	}

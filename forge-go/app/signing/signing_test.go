@@ -197,8 +197,8 @@ func TestEvaluate(t *testing.T) {
 
 func TestCheckPolicy(t *testing.T) {
 	results := map[string]TrustResult{
-		StatusVerified:   {Status: StatusVerified},
-		StatusUnverified: {Status: StatusUnverified},
+		StatusVerified:   {Status: StatusVerified, Signer: &Signer{Type: TypeEd25519, Identity: "k"}},
+		StatusUnverified: {Status: StatusUnverified, Signer: &Signer{Type: TypeEd25519, Identity: "k"}},
 		StatusUnsigned:   {Status: StatusUnsigned},
 		StatusInvalid:    {Status: StatusInvalid},
 	}
@@ -218,6 +218,14 @@ func TestCheckPolicy(t *testing.T) {
 				t.Errorf("mode %s, status %s: err = %v", mode, status, err)
 			}
 		}
+	}
+	// A signature that couldn't be checked passes warn mode only.
+	unchecked := TrustResult{Status: StatusUnverified, Problem: "sigstore-1.json: no trusted root"}
+	if err := CheckPolicy("warn", unchecked, false); err != nil {
+		t.Errorf("warn, unchecked: %v", err)
+	}
+	if err := CheckPolicy("signed", unchecked, false); !errors.Is(err, ErrNotAllowed) {
+		t.Errorf("signed, unchecked: %v", err)
 	}
 	if err := CheckPolicy("warn", results[StatusInvalid], false); !errors.Is(err, ErrInvalidSignature) {
 		t.Errorf("invalid err = %v", err)
@@ -476,5 +484,79 @@ func TestSigstoreBundleSignatureRejectsJunk(t *testing.T) {
 	}
 	if _, err := (&SigstoreVerifier{material: func(context.Context) (root.TrustedMaterial, error) { return nil, nil }}).Verify(context.Background(), nil, []byte(`{"type":"sigstore"}`)); err == nil {
 		t.Fatal("empty bundle accepted")
+	}
+}
+
+func TestWildcardSegments(t *testing.T) {
+	cases := []struct {
+		pattern, value string
+		want           bool
+	}{
+		{"https://github.com/o/r/.github/workflows/release.yml@refs/tags/*", "https://github.com/o/r/.github/workflows/release.yml@refs/tags/v1.2.0", true},
+		{"https://github.com/o/r/.github/workflows/release.yml@refs/tags/*", "https://github.com/o/r/.github/workflows/release.yml@refs/tags/x/y", false},
+		{"https://github.com/o/*", "https://github.com/o/other/.github/workflows/x.yml@refs/heads/main", false},
+		{"https://github.com/o/**", "https://github.com/o/other/.github/workflows/x.yml@refs/heads/main", true},
+		{"dev+*@example.com", "dev+a@example.com", true},
+		{"a.b", "aXb", false},
+	}
+	for _, c := range cases {
+		if got := wildcardMatch(c.pattern, c.value); got != c.want {
+			t.Errorf("wildcardMatch(%q, %q) = %v", c.pattern, c.value, got)
+		}
+	}
+}
+
+func TestSigstoreIdentitySourceRepository(t *testing.T) {
+	identity := SigstoreIdentity{
+		Issuer: "https://token.actions.githubusercontent.com", Subject: "https://github.com/o/r/.github/workflows/release.yml@refs/tags/*",
+		SourceRepository: "https://github.com/o/r", SourceRef: "refs/tags/v*",
+	}
+	signer := &Signer{Type: TypeSigstore, Issuer: identity.Issuer, Subject: "https://github.com/o/r/.github/workflows/release.yml@refs/tags/v1.0.0", SourceRepository: "https://github.com/o/r", SourceRef: "refs/tags/v1.0.0"}
+	if !identity.matches(signer) {
+		t.Fatal("the release identity didn't match")
+	}
+	// Another repository calling the same reusable workflow.
+	caller := *signer
+	caller.SourceRepository = "https://github.com/attacker/r"
+	if identity.matches(&caller) {
+		t.Fatal("a calling repository matched")
+	}
+	branch := *signer
+	branch.SourceRef = "refs/heads/main"
+	if identity.matches(&branch) {
+		t.Fatal("a branch ref matched")
+	}
+}
+
+func TestPublisherDomainRejectsNumbers(t *testing.T) {
+	for _, id := range []string{"1.0.0.127.app", "x.1.app", "local.example.app"} {
+		if domain, _, err := PublisherDomain(id); err == nil {
+			t.Errorf("%s gave domain %s", id, domain)
+		}
+	}
+	if domain, _, err := PublisherDomain("ai.dragonscale.chat"); err != nil || domain != "dragonscale.ai" {
+		t.Errorf("dragonscale: %s %v", domain, err)
+	}
+}
+
+func TestDomainVerifierDoesNotCacheCancelled(t *testing.T) {
+	release := make(chan struct{})
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		<-release
+		http.NotFound(w, r)
+	}))
+	defer server.Close()
+	defer close(release)
+	cache := t.TempDir()
+	d := &DomainVerifier{Client: server.Client(), CacheDir: cache, TTL: time.Hour, FailureTTL: time.Hour,
+		URLFor: func(string) string { return server.URL + "/.well-known/rustic-publisher.json" }}
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() { time.Sleep(50 * time.Millisecond); cancel() }()
+	if got := d.Verify(ctx, "com.example.chat", &Signer{Type: TypeEd25519, Identity: "k"}); got != "" {
+		t.Fatalf("verified as %q", got)
+	}
+	entries, _ := os.ReadDir(cache)
+	if len(entries) != 0 {
+		t.Fatalf("a cancelled fetch was cached: %v", entries)
 	}
 }

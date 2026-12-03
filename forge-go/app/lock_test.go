@@ -125,6 +125,9 @@ func TestLockSubtractsPlatformAndBuildsSBOM(t *testing.T) {
 	if name != "locks/chat-agent.txt" || result.Set.Environments["com.example.chat.HelperAgent"] != name {
 		t.Fatalf("environments = %v", result.Set.Environments)
 	}
+	if result.Set.Agents["Chat"] != name || result.Set.Agents["Helper"] != name || len(result.Set.Agents) != 2 {
+		t.Fatalf("agents = %v", result.Set.Agents)
+	}
 	lock := string(result.Files[name])
 	for _, want := range []string{"example-chat==1.2.0", "httpx==0.28.1", "--hash=sha256:13"} {
 		if !strings.Contains(lock, want) {
@@ -278,5 +281,71 @@ func TestSignaturesStayOutsideHashes(t *testing.T) {
 	})
 	if _, err := Read(bad); err == nil {
 		t.Fatal("accepted a signature path that escapes")
+	}
+}
+
+func TestLockSameClassDifferentRequirements(t *testing.T) {
+	pkg := lockTestPackage(t)
+	pkg.Blueprint.Spec["agents"] = []interface{}{
+		map[string]interface{}{"name": "Plain", "description": "c", "class_name": "com.example.chat.ChatAgent"},
+		map[string]interface{}{"name": "Extra", "description": "c", "class_name": "com.example.chat.ChatAgent", "forge_extra_deps": []interface{}{"rich==13.0"}},
+		map[string]interface{}{"name": "Helper", "description": "h", "class_name": "com.example.chat.HelperAgent"},
+	}
+	var calls []string
+	result, err := Lock(context.Background(), pkg, nil, LockOptions{
+		UV: "uv", Python: "3.13", Platform: []string{"rusticai-forge==1.0.0", "rusticai-core"}, Env: []string{},
+		Run: fakeLockRun(t, &calls),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain, extra := result.Set.Agents["Plain"], result.Set.Agents["Extra"]
+	if plain == "" || extra == "" || plain == extra {
+		t.Fatalf("agents = %v", result.Set.Agents)
+	}
+	if result.Files[plain] == nil || result.Files[extra] == nil {
+		t.Fatalf("lock files missing: %v", result.Files)
+	}
+	// The class has two environments, so it can't be looked up by class.
+	if _, ok := result.Set.Environments["com.example.chat.ChatAgent"]; ok {
+		t.Fatalf("environments = %v", result.Set.Environments)
+	}
+	if result.Set.Environments["com.example.chat.HelperAgent"] != result.Set.Agents["Helper"] {
+		t.Fatalf("environments = %v", result.Set.Environments)
+	}
+	if _, err := pkg.WithLocks(result); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestLockSetValidateChecksAgentPaths(t *testing.T) {
+	files := map[string][]byte{"locks/a.txt": nil}
+	ok := &LockSet{Environments: map[string]string{"C": "locks/a.txt"}, Agents: map[string]string{"A": "locks/a.txt"}}
+	if err := ok.Validate(files); err != nil {
+		t.Fatal(err)
+	}
+	for _, set := range []*LockSet{
+		{Agents: map[string]string{"A": "locks/missing.txt"}},
+		{Agents: map[string]string{"A": "other/a.txt"}},
+		{Agents: map[string]string{"A": "locks/../a.txt"}},
+	} {
+		if err := set.Validate(files); err == nil {
+			t.Errorf("accepted %v", set.Agents)
+		}
+	}
+}
+
+func TestValidateLockFile(t *testing.T) {
+	if err := ValidateLockFile([]byte(environmentExport)); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{
+		"--extra-index-url https://evil.example/simple\n" + environmentExport,
+		"example-chat @ git+https://example.com/chat \\\n    --hash=sha256:11\n",
+		"example-chat>=1 \\\n    --hash=sha256:11\n",
+	} {
+		if err := ValidateLockFile([]byte(bad)); err == nil {
+			t.Errorf("accepted %q", bad)
+		}
 	}
 }

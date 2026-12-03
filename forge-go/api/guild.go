@@ -233,7 +233,9 @@ func (s *Server) HandleGetGuild(w http.ResponseWriter, r *http.Request) {
 }
 
 // HandleGuildSBOM returns a CycloneDX SBOM of what the guild's locked agents
-// run on this node.
+// run. Nodes record each locked agent's environment in the status store
+// when they launch it; agents without a record fall back to environments on
+// this node.
 func (s *Server) HandleGuildSBOM(w http.ResponseWriter, r *http.Request) {
 	guildID := r.PathValue("id")
 	model, err := s.store.GetGuild(guildID)
@@ -242,7 +244,19 @@ func (s *Server) HandleGuildSBOM(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	spec := store.ToGuildSpec(model)
-	data, err := lockedenv.GuildSBOM(guildID, spec.Name, spec.Agents)
+	var recorded func(agentID string) *lockedenv.Record
+	if records, ok := s.statusStore.(supervisor.EnvironmentRecordStore); ok {
+		ctx := r.Context()
+		recorded = func(agentID string) *lockedenv.Record {
+			record, err := records.GetEnvironment(ctx, guildID, agentID)
+			if err != nil {
+				slog.Warn("guild SBOM: failed to read environment record", "guild_id", guildID, "agent_id", agentID, "error", err)
+				return nil
+			}
+			return record
+		}
+	}
+	data, err := lockedenv.GuildSBOM(guildID, spec.Name, spec.Agents, recorded)
 	if err != nil {
 		ReplyError(w, http.StatusInternalServerError, err.Error())
 		return

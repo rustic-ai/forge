@@ -106,10 +106,21 @@ func ParsePublicKey(value string) (ed25519.PublicKey, error) {
 	return ed25519.PublicKey(raw), nil
 }
 
-// GenerateKey writes a new key pair: <base>.key (PKCS#8 PEM, mode 0600) and
-// <base>.pub (base64 public key). It refuses to overwrite either file and
-// returns the public key's fingerprint.
+// GenerateKey writes a new key pair: <base>.pub (base64 public key) and
+// <base>.key (PKCS#8 PEM, mode 0600). It refuses, before writing anything,
+// when either file (or a symlink by that name) already exists. The public
+// key is written first and removed again if the private key can't be
+// written, so a failure never leaves a stray private key or a half pair.
+// It returns the public key's fingerprint.
 func GenerateKey(base string) (string, error) {
+	keyPath, pubPath := base+".key", base+".pub"
+	for _, path := range []string{keyPath, pubPath} {
+		if _, err := os.Lstat(path); err == nil {
+			return "", fmt.Errorf("%s already exists; not overwriting it", path)
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return "", err
+		}
+	}
 	public, private, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		return "", err
@@ -121,26 +132,33 @@ func GenerateKey(base string) (string, error) {
 	if err := os.MkdirAll(filepath.Dir(base), 0o755); err != nil {
 		return "", err
 	}
-	keyFile, err := os.OpenFile(base+".key", os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err := writeNewFile(pubPath, []byte(base64.StdEncoding.EncodeToString(public)+"\n"), 0o644); err != nil {
+		return "", err
+	}
+	if err := writeNewFile(keyPath, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}), 0o600); err != nil {
+		_ = os.Remove(pubPath)
+		return "", err
+	}
+	return KeyID(public), nil
+}
+
+// writeNewFile creates path (failing if it exists) and writes data, removing
+// the file again on any error.
+func writeNewFile(path string, data []byte, mode os.FileMode) error {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
 	if err != nil {
-		return "", err
+		return err
 	}
-	if err := pem.Encode(keyFile, &pem.Block{Type: "PRIVATE KEY", Bytes: der}); err != nil {
-		_ = keyFile.Close()
-		return "", err
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		_ = os.Remove(path)
+		return err
 	}
-	if err := keyFile.Close(); err != nil {
-		return "", err
+	if err := f.Close(); err != nil {
+		_ = os.Remove(path)
+		return err
 	}
-	pubFile, err := os.OpenFile(base+".pub", os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
-	if err != nil {
-		return "", err
-	}
-	if _, err := fmt.Fprintf(pubFile, "%s\n", base64.StdEncoding.EncodeToString(public)); err != nil {
-		_ = pubFile.Close()
-		return "", err
-	}
-	return KeyID(public), pubFile.Close()
+	return nil
 }
 
 // LoadPrivateKey reads a PKCS#8 PEM Ed25519 private key.

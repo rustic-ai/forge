@@ -363,27 +363,40 @@ func (c *Coordinator) LockedPrepared(entry *registry.AgentRegistryEntry, agentSp
 	if entry.Runtime != registry.RuntimeUVX || agentSpec.ForgeLock == nil {
 		return c.AgentPrepared(entry, agentSpec.ForgeExtraDeps)
 	}
-	return lockedenv.Ready(agentSpec.ForgeLock)
+	return lockedenv.Ready(agentSpec.ForgeLock, registry.AgentRequirements(entry, agentSpec.ForgeExtraDeps)...)
 }
 
 func (c *Coordinator) scheduleLocked(metadata Metadata, entry *registry.AgentRegistryEntry, agentSpec *protocol.AgentSpec) *preparation {
 	prep := &preparation{done: make(chan struct{})}
 	lock := *agentSpec.ForgeLock
 	requirements := registry.AgentRequirements(entry, agentSpec.ForgeExtraDeps)
-	if lockedenv.Ready(&lock) {
-		prep.complete(nil)
+	if lockedenv.Ready(&lock, requirements...) {
+		// Ensure still checks a ready environment against the trust mode.
+		_, err := lockedenv.Ensure(c.ctx, &lock, requirements)
+		prep.complete(err)
 		return prep
 	}
+	key := lockedenv.Key(&lock, requirements...)
 	go func() {
 		start := time.Now()
-		c.emit(metadata, "dependency.prepare.started", infraevents.SeverityInfo, "locked environment preparation started", map[string]any{"key": lockedenv.Key(&lock), "cache_state": "locked", "lock": lock.File})
-		_, err := lockedenv.Ensure(c.ctx, &lock, requirements)
-		detail := map[string]any{"key": lockedenv.Key(&lock), "cache_state": "locked", "lock": lock.File, "duration_ms": time.Since(start).Milliseconds()}
+		c.emit(metadata, "dependency.prepare.started", infraevents.SeverityInfo, "locked environment preparation started", map[string]any{"key": key, "cache_state": "locked", "lock": lock.File})
+		dir, err := lockedenv.Ensure(c.ctx, &lock, requirements)
+		detail := map[string]any{"key": key, "cache_state": "locked", "lock": lock.File, "duration_ms": time.Since(start).Milliseconds()}
 		if err != nil {
 			detail["error"] = err.Error()
 			c.emit(metadata, "dependency.prepare.failed", infraevents.SeverityError, "locked environment preparation failed", detail)
 		} else {
-			c.emit(metadata, "dependency.prepare.completed", infraevents.SeverityInfo, "locked environment preparation completed", detail)
+			severity, message := infraevents.SeverityInfo, "locked environment preparation completed"
+			if env, readErr := lockedenv.Read(dir); readErr == nil {
+				detail["status"] = env.Status
+				if env.Status == lockedenv.StatusReResolved {
+					// Not what was packed: say so where operators look.
+					severity = infraevents.SeverityWarn
+					message = "locked environment re-resolved: the lock didn't fit this Forge"
+					detail["problem"] = env.Problem
+				}
+			}
+			c.emit(metadata, "dependency.prepare.completed", severity, message, detail)
 		}
 		prep.complete(err)
 	}()

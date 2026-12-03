@@ -1,15 +1,18 @@
 package lockedenv
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/rustic-ai/forge/forge-go/forgepath"
 	"github.com/rustic-ai/forge/forge-go/protocol"
@@ -23,6 +26,10 @@ type fakeUV struct {
 	calls    [][]string
 	checkErr bool
 	failOn   string
+	// block, when set, holds the venv step until it is closed.
+	block chan struct{}
+	// onFreeze runs before pip freeze answers.
+	onFreeze func()
 }
 
 func (f *fakeUV) run(_ context.Context, _ string, args, _ []string) ([]byte, error) {
@@ -35,10 +42,16 @@ func (f *fakeUV) run(_ context.Context, _ string, args, _ []string) ([]byte, err
 	}
 	switch {
 	case args[0] == "venv":
+		if f.block != nil {
+			<-f.block
+		}
 		return nil, os.MkdirAll(args[len(args)-1], 0o755)
 	case args[0] == "pip" && args[1] == "check" && f.checkErr:
 		return []byte("anyio 4.9.0 needs sniffio"), errors.New("exit status 1")
 	case args[0] == "pip" && args[1] == "freeze":
+		if f.onFreeze != nil {
+			f.onFreeze()
+		}
 		return []byte("httpx==0.28.1\nanyio==4.9.0\n"), nil
 	}
 	return nil, nil
@@ -63,6 +76,7 @@ func setup(t *testing.T, content string) (*protocol.AgentLock, *fakeUV) {
 	t.Setenv("FORGE_APPS_DIR", filepath.Join(home, "apps"))
 	t.Setenv("FORGE_EXTRA_DEPS", "")
 	t.Setenv(registry.AppTrustModeEnv, "")
+	t.Setenv("FORGE_UV_PYTHON", "3.13")
 	sum := sha256.Sum256([]byte(content))
 	lock := &protocol.AgentLock{App: "ai.example.chat", Version: "1.0.0", File: "locks/agent.txt", SHA256: hex.EncodeToString(sum[:])}
 	path, err := LockPath(lock)
@@ -88,8 +102,8 @@ func TestEnsureBuildsLockedEnvironment(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if dir != Dir(lock) || !Ready(lock) {
-		t.Fatalf("dir = %s, ready = %v", dir, Ready(lock))
+	if dir != Dir(lock, "example-chat") || !Ready(lock, "example-chat") {
+		t.Fatalf("dir = %s, ready = %v", dir, Ready(lock, "example-chat"))
 	}
 	calls := fake.joined()
 	var sawHashes bool
@@ -114,7 +128,7 @@ func TestEnsureBuildsLockedEnvironment(t *testing.T) {
 
 	// Built environments are reused.
 	before := len(fake.joined())
-	if _, err := Ensure(context.Background(), lock, nil); err != nil {
+	if _, err := Ensure(context.Background(), lock, []string{"example-chat"}); err != nil {
 		t.Fatal(err)
 	}
 	if len(fake.joined()) != before {
@@ -252,7 +266,7 @@ func TestGuildSBOM(t *testing.T) {
 		{ID: "helper", ForgeLock: lock},
 		{ID: "unbuilt", ForgeLock: missing},
 		{ID: "plain"},
-	})
+	}, func(string) *Record { return nil })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -264,6 +278,286 @@ func TestGuildSBOM(t *testing.T) {
 	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("SBOM lacks %s:\n%s", want, text)
+		}
+	}
+}
+
+func TestGuildSBOMUsesNodeRecordsAndAdmitsUnknown(t *testing.T) {
+	lock, _ := setup(t, testLock)
+	remote := &Record{Node: "node-b", Environment: Environment{
+		App: lock.App, Version: lock.Version, LockHash: lock.SHA256, Status: StatusReResolved,
+		Packages: []string{"remote-only==1.0"}, BuiltAt: "2026-01-01T00:00:00Z",
+	}}
+	agents := []protocol.AgentSpec{{ID: "far", ForgeLock: lock}, {ID: "nowhere", ForgeLock: lock}}
+	data, err := GuildSBOM("g1", "Chat", agents, func(id string) *Record {
+		if id == "far" {
+			return remote
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(data)
+	for _, want := range []string{`"pkg:pypi/remote-only@1.0"`, `"rustic:node:far"`, `"node-b"`, `"re-resolved"`, `"not-built"`} {
+		if !strings.Contains(text, want) {
+			t.Errorf("SBOM lacks %s:\n%s", want, text)
+		}
+	}
+
+	// Without a record store, an environment that isn't on this node is unknown.
+	data, err = GuildSBOM("g1", "Chat", agents, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), `"unknown"`) || strings.Contains(string(data), `"not-built"`) {
+		t.Errorf("SBOM without records:\n%s", data)
+	}
+}
+
+func TestEnsureTrustedRefusesEnvironmentReResolvedUnderWarn(t *testing.T) {
+	lock, fake := setup(t, testLock)
+	fake.checkErr = true
+	if _, err := Ensure(context.Background(), lock, []string{"example-chat"}); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(registry.AppTrustModeEnv, registry.AppTrustTrusted)
+	_, err := Ensure(context.Background(), lock, []string{"example-chat"})
+	if err == nil || !strings.Contains(err.Error(), "re-resolved") || !strings.Contains(err.Error(), "trusted") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestEnsureBuildsInTempFolderRelocatable(t *testing.T) {
+	lock, fake := setup(t, testLock)
+	envs := forgepath.Resolve("envs")
+	stale := filepath.Join(envs, ".tmp-old-1")
+	fresh := filepath.Join(envs, ".tmp-busy-2")
+	for _, dir := range []string{stale, fresh} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	old := time.Now().Add(-2 * time.Hour)
+	if err := os.Chtimes(stale, old, old); err != nil {
+		t.Fatal(err)
+	}
+	dir, err := Ensure(context.Background(), lock, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var venv string
+	for _, call := range fake.joined() {
+		if strings.HasPrefix(call, "venv") {
+			venv = call
+		}
+	}
+	if !strings.Contains(venv, "--relocatable") || !strings.Contains(venv, string(filepath.Separator)+".tmp-"+filepath.Base(dir)+"-") {
+		t.Fatalf("venv call = %s", venv)
+	}
+	if _, err := os.Stat(stale); !os.IsNotExist(err) {
+		t.Fatal("a stale build folder was kept")
+	}
+	if _, err := os.Stat(fresh); err != nil {
+		t.Fatal("a recent build folder was removed")
+	}
+	entries, _ := os.ReadDir(envs)
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), ".tmp-"+filepath.Base(dir)) {
+			t.Fatalf("the build folder was left behind: %s", entry.Name())
+		}
+	}
+	files, _ := os.ReadDir(dir)
+	for _, file := range files {
+		if strings.HasPrefix(file.Name(), ".environment-") {
+			t.Fatalf("a temporary marker was left behind: %s", file.Name())
+		}
+	}
+}
+
+func TestEnsureKeepsEnvironmentFinishedByAnotherBuild(t *testing.T) {
+	lock, fake := setup(t, testLock)
+	dir := Dir(lock)
+	// Another process finishes the same environment while this build runs.
+	fake.onFreeze = func() {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Error(err)
+		}
+		if err := writeMarker(dir, &Environment{App: lock.App, Version: lock.Version, LockHash: lock.SHA256, Status: StatusLocked, Packages: []string{"winner==1"}, BuiltAt: "x"}); err != nil {
+			t.Error(err)
+		}
+	}
+	got, err := Ensure(context.Background(), lock, nil)
+	if err != nil || got != dir {
+		t.Fatalf("dir = %s, err = %v", got, err)
+	}
+	record, err := Read(dir)
+	if err != nil || len(record.Packages) != 1 || record.Packages[0] != "winner==1" {
+		t.Fatalf("the finished environment was replaced: %+v, %v", record, err)
+	}
+}
+
+func TestTruncatedMarkerIsNotReady(t *testing.T) {
+	lock, fake := setup(t, testLock)
+	dir := Dir(lock)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, content := range []string{`{"app": "ai.example.chat", "stat`, `{}`, `{"status": "locked"}`} {
+		if err := os.WriteFile(filepath.Join(dir, MarkerFile), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if Ready(lock) {
+			t.Fatalf("%q counts as ready", content)
+		}
+	}
+	// Ensure replaces the unfinished folder with a complete build.
+	if _, err := Ensure(context.Background(), lock, nil); err != nil {
+		t.Fatal(err)
+	}
+	if !Ready(lock) || len(fake.joined()) == 0 {
+		t.Fatal("the unfinished environment wasn't rebuilt")
+	}
+}
+
+func TestEnsureCancelledWaiterDoesNotCancelBuild(t *testing.T) {
+	lock, fake := setup(t, testLock)
+	fake.block = make(chan struct{})
+	ctx, cancel := context.WithCancel(context.Background())
+	first := make(chan error, 1)
+	go func() {
+		_, err := Ensure(ctx, lock, nil)
+		first <- err
+	}()
+	second := make(chan error, 1)
+	go func() {
+		_, err := Ensure(context.Background(), lock, nil)
+		second <- err
+	}()
+	time.Sleep(50 * time.Millisecond)
+	cancel()
+	if err := <-first; !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled waiter: %v", err)
+	}
+	close(fake.block)
+	if err := <-second; err != nil {
+		t.Fatalf("the other waiter failed: %v", err)
+	}
+	if !Ready(lock) {
+		t.Fatal("the build didn't finish")
+	}
+}
+
+func TestEnsureLogsReResolve(t *testing.T) {
+	lock, fake := setup(t, testLock)
+	fake.checkErr = true
+	var logs bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	if _, err := Ensure(context.Background(), lock, []string{"example-chat"}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(logs.String(), "level=WARN") || !strings.Contains(logs.String(), "sniffio") {
+		t.Fatalf("logs = %s", logs.String())
+	}
+}
+
+func TestKeyIncludesRequirements(t *testing.T) {
+	lock := &protocol.AgentLock{SHA256: "a"}
+	if Key(lock, "x==1") == Key(lock, "x==2") {
+		t.Fatal("requirements don't change the key")
+	}
+	if Key(lock, "b", "a") != Key(lock, "a", "b", "a") {
+		t.Fatal("the key depends on requirement order")
+	}
+}
+
+func TestPythonMismatchReResolvesOrRefuses(t *testing.T) {
+	lock, fake := setup(t, testLock)
+	lock.Python = "3.12"
+	dir, err := Ensure(context.Background(), lock, []string{"example-chat"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, call := range fake.joined() {
+		if strings.Contains(call, "--require-hashes") {
+			t.Fatalf("installed a lock for another Python: %s", call)
+		}
+	}
+	record, err := Read(dir)
+	if err != nil || record.Status != StatusReResolved || !strings.Contains(record.Problem, "Python 3.12") {
+		t.Fatalf("record = %+v, %v", record, err)
+	}
+
+	lock2, _ := setup(t, testLock)
+	lock2.Python = "3.12.4"
+	t.Setenv(registry.AppTrustModeEnv, registry.AppTrustTrusted)
+	if _, err := Ensure(context.Background(), lock2, []string{"example-chat"}); err == nil || !strings.Contains(err.Error(), "Python") {
+		t.Fatalf("err = %v", err)
+	}
+
+	if pythonMismatch("3.13", "3.13.2") != "" || pythonMismatch("3.13", ">=3.12") != "" || pythonMismatch("", "3.13") != "" {
+		t.Fatal("compatible or incomparable versions reported as a mismatch")
+	}
+}
+
+func TestEnsureAndPinnedRejectInvalidLocks(t *testing.T) {
+	bad := "--index-url https://evil.example/simple\nhttpx==0.28.1 \\\n    --hash=sha256:aaaa\n"
+	lock, fake := setup(t, bad)
+	if _, err := Ensure(context.Background(), lock, nil); err == nil || !strings.Contains(err.Error(), "options") {
+		t.Fatalf("err = %v", err)
+	}
+	if len(fake.joined()) != 0 {
+		t.Fatal("uv ran for an invalid lock")
+	}
+	if _, err := PinnedRequirements(lock); err == nil {
+		t.Fatal("PinnedRequirements accepted an invalid lock")
+	}
+}
+
+func TestPinnedRequirementsChecksHash(t *testing.T) {
+	lock, _ := setup(t, testLock)
+	lock.SHA256 = strings.Repeat("0", 64)
+	if _, err := PinnedRequirements(lock); err == nil || !strings.Contains(err.Error(), "hash") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestParseLock(t *testing.T) {
+	good := "# header\nhttpx==0.28.1 \\\n    --hash=sha256:12 \\\n    --hash=sha256:13\n    # via app\n" +
+		"pydantic[email]==2.1.0 ; python_version >= \"3.9\" \\\n    --hash=sha256:14\nanyio==4.9.0 --hash=sha256:15\n"
+	requirements, err := ParseLock([]byte(good))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(requirements) != 3 || requirements[1].Name != "pydantic" || requirements[1].Version != "2.1.0" {
+		t.Fatalf("requirements = %+v", requirements)
+	}
+	bad := map[string]string{
+		"index url":       "--index-url https://x/simple\n",
+		"extra index":     "--extra-index-url https://x/simple\n",
+		"find links":      "-f https://x/\n",
+		"find links long": "--find-links=/tmp\n",
+		"trusted host":    "--trusted-host x\n",
+		"include":         "-r other.txt\n",
+		"constraint":      "-c c.txt\n",
+		"editable":        "-e ./local\n",
+		"no binary":       "--no-binary :all:\n",
+		"no hashes":       "httpx==0.28.1\n",
+		"unpinned":        "httpx>=0.28 \\\n    --hash=sha256:1\n",
+		"wildcard":        "httpx==0.28.* \\\n    --hash=sha256:1\n",
+		"url":             "httpx @ https://x/httpx.whl \\\n    --hash=sha256:1\n",
+		"vcs":             "httpx @ git+https://x/httpx \\\n    --hash=sha256:1\n",
+		"path":            "./httpx \\\n    --hash=sha256:1\n",
+		"option on entry": "httpx==0.28.1 --index-url https://x \\\n    --hash=sha256:1\n",
+		"option on hash":  "httpx==0.28.1 \\\n    --hash=sha256:1 --extra-index-url https://x\n",
+		"stray continue":  "    --hash=sha256:1\n",
+		"arbitrary equal": "httpx===0.28.1 \\\n    --hash=sha256:1\n",
+	}
+	for name, content := range bad {
+		if _, err := ParseLock([]byte(content)); err == nil {
+			t.Errorf("%s: accepted %q", name, content)
 		}
 	}
 }

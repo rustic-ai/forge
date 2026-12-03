@@ -58,7 +58,7 @@ func Export(in ExportInput) (*Package, error) {
 		}
 		manifest.ID = "local." + slug
 	}
-	if !ValidVersion(manifest.Version) {
+	if !ValidAppVersion(manifest.Version) {
 		manifest.Version = "1.0.0"
 	}
 	if manifest.Listing.Name == "" {
