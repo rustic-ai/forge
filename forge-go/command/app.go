@@ -1,0 +1,296 @@
+package command
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"mime/multipart"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/rustic-ai/forge/forge-go/app"
+	"github.com/rustic-ai/forge/forge-go/forgepath"
+	"github.com/rustic-ai/forge/forge-go/protocol"
+	"github.com/spf13/cobra"
+)
+
+var (
+	appInitTemplate   string
+	appInitID         string
+	appInitName       string
+	appInitPublisher  string
+	appHostRegistry   string
+	appHostDeps       []string
+	appPackOutput     string
+	appInstallServer  string
+	appInstallJSONOut bool
+)
+
+// AppCmd groups the commands that build and install .rustic app packages.
+var AppCmd = &cobra.Command{
+	Use:          "app",
+	Short:        "Build, inspect and install .rustic app packages",
+	SilenceUsage: true,
+}
+
+var appInitCmd = &cobra.Command{
+	Use:   "init <dir>",
+	Short: "Create an app source folder from a template",
+	Args:  cobra.ExactArgs(1),
+	RunE: func(cmd *cobra.Command, args []string) error {
+		if err := app.Init(args[0], app.InitOptions{Template: appInitTemplate, ID: appInitID, Name: appInitName, Publisher: appInitPublisher}); err != nil {
+			return err
+		}
+		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Created %s from the %s template. Edit rustic-app.yaml, then run: forge app validate %s\n", args[0], appInitTemplate, args[0])
+		return nil
+	},
+}
+
+var appValidateCmd = &cobra.Command{
+	Use:   "validate <dir>",
+	Short: "Check an app source folder",
+	Args:  cobra.ExactArgs(1),
+	RunE: func(cmd *cobra.Command, args []string) error {
+		pkg, report, err := buildApp(cmd, args[0])
+		if err != nil {
+			return err
+		}
+		printReport(cmd.OutOrStdout(), pkg, report)
+		if !report.OK() {
+			return fmt.Errorf("%s is not valid", args[0])
+		}
+		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "%s %s is valid.\n", pkg.Manifest.ID, pkg.Manifest.Version)
+		return nil
+	},
+}
+
+var appPackCmd = &cobra.Command{
+	Use:   "pack <dir>",
+	Short: "Build a .rustic package from an app source folder",
+	Args:  cobra.ExactArgs(1),
+	RunE: func(cmd *cobra.Command, args []string) error {
+		pkg, report, err := buildApp(cmd, args[0])
+		if err != nil {
+			return err
+		}
+		printReport(cmd.OutOrStdout(), pkg, report)
+		if !report.OK() {
+			return fmt.Errorf("not packed: fix the problems above")
+		}
+		data, err := pkg.Pack()
+		if err != nil {
+			return err
+		}
+		output := appPackOutput
+		if output == "" {
+			output = pkg.Manifest.PackageFileName()
+		} else if !strings.HasSuffix(output, app.Extension) {
+			// Anything not named *.rustic is a folder to write into.
+			output = filepath.Join(output, pkg.Manifest.PackageFileName())
+		}
+		if err := os.MkdirAll(filepath.Dir(output), 0o755); err != nil {
+			return err
+		}
+		if err := os.WriteFile(output, data, 0o644); err != nil {
+			return err
+		}
+		sum := sha256.Sum256(data)
+		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Wrote %s (%d bytes, sha256 %s)\n", output, len(data), hex.EncodeToString(sum[:]))
+		return nil
+	},
+}
+
+var appInspectCmd = &cobra.Command{
+	Use:   "inspect <file.rustic>",
+	Short: "Show a package's manifest, requirements and contents",
+	Args:  cobra.ExactArgs(1),
+	RunE: func(cmd *cobra.Command, args []string) error {
+		data, err := os.ReadFile(args[0])
+		if err != nil {
+			return err
+		}
+		pkg, err := app.Read(data)
+		if err != nil {
+			return err
+		}
+		out := cmd.OutOrStdout()
+		m := pkg.Manifest
+		_, _ = fmt.Fprintf(out, "%s %s by %s\n", m.ID, m.Version, valueOr(m.Publisher, "unknown publisher"))
+		_, _ = fmt.Fprintf(out, "  Name:     %s\n", m.Listing.Name)
+		if m.Listing.Tagline != "" {
+			_, _ = fmt.Fprintf(out, "  Tagline:  %s\n", m.Listing.Tagline)
+		}
+		if m.Listing.Category != "" {
+			_, _ = fmt.Fprintf(out, "  Category: %s\n", m.Listing.Category)
+		}
+		for engine, constraint := range m.Engines {
+			_, _ = fmt.Fprintf(out, "  Needs:    %s %s\n", engine, constraint)
+		}
+		if m.BuiltWith != "" {
+			_, _ = fmt.Fprintf(out, "  Built with Forge %s\n", m.BuiltWith)
+		}
+		printRequirements(out, m.Requirements)
+		if entries, err := pkg.RegistryEntries(); err == nil && len(entries) > 0 {
+			_, _ = fmt.Fprintln(out, "  Agents added:")
+			for _, entry := range entries {
+				_, _ = fmt.Fprintf(out, "    %s (%s %s)\n", entry.ClassName, entry.Runtime, valueOr(entry.Package, entry.Image+entry.Executable))
+			}
+		}
+		if profiles, err := pkg.Profiles(); err == nil && len(profiles) > 0 {
+			_, _ = fmt.Fprintln(out, "  Profiles added:")
+			for key := range profiles {
+				_, _ = fmt.Fprintf(out, "    %s\n", key)
+			}
+		}
+		_, _ = fmt.Fprintln(out, "  Files:")
+		for _, name := range pkg.FileNames() {
+			_, _ = fmt.Fprintf(out, "    %s\n", name)
+		}
+		return nil
+	},
+}
+
+var appInstallCmd = &cobra.Command{
+	Use:   "install <file.rustic>",
+	Short: "Install a package into a running Forge server",
+	Args:  cobra.ExactArgs(1),
+	RunE: func(cmd *cobra.Command, args []string) error {
+		data, err := os.ReadFile(args[0])
+		if err != nil {
+			return err
+		}
+		var body bytes.Buffer
+		writer := multipart.NewWriter(&body)
+		part, err := writer.CreateFormFile("file", filepath.Base(args[0]))
+		if err != nil {
+			return err
+		}
+		if _, err := part.Write(data); err != nil {
+			return err
+		}
+		if err := writer.WriteField("source", "cli"); err != nil {
+			return err
+		}
+		if err := writer.Close(); err != nil {
+			return err
+		}
+		url := strings.TrimRight(appInstallServer, "/") + "/catalog/apps"
+		req, err := http.NewRequestWithContext(cmd.Context(), http.MethodPost, url, &body)
+		if err != nil {
+			return err
+		}
+		req.Header.Set("Content-Type", writer.FormDataContentType())
+		client := &http.Client{Timeout: 5 * time.Minute}
+		resp, err := client.Do(req)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = resp.Body.Close() }()
+		respBody, _ := io.ReadAll(resp.Body)
+		if appInstallJSONOut {
+			_, _ = fmt.Fprintln(cmd.OutOrStdout(), string(respBody))
+		}
+		if resp.StatusCode >= 300 {
+			return fmt.Errorf("install failed (%s): %s", resp.Status, strings.TrimSpace(string(respBody)))
+		}
+		var installed struct {
+			AppID       string `json:"app_id"`
+			Version     string `json:"version"`
+			BlueprintID string `json:"blueprint_id"`
+		}
+		_ = json.Unmarshal(respBody, &installed)
+		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Installed %s %s (blueprint %s)\n", installed.AppID, installed.Version, installed.BlueprintID)
+		return nil
+	},
+}
+
+func buildApp(cmd *cobra.Command, dir string) (*app.Package, app.Report, error) {
+	registryPath := appHostRegistry
+	if registryPath == "" {
+		registryPath = os.Getenv("FORGE_AGENT_REGISTRY")
+	}
+	deps := appHostDeps
+	if len(deps) == 0 {
+		deps = []string{forgepath.Resolve(forgepath.DependencyConfigFile)}
+		if configured := os.Getenv("FORGE_DEPENDENCY_CONFIG"); configured != "" {
+			deps = append(deps, configured)
+		}
+	}
+	host, warnings := app.LoadHost(registryPath, deps...)
+	for _, warning := range warnings {
+		_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "warning: %s\n", warning)
+	}
+	return app.Build(dir, host)
+}
+
+func printReport(out io.Writer, pkg *app.Package, report app.Report) {
+	if pkg != nil {
+		_, _ = fmt.Fprintf(out, "%s %s: %s\n", pkg.Manifest.ID, pkg.Manifest.Version, pkg.Manifest.Listing.Name)
+		printRequirements(out, &report.Requirements)
+	}
+	for _, warning := range report.Warnings {
+		_, _ = fmt.Fprintf(out, "  warning: %s\n", warning)
+	}
+	for _, conflict := range report.Conflicts {
+		_, _ = fmt.Fprintf(out, "  conflict: %s %s is defined differently in the %s\n", conflict.Kind, conflict.Name, conflict.With)
+	}
+	for _, problem := range report.Errors {
+		_, _ = fmt.Fprintf(out, "  error: %s\n", problem)
+	}
+}
+
+func printRequirements(out io.Writer, req *protocol.CredentialRequirements) {
+	if req == nil {
+		return
+	}
+	if len(req.Secrets) == 0 && len(req.OAuth) == 0 {
+		_, _ = fmt.Fprintln(out, "  Secrets:  none needed with the default launch settings")
+		return
+	}
+	for _, secret := range req.Secrets {
+		_, _ = fmt.Fprintf(out, "  Secret:   %s (%s)%s\n", secret.Key, valueOr(secret.Label, secret.Key), optionalSuffix(secret.Optional))
+	}
+	for _, need := range req.OAuth {
+		_, _ = fmt.Fprintf(out, "  Sign-in:  %s%s\n", valueOr(need.Label, need.Provider), optionalSuffix(need.Optional))
+	}
+}
+
+func optionalSuffix(optional *bool) string {
+	if optional != nil && *optional {
+		return ", optional"
+	}
+	return ""
+}
+
+func valueOr(value, fallback string) string {
+	if strings.TrimSpace(value) == "" {
+		return fallback
+	}
+	return value
+}
+
+func init() {
+	appInitCmd.Flags().StringVar(&appInitTemplate, "template", "chat", "template to start from")
+	appInitCmd.Flags().StringVar(&appInitID, "id", "", "app id, reverse-DNS (default com.example.<name>)")
+	appInitCmd.Flags().StringVar(&appInitName, "name", "", "app name (default from the folder name)")
+	appInitCmd.Flags().StringVar(&appInitPublisher, "publisher", "", "publisher name")
+	for _, cmd := range []*cobra.Command{appValidateCmd, appPackCmd} {
+		cmd.Flags().StringVar(&appHostRegistry, "registry", "", "host agent registry to check against (default $FORGE_AGENT_REGISTRY)")
+		cmd.Flags().StringArrayVar(&appHostDeps, "dependency-config", nil, "host dependency profiles to check against, highest priority first (default FORGE_HOME's file, then $FORGE_DEPENDENCY_CONFIG)")
+	}
+	appPackCmd.Flags().StringVarP(&appPackOutput, "output", "o", "", "output file or folder (default <id>-<version>.rustic)")
+	appInstallCmd.Flags().StringVar(&appInstallServer, "server", "http://localhost:9090", "Forge server URL")
+	appInstallCmd.Flags().BoolVar(&appInstallJSONOut, "json", false, "print the server's JSON response")
+
+	for _, cmd := range []*cobra.Command{appInitCmd, appValidateCmd, appPackCmd, appInspectCmd, appInstallCmd} {
+		cmd.SilenceUsage = true
+		AppCmd.AddCommand(cmd)
+	}
+	RootCmd.AddCommand(AppCmd)
+}

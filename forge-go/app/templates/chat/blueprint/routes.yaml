@@ -1,0 +1,29 @@
+steps:
+  # The user's message goes to the assistant.
+  - agent_type: rustic_ai.core.agents.utils.user_proxy_agent.UserProxyAgent
+    method_name: unwrap_and_forward_message
+    message_format: rustic_ai.core.guild.agent_ext.depends.llm.models.ChatCompletionRequest
+    destination:
+      topics: assistant_requests
+    mark_forwarded: true
+    route_times: -1
+    process_status: running
+  # The assistant's answer goes back to the chat.
+  - agent:
+      id: assistant
+    message_format: rustic_ai.core.guild.agent_ext.depends.llm.models.ChatCompletionResponse
+    destination:
+      topics: user_message_broadcast
+    route_times: -1
+    process_status: completed
+  # A model error is shown in the chat as text.
+  - agent:
+      id: assistant
+    message_format: rustic_ai.core.guild.agent_ext.depends.llm.models.ChatCompletionError
+    destination:
+      topics: user_message_broadcast
+    route_times: -1
+    process_status: error
+    transformer:
+      style: content_based_router
+      handler: !code routes/model-error.jsonata

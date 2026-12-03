@@ -70,6 +70,7 @@ func registerCatalogRoutes(mux *http.ServeMux, s store.Store, pusher protocol.Co
 
 	mux.HandleFunc("POST /catalog/blueprints/{blueprint_id}/guilds/preflight", authority.handlePreflightGuildFromBlueprint())
 	mux.HandleFunc("POST /catalog/blueprints/{id}/guilds", handleLaunchGuildFromBlueprint(authority))
+	authority.registerAppRoutes(mux)
 	return authority
 }
 

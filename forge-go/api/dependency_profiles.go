@@ -3,10 +3,12 @@ package api
 import (
 	"bytes"
 	"fmt"
+	"io"
 	"os"
 	"sort"
 	"strings"
 
+	"github.com/rustic-ai/forge/forge-go/applayers"
 	"github.com/rustic-ai/forge/forge-go/protocol"
 	"github.com/rustic-ai/forge/forge-go/scheduler"
 	"gopkg.in/yaml.v3"
@@ -64,16 +66,40 @@ func (p configuredDependencyProfile) publicEntry(key string) ConfiguredDependenc
 
 func loadConfiguredDependencyProfiles(configPath string) (map[string]configuredDependencyProfile, error) {
 	data, err := os.ReadFile(configPath)
+	profiles := map[string]configuredDependencyProfile{}
 	if err != nil {
-		if os.IsNotExist(err) {
-			return map[string]configuredDependencyProfile{}, nil
+		if !os.IsNotExist(err) {
+			return nil, fmt.Errorf("read dependency config: %w", err)
 		}
-		return nil, fmt.Errorf("read dependency config: %w", err)
+	} else if profiles, err = parseConfiguredDependencyProfiles(data); err != nil {
+		return nil, err
 	}
+
+	// Installed apps add profiles below the host config: a key the host
+	// already defines is never replaced. A broken app layer is skipped.
+	for _, file := range applayers.Files(applayers.ProfilesFile) {
+		appData, err := os.ReadFile(file.Path)
+		if err != nil {
+			continue
+		}
+		appProfiles, err := parseConfiguredDependencyProfiles(appData)
+		if err != nil {
+			continue
+		}
+		for key, profile := range appProfiles {
+			if _, exists := profiles[key]; !exists {
+				profiles[key] = profile
+			}
+		}
+	}
+	return profiles, nil
+}
+
+func parseConfiguredDependencyProfiles(data []byte) (map[string]configuredDependencyProfile, error) {
 	profiles := map[string]configuredDependencyProfile{}
 	decoder := yaml.NewDecoder(bytes.NewReader(data))
 	decoder.KnownFields(true)
-	if err := decoder.Decode(&profiles); err != nil {
+	if err := decoder.Decode(&profiles); err != nil && err != io.EOF {
 		return nil, fmt.Errorf("parse dependency config: %w", err)
 	}
 	for key, profile := range profiles {

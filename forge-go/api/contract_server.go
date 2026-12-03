@@ -395,3 +395,23 @@ func (s *Server) DisconnectOAuthProvider(c *gin.Context, orgID, providerID strin
 	}
 	s.dispatch(c, s.handleOAuthDisconnect(), map[string]string{"org_id": orgID, "provider_id": providerID})
 }
+
+func (s *Server) InspectApp(c *gin.Context) {
+	s.dispatch(c, s.handleInspectApp(), nil)
+}
+
+func (s *Server) InstallApp(c *gin.Context) {
+	s.dispatch(c, s.handleInstallApp(), nil)
+}
+
+func (s *Server) ListApps(c *gin.Context) {
+	s.dispatch(c, s.handleListApps(), nil)
+}
+
+func (s *Server) UninstallApp(c *gin.Context, appID string, version string) {
+	s.dispatch(c, s.handleUninstallApp(), map[string]string{"app_id": appID, "version": version})
+}
+
+func (s *Server) ExportBlueprint(c *gin.Context, blueprintID string) {
+	s.dispatch(c, s.handleExportBlueprint(), map[string]string{"id": blueprintID})
+}

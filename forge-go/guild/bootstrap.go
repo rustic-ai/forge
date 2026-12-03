@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/rustic-ai/forge/forge-go/applayers"
 	"os"
 	"path/filepath"
 	"slices"
@@ -36,7 +37,7 @@ func bootstrap(ctx context.Context, db store.Store, pusher protocol.ControlPushe
 	// Dependency files are installation catalogs. Only materialize profiles
 	// required by this guild; explicit spec-level dependencies remain authoritative.
 	forgeHomeDeps := forgepath.Resolve(forgepath.DependencyConfigFile)
-	if err := mergeRequiredDependencies(spec, db, forgeHomeDeps, dependencyConfigPath); err != nil {
+	if err := mergeRequiredDependencies(spec, db, append([]string{forgeHomeDeps, dependencyConfigPath}, appProfilePaths()...)...); err != nil {
 		return nil, fmt.Errorf("failed to materialize dependencies: %w", err)
 	}
 	stripDependencyCatalogMetadata(spec)
@@ -357,6 +358,17 @@ func mergeDependencies(spec *protocol.GuildSpec, configPath string) error {
 	}
 
 	return nil
+}
+
+// appProfilePaths returns the dependency profiles of installed apps. They come
+// after the host files, so host and user profiles always win.
+func appProfilePaths() []string {
+	files := applayers.Files(applayers.ProfilesFile)
+	paths := make([]string, 0, len(files))
+	for _, file := range files {
+		paths = append(paths, file.Path)
+	}
+	return paths
 }
 
 func mergeRequiredDependencies(spec *protocol.GuildSpec, db store.Store, configPaths ...string) error {

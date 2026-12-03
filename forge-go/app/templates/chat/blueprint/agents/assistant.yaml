@@ -1,0 +1,17 @@
+id: assistant
+name: Assistant
+description: Answers the user's messages with the model chosen at launch.
+class_name: rustic_ai.llm_agent.llm_agent.LLMAgent
+additional_topics: [assistant_requests]
+listen_to_default_topic: false
+properties:
+  llm_request_wrappers:
+    - kind: rustic_ai.llm_agent.memories.history_memories_store.HistoryBasedMemoriesStore
+      text_only: true
+  completion_controller:
+    kind: rustic_ai.llm_agent.completion_controllers.TextContinuationController
+    max_continuations: 3
+    combined_max_characters: 16000
+  max_retries: 0
+  default_system_prompt: "{{system_prompt}}"
+  send_response: true

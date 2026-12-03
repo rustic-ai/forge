@@ -1,0 +1,181 @@
+// Package app builds, reads and checks .rustic app packages.
+//
+// A package is a zip holding manifest.json, a resolved blueprint.json, the
+// agent registry entries (registry.yaml), dependency profiles (profiles.yaml)
+// and catalog agent entries (agents.json) the app adds, and its assets.
+// Authors write a source folder with rustic-app.yaml and modular blueprint
+// YAML; Build resolves it into a Package and Pack writes the zip.
+package app
+
+import (
+	"fmt"
+	"regexp"
+	"strings"
+
+	"github.com/rustic-ai/forge/forge-go/protocol"
+)
+
+// Extension is the file extension of app packages.
+const Extension = ".rustic"
+
+// SchemaVersion is the manifest schema this Forge reads and writes.
+const SchemaVersion = 1
+
+// Names of the files inside a package.
+const (
+	ManifestFile  = "manifest.json"
+	BlueprintFile = "blueprint.json"
+	RegistryFile  = "registry.yaml"
+	ProfilesFile  = "profiles.yaml"
+	AgentsFile    = "agents.json"
+	AssetsDir     = "assets/"
+	// SourceManifestFile is the manifest in an app's source folder.
+	SourceManifestFile = "rustic-app.yaml"
+)
+
+// Engine names accepted in Manifest.Engines.
+const (
+	EngineForge        = "forge"
+	EngineStudio       = "studio"
+	EngineUIComponents = "ui_components"
+)
+
+var appIDPattern = regexp.MustCompile(`^[a-z0-9]+(\.[a-z0-9][a-z0-9-]*)+$`)
+
+// Manifest describes an app. In a source folder it is rustic-app.yaml; in a
+// package it is manifest.json, with Requirements, Files and BuiltWith filled in.
+type Manifest struct {
+	Schema    int               `json:"schema"`
+	ID        string            `json:"id"`
+	Version   string            `json:"version"`
+	Publisher string            `json:"publisher,omitempty"`
+	License   string            `json:"license,omitempty"`
+	Listing   Listing           `json:"listing"`
+	Engines   map[string]string `json:"engines,omitempty"`
+	Blueprint BlueprintSection  `json:"blueprint"`
+	Contents  Contents          `json:"contents,omitempty"`
+	Requires  Requires          `json:"requires,omitempty"`
+
+	// Requirements rolls up the secrets and OAuth the app needs with its
+	// default launch selections. Written by Build.
+	Requirements *protocol.CredentialRequirements `json:"requirements,omitempty"`
+	// Files maps every other file in the package to its SHA-256. Written by Build.
+	Files map[string]string `json:"files,omitempty"`
+	// BuiltWith is the Forge version that built the package.
+	BuiltWith string `json:"built_with,omitempty"`
+}
+
+// Listing is what the install review, the catalog and the website show.
+type Listing struct {
+	Name             string   `json:"name"`
+	Tagline          string   `json:"tagline,omitempty"`
+	ShortDescription string   `json:"short_description,omitempty"`
+	Description      string   `json:"description,omitempty"`
+	GreatFor         []string `json:"great_for,omitempty"`
+	Category         string   `json:"category,omitempty"`
+	Tags             []string `json:"tags,omitempty"`
+	// Icon and Screenshots are paths under assets/.
+	Icon        string   `json:"icon,omitempty"`
+	Screenshots []string `json:"screenshots,omitempty"`
+}
+
+// BlueprintSection points at the blueprint and holds its catalog fields.
+type BlueprintSection struct {
+	// Entry is the GuildSpec file in a source folder. Packages always use blueprint.json.
+	Entry          string   `json:"entry,omitempty"`
+	Exposure       string   `json:"exposure,omitempty"`
+	Intro          string   `json:"intro,omitempty"`
+	StarterPrompts []string `json:"starter_prompts,omitempty"`
+	Commands       []string `json:"commands,omitempty"`
+	// AgentIcons maps an agent name to an icon path under assets/.
+	AgentIcons map[string]string `json:"agent_icons,omitempty"`
+}
+
+// Contents names the optional files an app adds, relative to its source folder.
+type Contents struct {
+	Registry string `json:"registry,omitempty"`
+	Profiles string `json:"profiles,omitempty"`
+	Agents   string `json:"agents,omitempty"`
+	Assets   string `json:"assets,omitempty"`
+}
+
+// Requires lists what the app uses but does not ship.
+type Requires struct {
+	Models   []ModelRequirement `json:"models,omitempty"`
+	Platform []string           `json:"platform,omitempty"`
+}
+
+// ModelRequirement asks for a local model by capability, or a specific one by id.
+type ModelRequirement struct {
+	Capability string `json:"capability,omitempty"`
+	ID         string `json:"id,omitempty"`
+}
+
+// Validate checks the fields every manifest needs.
+func (m *Manifest) Validate() error {
+	var problems []string
+	if m.Schema != SchemaVersion {
+		problems = append(problems, fmt.Sprintf("schema must be %d", SchemaVersion))
+	}
+	if !appIDPattern.MatchString(m.ID) {
+		problems = append(problems, fmt.Sprintf("id %q must be reverse-DNS, such as com.example.my-app", m.ID))
+	}
+	if !ValidVersion(m.Version) {
+		problems = append(problems, fmt.Sprintf("version %q must be a semantic version, such as 1.0.0", m.Version))
+	}
+	if strings.TrimSpace(m.Listing.Name) == "" {
+		problems = append(problems, "listing.name is required")
+	}
+	for engine, constraint := range m.Engines {
+		switch engine {
+		case EngineForge, EngineStudio, EngineUIComponents:
+		default:
+			problems = append(problems, fmt.Sprintf("engines.%s is not a known engine (forge, studio, ui_components)", engine))
+			continue
+		}
+		if err := validRange(constraint); err != nil {
+			problems = append(problems, fmt.Sprintf("engines.%s: %v", engine, err))
+		}
+	}
+	switch m.Blueprint.Exposure {
+	case "", "private", "public", "shared", "organization", "organization_and_children":
+	default:
+		problems = append(problems, fmt.Sprintf("blueprint.exposure %q is not a catalog exposure (private, public, shared, organization, organization_and_children)", m.Blueprint.Exposure))
+	}
+	for _, req := range m.Requires.Models {
+		if req.Capability == "" && req.ID == "" {
+			problems = append(problems, "requires.models entries need a capability or an id")
+		}
+	}
+	if len(problems) > 0 {
+		return fmt.Errorf("invalid manifest: %s", strings.Join(problems, "; "))
+	}
+	return nil
+}
+
+// PackageFileName is the conventional file name of the package.
+func (m *Manifest) PackageFileName() string {
+	return m.ID + "-" + strings.TrimPrefix(m.Version, "v") + Extension
+}
+
+// CheckEngine reports whether running (this Forge's version) satisfies the
+// manifest's range for engine. A missing range, or a running version that
+// can't be compared (a "dev" build), passes.
+func (m *Manifest) CheckEngine(engine, running string) error {
+	constraint := strings.TrimSpace(m.Engines[engine])
+	if constraint == "" {
+		return nil
+	}
+	version, ok := runningVersion(running)
+	if !ok {
+		return nil
+	}
+	satisfied, err := checkRange(version, constraint)
+	if err != nil {
+		return err
+	}
+	if !satisfied {
+		return fmt.Errorf("%s needs %s %s, but this is %s", m.ID, engine, constraint, running)
+	}
+	return nil
+}

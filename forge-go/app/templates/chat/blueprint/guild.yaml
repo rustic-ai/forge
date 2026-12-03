@@ -1,0 +1,13 @@
+# The guild spec. Values in {{double braces}} come from the launch form.
+name: __APP_NAME__
+description: A simple assistant you can chat with.
+properties:
+  conversation_history_size: 10
+configuration_schema: !include launch-form.yaml
+configuration:
+  assistant_llm: llm
+  assistant_filesystem: filesystem
+  system_prompt: !code ../prompts/system.md
+agents:
+  - !include agents/assistant.yaml
+routes: !include routes.yaml

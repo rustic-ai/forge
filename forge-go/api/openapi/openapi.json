@@ -1,6 +1,377 @@
 {
   "components": {
     "schemas": {
+      "AppListing": {
+        "type": "object",
+        "title": "AppListing",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "tagline": {
+            "type": "string"
+          },
+          "short_description": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "great_for": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "category": {
+            "type": "string"
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "icon": {
+            "type": "string"
+          },
+          "screenshots": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "AppManifest": {
+        "type": "object",
+        "title": "AppManifest",
+        "required": [
+          "schema",
+          "id",
+          "version",
+          "listing",
+          "blueprint"
+        ],
+        "description": "An app package manifest (manifest.json).",
+        "additionalProperties": true,
+        "properties": {
+          "schema": {
+            "type": "integer"
+          },
+          "id": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          },
+          "publisher": {
+            "type": "string"
+          },
+          "license": {
+            "type": "string"
+          },
+          "listing": {
+            "$ref": "#/components/schemas/AppListing"
+          },
+          "engines": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "blueprint": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "requires": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "requirements": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "files": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "built_with": {
+            "type": "string"
+          }
+        }
+      },
+      "AppEngineCheck": {
+        "type": "object",
+        "title": "AppEngineCheck",
+        "required": [
+          "engine",
+          "required",
+          "checked",
+          "ok"
+        ],
+        "properties": {
+          "engine": {
+            "type": "string"
+          },
+          "required": {
+            "type": "string"
+          },
+          "running": {
+            "type": "string"
+          },
+          "checked": {
+            "type": "boolean"
+          },
+          "ok": {
+            "type": "boolean"
+          },
+          "message": {
+            "type": "string"
+          }
+        }
+      },
+      "AppFilesystemPermission": {
+        "type": "object",
+        "title": "AppFilesystemPermission",
+        "required": [
+          "path",
+          "mode"
+        ],
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "mode": {
+            "type": "string"
+          }
+        }
+      },
+      "AppAgentInfo": {
+        "type": "object",
+        "title": "AppAgentInfo",
+        "required": [
+          "class_name",
+          "source",
+          "network",
+          "filesystem"
+        ],
+        "properties": {
+          "class_name": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "app",
+              "host",
+              "shared"
+            ]
+          },
+          "runtime": {
+            "type": "string"
+          },
+          "package": {
+            "type": "string"
+          },
+          "image": {
+            "type": "string"
+          },
+          "network": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "filesystem": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AppFilesystemPermission"
+            }
+          }
+        }
+      },
+      "AppConflict": {
+        "type": "object",
+        "title": "AppConflict",
+        "required": [
+          "kind",
+          "name",
+          "with"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "agent",
+              "profile"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "with": {
+            "type": "string"
+          }
+        }
+      },
+      "AppInspectResponse": {
+        "type": "object",
+        "title": "AppInspectResponse",
+        "required": [
+          "manifest",
+          "installable",
+          "already_installed",
+          "engines",
+          "requirements",
+          "agents",
+          "conflicts",
+          "errors",
+          "warnings"
+        ],
+        "properties": {
+          "manifest": {
+            "$ref": "#/components/schemas/AppManifest"
+          },
+          "icon": {
+            "type": "string",
+            "description": "The app icon as a data URI."
+          },
+          "installable": {
+            "type": "boolean"
+          },
+          "already_installed": {
+            "type": "boolean"
+          },
+          "installed_blueprint_id": {
+            "type": "string"
+          },
+          "engines": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AppEngineCheck"
+            }
+          },
+          "requirements": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LaunchRequirement"
+            }
+          },
+          "agents": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AppAgentInfo"
+            }
+          },
+          "conflicts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AppConflict"
+            }
+          },
+          "errors": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "AppPackageUpload": {
+        "type": "object",
+        "title": "AppPackageUpload",
+        "required": [
+          "file"
+        ],
+        "properties": {
+          "file": {
+            "type": "string",
+            "format": "binary",
+            "description": "The .rustic package."
+          },
+          "source": {
+            "type": "string",
+            "description": "Where the package came from, such as file, bundled or cli. Install only."
+          },
+          "user_id": {
+            "type": "string",
+            "description": "Owner of the created blueprint. Defaults to the local identity."
+          },
+          "organization_id": {
+            "type": "string",
+            "description": "Organization of the created blueprint. Defaults to the local identity."
+          }
+        }
+      },
+      "AppInstallResult": {
+        "type": "object",
+        "title": "AppInstallResult",
+        "required": [
+          "app_id",
+          "version",
+          "blueprint_id"
+        ],
+        "properties": {
+          "app_id": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          },
+          "blueprint_id": {
+            "type": "string"
+          }
+        }
+      },
+      "InstalledApp": {
+        "type": "object",
+        "title": "InstalledApp",
+        "required": [
+          "app_id",
+          "version",
+          "blueprint_id",
+          "source",
+          "installed_at",
+          "listing",
+          "guild_count"
+        ],
+        "properties": {
+          "app_id": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          },
+          "blueprint_id": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          },
+          "installed_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "listing": {
+            "$ref": "#/components/schemas/AppListing"
+          },
+          "guild_count": {
+            "type": "integer"
+          }
+        }
+      },
       "AddMessageToBoardRequest": {
         "properties": {
           "message_id": {
@@ -3316,6 +3687,234 @@
   },
   "openapi": "3.1.0",
   "paths": {
+    "/catalog/apps/inspect": {
+      "post": {
+        "operationId": "inspectApp",
+        "summary": "Inspect App Package",
+        "description": "Checks a .rustic package and reports what installing it would do. Nothing is written.",
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/AppPackageUpload"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppInspectResponse"
+                }
+              }
+            },
+            "description": "Package inspected"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "description": "The package could not be read"
+          }
+        },
+        "tags": [
+          "apps"
+        ]
+      }
+    },
+    "/catalog/apps": {
+      "get": {
+        "operationId": "listApps",
+        "summary": "List Installed Apps",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/InstalledApp"
+                  }
+                }
+              }
+            },
+            "description": "Installed apps"
+          }
+        },
+        "tags": [
+          "apps"
+        ]
+      },
+      "post": {
+        "operationId": "installApp",
+        "summary": "Install App Package",
+        "description": "Installs a .rustic package: adds its registry entries, profiles and catalog agents, and creates its blueprint.",
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/AppPackageUpload"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppInstallResult"
+                }
+              }
+            },
+            "description": "App installed"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "description": "This version is already installed"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "description": "The package can't be installed"
+          }
+        },
+        "tags": [
+          "apps"
+        ]
+      }
+    },
+    "/catalog/apps/{app_id}/{version}": {
+      "delete": {
+        "operationId": "uninstallApp",
+        "summary": "Uninstall App",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "app_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "version",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "App uninstalled"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "description": "Not installed"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "description": "Guilds still use the app"
+          }
+        },
+        "tags": [
+          "apps"
+        ]
+      }
+    },
+    "/catalog/blueprints/{blueprint_id}/export": {
+      "get": {
+        "operationId": "exportBlueprint",
+        "summary": "Export Blueprint As App Package",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "blueprint_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/zip": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            },
+            "description": "The .rustic package"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "description": "Blueprint not found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "description": "The blueprint can't be exported"
+          }
+        },
+        "tags": [
+          "apps",
+          "blueprints"
+        ]
+      }
+    },
     "/capabilities": {
       "get": {
         "operationId": "getForgeCapabilities",

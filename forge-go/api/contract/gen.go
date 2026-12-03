@@ -14,27 +14,66 @@ import (
 	openapi_types "github.com/oapi-codegen/runtime/types"
 )
 
+// Defines values for AppAgentInfoSource.
+const (
+	AppAgentInfoSourceApp    AppAgentInfoSource = "app"
+	AppAgentInfoSourceHost   AppAgentInfoSource = "host"
+	AppAgentInfoSourceShared AppAgentInfoSource = "shared"
+)
+
+// Valid indicates whether the value is a known member of the AppAgentInfoSource enum.
+func (e AppAgentInfoSource) Valid() bool {
+	switch e {
+	case AppAgentInfoSourceApp:
+		return true
+	case AppAgentInfoSourceHost:
+		return true
+	case AppAgentInfoSourceShared:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for AppConflictKind.
+const (
+	AppConflictKindAgent   AppConflictKind = "agent"
+	AppConflictKindProfile AppConflictKind = "profile"
+)
+
+// Valid indicates whether the value is a known member of the AppConflictKind enum.
+func (e AppConflictKind) Valid() bool {
+	switch e {
+	case AppConflictKindAgent:
+		return true
+	case AppConflictKindProfile:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for BlueprintExposure.
 const (
-	Organization            BlueprintExposure = "organization"
-	OrganizationAndChildren BlueprintExposure = "organization_and_children"
-	Private                 BlueprintExposure = "private"
-	Public                  BlueprintExposure = "public"
-	Shared                  BlueprintExposure = "shared"
+	BlueprintExposureOrganization            BlueprintExposure = "organization"
+	BlueprintExposureOrganizationAndChildren BlueprintExposure = "organization_and_children"
+	BlueprintExposurePrivate                 BlueprintExposure = "private"
+	BlueprintExposurePublic                  BlueprintExposure = "public"
+	BlueprintExposureShared                  BlueprintExposure = "shared"
 )
 
 // Valid indicates whether the value is a known member of the BlueprintExposure enum.
 func (e BlueprintExposure) Valid() bool {
 	switch e {
-	case Organization:
+	case BlueprintExposureOrganization:
 		return true
-	case OrganizationAndChildren:
+	case BlueprintExposureOrganizationAndChildren:
 		return true
-	case Private:
+	case BlueprintExposurePrivate:
 		return true
-	case Public:
+	case BlueprintExposurePublic:
 		return true
-	case Shared:
+	case BlueprintExposureShared:
 		return true
 	default:
 		return false
@@ -265,16 +304,16 @@ func (e LaunchRequirementStatus) Valid() bool {
 
 // Defines values for LaunchRequirementSourceOrigin.
 const (
-	Agent   LaunchRequirementSourceOrigin = "agent"
-	Profile LaunchRequirementSourceOrigin = "profile"
+	LaunchRequirementSourceOriginAgent   LaunchRequirementSourceOrigin = "agent"
+	LaunchRequirementSourceOriginProfile LaunchRequirementSourceOrigin = "profile"
 )
 
 // Valid indicates whether the value is a known member of the LaunchRequirementSourceOrigin enum.
 func (e LaunchRequirementSourceOrigin) Valid() bool {
 	switch e {
-	case Agent:
+	case LaunchRequirementSourceOriginAgent:
 		return true
-	case Profile:
+	case LaunchRequirementSourceOriginProfile:
 		return true
 	default:
 		return false
@@ -596,6 +635,117 @@ type AgentSpecOutput_Predicates_AdditionalProperties struct {
 type AgentTag struct {
 	Id   *string `json:"id,omitempty"`
 	Name *string `json:"name,omitempty"`
+}
+
+// AppAgentInfo defines model for AppAgentInfo.
+type AppAgentInfo struct {
+	ClassName  string                    `json:"class_name"`
+	Filesystem []AppFilesystemPermission `json:"filesystem"`
+	Image      *string                   `json:"image,omitempty"`
+	Network    []string                  `json:"network"`
+	Package    *string                   `json:"package,omitempty"`
+	Runtime    *string                   `json:"runtime,omitempty"`
+	Source     AppAgentInfoSource        `json:"source"`
+}
+
+// AppAgentInfoSource defines model for AppAgentInfo.Source.
+type AppAgentInfoSource string
+
+// AppConflict defines model for AppConflict.
+type AppConflict struct {
+	Kind AppConflictKind `json:"kind"`
+	Name string          `json:"name"`
+	With string          `json:"with"`
+}
+
+// AppConflictKind defines model for AppConflict.Kind.
+type AppConflictKind string
+
+// AppEngineCheck defines model for AppEngineCheck.
+type AppEngineCheck struct {
+	Checked  bool    `json:"checked"`
+	Engine   string  `json:"engine"`
+	Message  *string `json:"message,omitempty"`
+	Ok       bool    `json:"ok"`
+	Required string  `json:"required"`
+	Running  *string `json:"running,omitempty"`
+}
+
+// AppFilesystemPermission defines model for AppFilesystemPermission.
+type AppFilesystemPermission struct {
+	Mode string `json:"mode"`
+	Path string `json:"path"`
+}
+
+// AppInspectResponse defines model for AppInspectResponse.
+type AppInspectResponse struct {
+	Agents           []AppAgentInfo   `json:"agents"`
+	AlreadyInstalled bool             `json:"already_installed"`
+	Conflicts        []AppConflict    `json:"conflicts"`
+	Engines          []AppEngineCheck `json:"engines"`
+	Errors           []string         `json:"errors"`
+
+	// Icon The app icon as a data URI.
+	Icon                 *string `json:"icon,omitempty"`
+	Installable          bool    `json:"installable"`
+	InstalledBlueprintId *string `json:"installed_blueprint_id,omitempty"`
+
+	// Manifest An app package manifest (manifest.json).
+	Manifest     AppManifest         `json:"manifest"`
+	Requirements []LaunchRequirement `json:"requirements"`
+	Warnings     []string            `json:"warnings"`
+}
+
+// AppInstallResult defines model for AppInstallResult.
+type AppInstallResult struct {
+	AppId       string `json:"app_id"`
+	BlueprintId string `json:"blueprint_id"`
+	Version     string `json:"version"`
+}
+
+// AppListing defines model for AppListing.
+type AppListing struct {
+	Category         *string   `json:"category,omitempty"`
+	Description      *string   `json:"description,omitempty"`
+	GreatFor         *[]string `json:"great_for,omitempty"`
+	Icon             *string   `json:"icon,omitempty"`
+	Name             string    `json:"name"`
+	Screenshots      *[]string `json:"screenshots,omitempty"`
+	ShortDescription *string   `json:"short_description,omitempty"`
+	Tagline          *string   `json:"tagline,omitempty"`
+	Tags             *[]string `json:"tags,omitempty"`
+}
+
+// AppManifest An app package manifest (manifest.json).
+type AppManifest struct {
+	Blueprint            map[string]interface{}  `json:"blueprint"`
+	BuiltWith            *string                 `json:"built_with,omitempty"`
+	Engines              *map[string]string      `json:"engines,omitempty"`
+	Files                *map[string]string      `json:"files,omitempty"`
+	Id                   string                  `json:"id"`
+	License              *string                 `json:"license,omitempty"`
+	Listing              AppListing              `json:"listing"`
+	Publisher            *string                 `json:"publisher,omitempty"`
+	Requirements         *map[string]interface{} `json:"requirements,omitempty"`
+	Requires             *map[string]interface{} `json:"requires,omitempty"`
+	Schema               int                     `json:"schema"`
+	Version              string                  `json:"version"`
+	AdditionalProperties map[string]interface{}  `json:"-"`
+}
+
+// AppPackageUpload defines model for AppPackageUpload.
+type AppPackageUpload struct {
+	// File The .rustic package.
+	File openapi_types.File `json:"file"`
+
+	// OrganizationId Organization of the created blueprint. Defaults to the local identity.
+	OrganizationId *string `json:"organization_id,omitempty"`
+
+	// Source Where the package came from, such as file, bundled or cli. Install only.
+	Source *string `json:"source,omitempty"`
+
+	// UserId Owner of the created blueprint. Defaults to the local identity.
+	UserId *string `json:"user_id,omitempty"`
 }
 
 // AuthorizeRequest OAuth authorize request. clientId/clientSecret are required for providers that use static credentials and must be omitted for providers using dynamic client registration.
@@ -957,6 +1107,17 @@ type HandlerEntry struct {
 // IdInfo defines model for IdInfo.
 type IdInfo struct {
 	Id string `json:"id"`
+}
+
+// InstalledApp defines model for InstalledApp.
+type InstalledApp struct {
+	AppId       string     `json:"app_id"`
+	BlueprintId string     `json:"blueprint_id"`
+	GuildCount  int        `json:"guild_count"`
+	InstalledAt time.Time  `json:"installed_at"`
+	Listing     AppListing `json:"listing"`
+	Source      string     `json:"source"`
+	Version     string     `json:"version"`
 }
 
 // JSONataPredicate defines model for JSONataPredicate.
@@ -1908,6 +2069,12 @@ type UploadFileForGuildMultipartRequestBody = BodyUploadFileForGuild
 // RegisterAgentJSONRequestBody defines body for RegisterAgent for application/json ContentType.
 type RegisterAgentJSONRequestBody = AgentEntryInput
 
+// InstallAppMultipartRequestBody defines body for InstallApp for multipart/form-data ContentType.
+type InstallAppMultipartRequestBody = AppPackageUpload
+
+// InspectAppMultipartRequestBody defines body for InspectApp for multipart/form-data ContentType.
+type InspectAppMultipartRequestBody = AppPackageUpload
+
 // CreateBlueprintJSONRequestBody defines body for CreateBlueprint for application/json ContentType.
 type CreateBlueprintJSONRequestBody = BlueprintCreate
 
@@ -1955,6 +2122,231 @@ type CreateOrganizationSecretJSONRequestBody = CreateSecretRequest
 
 // UpdateOrganizationSecretJSONRequestBody defines body for UpdateOrganizationSecret for application/json ContentType.
 type UpdateOrganizationSecretJSONRequestBody = UpdateSecretRequest
+
+// Getter for additional properties for AppManifest. Returns the specified
+// element and whether it was found
+func (a AppManifest) Get(fieldName string) (value interface{}, found bool) {
+	if a.AdditionalProperties != nil {
+		value, found = a.AdditionalProperties[fieldName]
+	}
+	return
+}
+
+// Setter for additional properties for AppManifest
+func (a *AppManifest) Set(fieldName string, value interface{}) {
+	if a.AdditionalProperties == nil {
+		a.AdditionalProperties = make(map[string]interface{})
+	}
+	a.AdditionalProperties[fieldName] = value
+}
+
+// Override default JSON handling for AppManifest to handle AdditionalProperties
+func (a *AppManifest) UnmarshalJSON(b []byte) error {
+	object := make(map[string]json.RawMessage)
+	err := json.Unmarshal(b, &object)
+	if err != nil {
+		return err
+	}
+
+	if raw, found := object["blueprint"]; found {
+		err = json.Unmarshal(raw, &a.Blueprint)
+		if err != nil {
+			return fmt.Errorf("error reading 'blueprint': %w", err)
+		}
+		delete(object, "blueprint")
+	}
+
+	if raw, found := object["built_with"]; found {
+		err = json.Unmarshal(raw, &a.BuiltWith)
+		if err != nil {
+			return fmt.Errorf("error reading 'built_with': %w", err)
+		}
+		delete(object, "built_with")
+	}
+
+	if raw, found := object["engines"]; found {
+		err = json.Unmarshal(raw, &a.Engines)
+		if err != nil {
+			return fmt.Errorf("error reading 'engines': %w", err)
+		}
+		delete(object, "engines")
+	}
+
+	if raw, found := object["files"]; found {
+		err = json.Unmarshal(raw, &a.Files)
+		if err != nil {
+			return fmt.Errorf("error reading 'files': %w", err)
+		}
+		delete(object, "files")
+	}
+
+	if raw, found := object["id"]; found {
+		err = json.Unmarshal(raw, &a.Id)
+		if err != nil {
+			return fmt.Errorf("error reading 'id': %w", err)
+		}
+		delete(object, "id")
+	}
+
+	if raw, found := object["license"]; found {
+		err = json.Unmarshal(raw, &a.License)
+		if err != nil {
+			return fmt.Errorf("error reading 'license': %w", err)
+		}
+		delete(object, "license")
+	}
+
+	if raw, found := object["listing"]; found {
+		err = json.Unmarshal(raw, &a.Listing)
+		if err != nil {
+			return fmt.Errorf("error reading 'listing': %w", err)
+		}
+		delete(object, "listing")
+	}
+
+	if raw, found := object["publisher"]; found {
+		err = json.Unmarshal(raw, &a.Publisher)
+		if err != nil {
+			return fmt.Errorf("error reading 'publisher': %w", err)
+		}
+		delete(object, "publisher")
+	}
+
+	if raw, found := object["requirements"]; found {
+		err = json.Unmarshal(raw, &a.Requirements)
+		if err != nil {
+			return fmt.Errorf("error reading 'requirements': %w", err)
+		}
+		delete(object, "requirements")
+	}
+
+	if raw, found := object["requires"]; found {
+		err = json.Unmarshal(raw, &a.Requires)
+		if err != nil {
+			return fmt.Errorf("error reading 'requires': %w", err)
+		}
+		delete(object, "requires")
+	}
+
+	if raw, found := object["schema"]; found {
+		err = json.Unmarshal(raw, &a.Schema)
+		if err != nil {
+			return fmt.Errorf("error reading 'schema': %w", err)
+		}
+		delete(object, "schema")
+	}
+
+	if raw, found := object["version"]; found {
+		err = json.Unmarshal(raw, &a.Version)
+		if err != nil {
+			return fmt.Errorf("error reading 'version': %w", err)
+		}
+		delete(object, "version")
+	}
+
+	if len(object) != 0 {
+		a.AdditionalProperties = make(map[string]interface{})
+		for fieldName, fieldBuf := range object {
+			var fieldVal interface{}
+			err := json.Unmarshal(fieldBuf, &fieldVal)
+			if err != nil {
+				return fmt.Errorf("error unmarshaling field %s: %w", fieldName, err)
+			}
+			a.AdditionalProperties[fieldName] = fieldVal
+		}
+	}
+	return nil
+}
+
+// Override default JSON handling for AppManifest to handle AdditionalProperties
+func (a AppManifest) MarshalJSON() ([]byte, error) {
+	var err error
+	object := make(map[string]json.RawMessage)
+
+	if a.Blueprint != nil {
+		object["blueprint"], err = json.Marshal(a.Blueprint)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'blueprint': %w", err)
+		}
+	}
+
+	if a.BuiltWith != nil {
+		object["built_with"], err = json.Marshal(a.BuiltWith)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'built_with': %w", err)
+		}
+	}
+
+	if a.Engines != nil {
+		object["engines"], err = json.Marshal(a.Engines)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'engines': %w", err)
+		}
+	}
+
+	if a.Files != nil {
+		object["files"], err = json.Marshal(a.Files)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'files': %w", err)
+		}
+	}
+
+	object["id"], err = json.Marshal(a.Id)
+	if err != nil {
+		return nil, fmt.Errorf("error marshaling 'id': %w", err)
+	}
+
+	if a.License != nil {
+		object["license"], err = json.Marshal(a.License)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'license': %w", err)
+		}
+	}
+
+	object["listing"], err = json.Marshal(a.Listing)
+	if err != nil {
+		return nil, fmt.Errorf("error marshaling 'listing': %w", err)
+	}
+
+	if a.Publisher != nil {
+		object["publisher"], err = json.Marshal(a.Publisher)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'publisher': %w", err)
+		}
+	}
+
+	if a.Requirements != nil {
+		object["requirements"], err = json.Marshal(a.Requirements)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'requirements': %w", err)
+		}
+	}
+
+	if a.Requires != nil {
+		object["requires"], err = json.Marshal(a.Requires)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'requires': %w", err)
+		}
+	}
+
+	object["schema"], err = json.Marshal(a.Schema)
+	if err != nil {
+		return nil, fmt.Errorf("error marshaling 'schema': %w", err)
+	}
+
+	object["version"], err = json.Marshal(a.Version)
+	if err != nil {
+		return nil, fmt.Errorf("error marshaling 'version': %w", err)
+	}
+
+	for fieldName, field := range a.AdditionalProperties {
+		object[fieldName], err = json.Marshal(field)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling '%s': %w", fieldName, err)
+		}
+	}
+	return json.Marshal(object)
+}
 
 // AsJSONataPredicate returns the union data inside the AgentSpecInput_Predicates_AdditionalProperties as a JSONataPredicate
 func (t AgentSpecInput_Predicates_AdditionalProperties) AsJSONataPredicate() (JSONataPredicate, error) {
@@ -2708,6 +3100,18 @@ type ServerInterface interface {
 	// GetAgentByClassName Get Agent
 	// (GET /catalog/agents/{class_name})
 	GetAgentByClassName(c *gin.Context, className string, params GetAgentByClassNameParams)
+	// ListApps List Installed Apps
+	// (GET /catalog/apps)
+	ListApps(c *gin.Context)
+	// InstallApp Install App Package
+	// (POST /catalog/apps)
+	InstallApp(c *gin.Context)
+	// InspectApp Inspect App Package
+	// (POST /catalog/apps/inspect)
+	InspectApp(c *gin.Context)
+	// UninstallApp Uninstall App
+	// (DELETE /catalog/apps/{app_id}/{version})
+	UninstallApp(c *gin.Context, appId string, version string)
 	// ListBlueprints List Blueprints
 	// (GET /catalog/blueprints/)
 	ListBlueprints(c *gin.Context, params ListBlueprintsParams)
@@ -2717,6 +3121,9 @@ type ServerInterface interface {
 	// GetBlueprintById Get Blueprint
 	// (GET /catalog/blueprints/{blueprint_id})
 	GetBlueprintById(c *gin.Context, blueprintId string, params GetBlueprintByIdParams)
+	// ExportBlueprint Export Blueprint As App Package
+	// (GET /catalog/blueprints/{blueprint_id}/export)
+	ExportBlueprint(c *gin.Context, blueprintId string)
 	// LaunchGuildFromBlueprint Launch Guild From Blueprint
 	// (POST /catalog/blueprints/{blueprint_id}/guilds)
 	LaunchGuildFromBlueprint(c *gin.Context, blueprintId string, params LaunchGuildFromBlueprintParams)
@@ -3831,6 +4238,79 @@ func (siw *ServerInterfaceWrapper) GetAgentByClassName(c *gin.Context) {
 	siw.Handler.GetAgentByClassName(c, className, params)
 }
 
+// ListApps operation middleware
+func (siw *ServerInterfaceWrapper) ListApps(c *gin.Context) {
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.ListApps(c)
+}
+
+// InstallApp operation middleware
+func (siw *ServerInterfaceWrapper) InstallApp(c *gin.Context) {
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.InstallApp(c)
+}
+
+// InspectApp operation middleware
+func (siw *ServerInterfaceWrapper) InspectApp(c *gin.Context) {
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.InspectApp(c)
+}
+
+// UninstallApp operation middleware
+func (siw *ServerInterfaceWrapper) UninstallApp(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "app_id" -------------
+	var appId string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "app_id", c.Param("app_id"), &appId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter app_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// ------------- Path parameter "version" -------------
+	var version string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "version", c.Param("version"), &version, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter version: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.UninstallApp(c, appId, version)
+}
+
 // ListBlueprints operation middleware
 func (siw *ServerInterfaceWrapper) ListBlueprints(c *gin.Context) {
 
@@ -3919,6 +4399,31 @@ func (siw *ServerInterfaceWrapper) GetBlueprintById(c *gin.Context) {
 	}
 
 	siw.Handler.GetBlueprintById(c, blueprintId, params)
+}
+
+// ExportBlueprint operation middleware
+func (siw *ServerInterfaceWrapper) ExportBlueprint(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "blueprint_id" -------------
+	var blueprintId string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "blueprint_id", c.Param("blueprint_id"), &blueprintId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter blueprint_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.ExportBlueprint(c, blueprintId)
 }
 
 // LaunchGuildFromBlueprint operation middleware
@@ -5620,9 +6125,14 @@ func RegisterHandlersWithOptions(router gin.IRouter, si ServerInterface, options
 	router.POST(options.BaseURL+"/catalog/agents", wrapper.RegisterAgent)
 	router.GET(options.BaseURL+"/catalog/agents/message_schema/", wrapper.GetMessageSchemaByFormat)
 	router.GET(options.BaseURL+"/catalog/agents/:class_name", wrapper.GetAgentByClassName)
+	router.GET(options.BaseURL+"/catalog/apps", wrapper.ListApps)
+	router.POST(options.BaseURL+"/catalog/apps", wrapper.InstallApp)
+	router.POST(options.BaseURL+"/catalog/apps/inspect", wrapper.InspectApp)
+	router.DELETE(options.BaseURL+"/catalog/apps/:app_id/:version", wrapper.UninstallApp)
 	router.GET(options.BaseURL+"/catalog/blueprints/", wrapper.ListBlueprints)
 	router.POST(options.BaseURL+"/catalog/blueprints/", wrapper.CreateBlueprint)
 	router.GET(options.BaseURL+"/catalog/blueprints/:blueprint_id", wrapper.GetBlueprintById)
+	router.GET(options.BaseURL+"/catalog/blueprints/:blueprint_id/export", wrapper.ExportBlueprint)
 	router.POST(options.BaseURL+"/catalog/blueprints/:blueprint_id/guilds", wrapper.LaunchGuildFromBlueprint)
 	router.POST(options.BaseURL+"/catalog/blueprints/:blueprint_id/guilds/preflight", wrapper.PreflightGuildFromBlueprint)
 	router.POST(options.BaseURL+"/catalog/blueprints/:blueprint_id/guilds/preparations", wrapper.CreateLaunchPreparation)

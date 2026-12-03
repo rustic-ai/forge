@@ -1,0 +1,1 @@
+__APP_NAME__ is a simple assistant you can talk to. Ask questions, draft and rewrite text, or think through an idea. Pick any chat model at launch: a local model runs privately on this computer, or choose a hosted one.

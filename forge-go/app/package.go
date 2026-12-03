@@ -1,0 +1,358 @@
+package app
+
+import (
+	"archive/zip"
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/rustic-ai/forge/forge-go/registry"
+)
+
+// Limits applied when reading a package.
+const (
+	MaxPackageBytes      = 64 << 20
+	maxUncompressedBytes = 256 << 20
+	maxEntries           = 2000
+)
+
+// zipEpoch is the fixed modification time written for every entry, so the
+// same contents always give the same bytes.
+var zipEpoch = time.Date(1980, 1, 1, 0, 0, 0, 0, time.UTC)
+
+// BlueprintDoc is blueprint.json: the resolved GuildSpec and the catalog
+// fields Forge stores with it. It mirrors the blueprint create request.
+type BlueprintDoc struct {
+	Name           string                 `json:"name"`
+	Description    string                 `json:"description"`
+	Version        string                 `json:"version"`
+	Exposure       string                 `json:"exposure,omitempty"`
+	Icon           string                 `json:"icon,omitempty"`
+	IntroMsg       string                 `json:"intro_msg,omitempty"`
+	CategoryName   string                 `json:"category_name,omitempty"`
+	Tags           []string               `json:"tags,omitempty"`
+	Commands       []string               `json:"commands,omitempty"`
+	StarterPrompts []string               `json:"starter_prompts,omitempty"`
+	AgentIcons     map[string]string      `json:"agent_icons,omitempty"`
+	Spec           map[string]interface{} `json:"spec"`
+}
+
+// Package is an app package held in memory.
+type Package struct {
+	Manifest  Manifest
+	Blueprint BlueprintDoc
+	// files holds every file except manifest.json, by package path.
+	files map[string][]byte
+}
+
+// NewPackage assembles a package from its parts and fills in the manifest's
+// file hashes. extra holds the optional files (registry.yaml, profiles.yaml,
+// agents.json and assets/...), keyed by package path.
+func NewPackage(manifest Manifest, blueprint BlueprintDoc, extra map[string][]byte) (*Package, error) {
+	blueprintJSON, err := json.MarshalIndent(blueprint, "", "  ")
+	if err != nil {
+		return nil, fmt.Errorf("encode blueprint: %w", err)
+	}
+	files := map[string][]byte{BlueprintFile: append(blueprintJSON, '\n')}
+	for name, data := range extra {
+		if err := checkPackagePath(name); err != nil {
+			return nil, err
+		}
+		if name == ManifestFile || name == BlueprintFile {
+			return nil, fmt.Errorf("%s is written by the packager", name)
+		}
+		if len(data) == 0 {
+			continue
+		}
+		files[name] = data
+	}
+	manifest.Files = map[string]string{}
+	for name, data := range files {
+		manifest.Files[name] = sha256Hex(data)
+	}
+	if err := manifest.Validate(); err != nil {
+		return nil, err
+	}
+	return &Package{Manifest: manifest, Blueprint: blueprint, files: files}, nil
+}
+
+// File returns a file from the package, or nil.
+func (p *Package) File(name string) []byte {
+	return p.files[name]
+}
+
+// FileNames lists every file except manifest.json, sorted.
+func (p *Package) FileNames() []string {
+	names := make([]string, 0, len(p.files))
+	for name := range p.files {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
+}
+
+// RegistryEntries parses the agent registry entries the app adds.
+func (p *Package) RegistryEntries() ([]registry.AgentRegistryEntry, error) {
+	data := p.files[RegistryFile]
+	if len(data) == 0 {
+		return nil, nil
+	}
+	return registry.ParseEntries(data, RegistryFile)
+}
+
+// Profiles parses the dependency profiles the app adds.
+func (p *Package) Profiles() (map[string]Profile, error) {
+	return ParseProfiles(p.files[ProfilesFile])
+}
+
+// CatalogAgents parses agents.json: catalog agent entries keyed by class name.
+func (p *Package) CatalogAgents() (map[string]json.RawMessage, error) {
+	data := p.files[AgentsFile]
+	if len(data) == 0 {
+		return nil, nil
+	}
+	agents := map[string]json.RawMessage{}
+	if err := json.Unmarshal(data, &agents); err != nil {
+		return nil, fmt.Errorf("parse %s: %w", AgentsFile, err)
+	}
+	return agents, nil
+}
+
+// ManifestJSON returns manifest.json as stored in the package.
+func (p *Package) ManifestJSON() ([]byte, error) {
+	data, err := json.MarshalIndent(p.Manifest, "", "  ")
+	if err != nil {
+		return nil, err
+	}
+	return append(data, '\n'), nil
+}
+
+// Pack writes the package as a zip. The same package always gives the same bytes.
+func (p *Package) Pack() ([]byte, error) {
+	manifestJSON, err := p.ManifestJSON()
+	if err != nil {
+		return nil, err
+	}
+	var buf bytes.Buffer
+	writer := zip.NewWriter(&buf)
+	write := func(name string, data []byte) error {
+		header := &zip.FileHeader{Name: name, Method: zip.Deflate, Modified: zipEpoch}
+		header.SetMode(0o644)
+		w, err := writer.CreateHeader(header)
+		if err != nil {
+			return err
+		}
+		_, err = w.Write(data)
+		return err
+	}
+	if err := write(ManifestFile, manifestJSON); err != nil {
+		return nil, err
+	}
+	for _, name := range p.FileNames() {
+		if err := write(name, p.files[name]); err != nil {
+			return nil, err
+		}
+	}
+	if err := writer.Close(); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+// WriteDir writes manifest.json and every file into dir, which must not exist yet.
+func (p *Package) WriteDir(dir string) error {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	manifestJSON, err := p.ManifestJSON()
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(dir, ManifestFile), manifestJSON, 0o644); err != nil {
+		return err
+	}
+	for _, name := range p.FileNames() {
+		target := filepath.Join(dir, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			return err
+		}
+		if err := os.WriteFile(target, p.files[name], 0o644); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Read opens a package, checks its paths, sizes and hashes, and parses it.
+func Read(data []byte) (*Package, error) {
+	if len(data) > MaxPackageBytes {
+		return nil, fmt.Errorf("package is larger than %d MB", MaxPackageBytes>>20)
+	}
+	reader, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+	if err != nil {
+		return nil, fmt.Errorf("not a %s package: %w", Extension, err)
+	}
+	if len(reader.File) > maxEntries {
+		return nil, fmt.Errorf("package has more than %d files", maxEntries)
+	}
+	files := map[string][]byte{}
+	var total int64
+	for _, entry := range reader.File {
+		if entry.FileInfo().IsDir() {
+			continue
+		}
+		if err := checkPackagePath(entry.Name); err != nil {
+			return nil, err
+		}
+		if !entry.Mode().IsRegular() {
+			return nil, fmt.Errorf("package entry %s is not a regular file", entry.Name)
+		}
+		if _, dup := files[entry.Name]; dup {
+			return nil, fmt.Errorf("package has %s twice", entry.Name)
+		}
+		rc, err := entry.Open()
+		if err != nil {
+			return nil, fmt.Errorf("read %s: %w", entry.Name, err)
+		}
+		content, err := io.ReadAll(io.LimitReader(rc, maxUncompressedBytes-total+1))
+		_ = rc.Close()
+		if err != nil {
+			return nil, fmt.Errorf("read %s: %w", entry.Name, err)
+		}
+		total += int64(len(content))
+		if total > maxUncompressedBytes {
+			return nil, fmt.Errorf("package unpacks to more than %d MB", maxUncompressedBytes>>20)
+		}
+		files[entry.Name] = content
+	}
+
+	return fromFiles(files)
+}
+
+// ReadDir loads a package unpacked by WriteDir, checking it as Read does.
+// Files a host adds beside the package (installed.json) are ignored.
+func ReadDir(dir string) (*Package, error) {
+	files := map[string][]byte{}
+	var total int64
+	err := filepath.WalkDir(dir, func(full string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if entry.IsDir() {
+			return nil
+		}
+		rel, err := filepath.Rel(dir, full)
+		if err != nil {
+			return err
+		}
+		name := filepath.ToSlash(rel)
+		if !strings.Contains(name, "/") && name != ManifestFile && checkPackagePath(name) != nil {
+			return nil // a host file next to the package
+		}
+		if err := checkPackagePath(name); err != nil {
+			return err
+		}
+		if !entry.Type().IsRegular() {
+			return fmt.Errorf("package entry %s is not a regular file", name)
+		}
+		if len(files) >= maxEntries {
+			return fmt.Errorf("package has more than %d files", maxEntries)
+		}
+		content, err := os.ReadFile(full)
+		if err != nil {
+			return err
+		}
+		total += int64(len(content))
+		if total > maxUncompressedBytes {
+			return fmt.Errorf("package unpacks to more than %d MB", maxUncompressedBytes>>20)
+		}
+		files[name] = content
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return fromFiles(files)
+}
+
+// fromFiles parses and verifies a package's files, keyed by package path.
+func fromFiles(files map[string][]byte) (*Package, error) {
+	manifestJSON, ok := files[ManifestFile]
+	if !ok {
+		return nil, fmt.Errorf("package has no %s", ManifestFile)
+	}
+	delete(files, ManifestFile)
+	var manifest Manifest
+	decoder := json.NewDecoder(bytes.NewReader(manifestJSON))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&manifest); err != nil {
+		return nil, fmt.Errorf("parse %s: %w", ManifestFile, err)
+	}
+	if err := manifest.Validate(); err != nil {
+		return nil, err
+	}
+
+	for name, data := range files {
+		want, listed := manifest.Files[name]
+		if !listed {
+			return nil, fmt.Errorf("package file %s is not listed in the manifest", name)
+		}
+		if sha256Hex(data) != want {
+			return nil, fmt.Errorf("package file %s does not match its hash", name)
+		}
+	}
+	for name := range manifest.Files {
+		if _, ok := files[name]; !ok {
+			return nil, fmt.Errorf("package is missing %s", name)
+		}
+	}
+
+	var blueprint BlueprintDoc
+	if err := json.Unmarshal(files[BlueprintFile], &blueprint); err != nil {
+		return nil, fmt.Errorf("parse %s: %w", BlueprintFile, err)
+	}
+	if len(blueprint.Spec) == 0 {
+		return nil, fmt.Errorf("%s has no spec", BlueprintFile)
+	}
+	return &Package{Manifest: manifest, Blueprint: blueprint, files: files}, nil
+}
+
+// checkPackagePath rejects names that could escape the folder a package is
+// unpacked into, and names outside the known layout.
+func checkPackagePath(name string) error {
+	if name == "" || strings.Contains(name, "\\") || strings.HasPrefix(name, "/") || strings.Contains(name, "\x00") {
+		return fmt.Errorf("invalid package path %q", name)
+	}
+	clean := path.Clean(name)
+	if clean != name || clean == "." || strings.HasPrefix(clean, "../") || clean == ".." {
+		return fmt.Errorf("invalid package path %q", name)
+	}
+	for _, part := range strings.Split(clean, "/") {
+		if part == ".." || strings.HasPrefix(part, ".") {
+			return fmt.Errorf("invalid package path %q", name)
+		}
+	}
+	switch clean {
+	case ManifestFile, BlueprintFile, RegistryFile, ProfilesFile, AgentsFile:
+		return nil
+	}
+	if strings.HasPrefix(clean, AssetsDir) && len(clean) > len(AssetsDir) {
+		return nil
+	}
+	return fmt.Errorf("unexpected package file %q", name)
+}
+
+func sha256Hex(data []byte) string {
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
+}
