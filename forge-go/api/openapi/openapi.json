@@ -103,6 +103,15 @@
           },
           "built_with": {
             "type": "string"
+          },
+          "locks": {
+            "type": "object",
+            "additionalProperties": true,
+            "description": "Locked Python environments: python, platform and environments (agent class to lock file)."
+          },
+          "sbom": {
+            "type": "string",
+            "description": "Path of the package's CycloneDX SBOM."
           }
         }
       },
@@ -232,7 +241,9 @@
           "agents",
           "conflicts",
           "errors",
-          "warnings"
+          "warnings",
+          "trust",
+          "trust_mode"
         ],
         "properties": {
           "manifest": {
@@ -286,6 +297,24 @@
             "items": {
               "type": "string"
             }
+          },
+          "trust": {
+            "$ref": "#/components/schemas/AppTrust"
+          },
+          "trust_mode": {
+            "type": "string",
+            "enum": [
+              "warn",
+              "signed",
+              "trusted"
+            ],
+            "description": "The app trust policy the server applied."
+          },
+          "software": {
+            "$ref": "#/components/schemas/AppSoftwareSummary"
+          },
+          "vulnerabilities": {
+            "$ref": "#/components/schemas/AppVulnerabilities"
           }
         }
       },
@@ -369,6 +398,302 @@
           },
           "guild_count": {
             "type": "integer"
+          },
+          "signer": {
+            "$ref": "#/components/schemas/AppInstallSigner"
+          }
+        }
+      },
+      "AppInstallSigner": {
+        "type": "object",
+        "title": "AppInstallSigner",
+        "required": [
+          "type"
+        ],
+        "description": "Who signed an installed app, recorded at install.",
+        "properties": {
+          "type": {
+            "type": "string"
+          },
+          "display": {
+            "type": "string"
+          },
+          "trust_status": {
+            "type": "string"
+          },
+          "publisher": {
+            "type": "string"
+          }
+        }
+      },
+      "AppSigner": {
+        "type": "object",
+        "title": "AppSigner",
+        "required": [
+          "type",
+          "identity",
+          "display"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "description": "ed25519 or sigstore."
+          },
+          "identity": {
+            "type": "string",
+            "description": "Key fingerprint, or issuer|subject for Sigstore."
+          },
+          "display": {
+            "type": "string"
+          },
+          "issuer": {
+            "type": "string"
+          },
+          "subject": {
+            "type": "string"
+          },
+          "public_key": {
+            "type": "string"
+          }
+        }
+      },
+      "AppSignatureCheck": {
+        "type": "object",
+        "title": "AppSignatureCheck",
+        "required": [
+          "file",
+          "type"
+        ],
+        "properties": {
+          "file": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string"
+          },
+          "signer": {
+            "$ref": "#/components/schemas/AppSigner"
+          },
+          "error": {
+            "type": "string"
+          },
+          "unchecked": {
+            "type": "boolean"
+          },
+          "unknown": {
+            "type": "boolean"
+          }
+        }
+      },
+      "AppTrust": {
+        "type": "object",
+        "title": "AppTrust",
+        "required": [
+          "status",
+          "pin_changed"
+        ],
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "verified",
+              "unverified",
+              "unsigned",
+              "invalid"
+            ]
+          },
+          "publisher": {
+            "type": "string",
+            "description": "From the trust source, never from the manifest."
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "trust_store",
+              "domain",
+              "pin"
+            ]
+          },
+          "signer": {
+            "$ref": "#/components/schemas/AppSigner"
+          },
+          "pin_changed": {
+            "type": "boolean"
+          },
+          "problem": {
+            "type": "string"
+          },
+          "signatures": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AppSignatureCheck"
+            }
+          }
+        }
+      },
+      "AppSoftwarePackage": {
+        "type": "object",
+        "title": "AppSoftwarePackage",
+        "required": [
+          "name",
+          "version",
+          "purl"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          },
+          "license": {
+            "type": "string"
+          },
+          "purl": {
+            "type": "string"
+          },
+          "from_host": {
+            "type": "boolean"
+          }
+        }
+      },
+      "AppSoftwareAgent": {
+        "type": "object",
+        "title": "AppSoftwareAgent",
+        "required": [
+          "class_name",
+          "packages"
+        ],
+        "properties": {
+          "class_name": {
+            "type": "string"
+          },
+          "packages": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AppSoftwarePackage"
+            }
+          }
+        }
+      },
+      "AppSoftwareSummary": {
+        "type": "object",
+        "title": "AppSoftwareSummary",
+        "required": [
+          "packages",
+          "host_provided",
+          "agents"
+        ],
+        "description": "A summary of the package's SBOM.",
+        "properties": {
+          "packages": {
+            "type": "integer"
+          },
+          "host_provided": {
+            "type": "integer"
+          },
+          "agents": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AppSoftwareAgent"
+            }
+          },
+          "images": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "AppVulnerability": {
+        "type": "object",
+        "title": "AppVulnerability",
+        "required": [
+          "id",
+          "package",
+          "version",
+          "severity",
+          "url"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "package": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          },
+          "severity": {
+            "type": "string",
+            "enum": [
+              "critical",
+              "high",
+              "medium",
+              "low",
+              "unknown"
+            ]
+          },
+          "summary": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          },
+          "aliases": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "AppVulnerabilities": {
+        "type": "object",
+        "title": "AppVulnerabilities",
+        "required": [
+          "status",
+          "checked",
+          "counts",
+          "items"
+        ],
+        "description": "Known advisories for the SBOM's Python packages, from OSV. Informational only.",
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "ok",
+              "found",
+              "unavailable",
+              "off"
+            ]
+          },
+          "checked": {
+            "type": "integer"
+          },
+          "counts": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "integer"
+            }
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AppVulnerability"
+            }
+          },
+          "truncated": {
+            "type": "boolean"
+          },
+          "problem": {
+            "type": "string"
+          },
+          "checked_at": {
+            "type": "string",
+            "format": "date-time"
           }
         }
       },
@@ -5100,6 +5425,47 @@
           }
         },
         "summary": "Relaunch Guild"
+      }
+    },
+    "/api/guilds/{guild_id}/sbom": {
+      "get": {
+        "operationId": "getGuildSBOM",
+        "summary": "Get Guild Runtime SBOM",
+        "description": "A CycloneDX SBOM of what the guild's locked agents run on this node, from their built environments. Agents that aren't locked are listed in the metadata properties.",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "guild_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "description": "CycloneDX 1.5 JSON"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "description": "Guild not found"
+          }
+        }
       }
     },
     "/api/guilds/{guild_id}/{user_id}/messages": {

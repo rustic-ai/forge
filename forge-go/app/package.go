@@ -12,6 +12,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -51,8 +52,14 @@ type BlueprintDoc struct {
 type Package struct {
 	Manifest  Manifest
 	Blueprint BlueprintDoc
-	// files holds every file except manifest.json, by package path.
+	// files holds every file except manifest.json and signatures, by package path.
 	files map[string][]byte
+	// signatures holds signatures/*.json by package path. They sign
+	// manifest.json and are not listed in it.
+	signatures map[string][]byte
+	// manifestRaw is manifest.json exactly as read. Signatures cover these
+	// bytes, so a package that was read is written back with them unchanged.
+	manifestRaw []byte
 }
 
 // NewPackage assembles a package from its parts and fills in the manifest's
@@ -128,8 +135,12 @@ func (p *Package) CatalogAgents() (map[string]json.RawMessage, error) {
 	return agents, nil
 }
 
-// ManifestJSON returns manifest.json as stored in the package.
+// ManifestJSON returns manifest.json as stored in the package: the bytes it
+// was read with, or the encoded Manifest for a package built in memory.
 func (p *Package) ManifestJSON() ([]byte, error) {
+	if p.manifestRaw != nil {
+		return append([]byte(nil), p.manifestRaw...), nil
+	}
 	data, err := json.MarshalIndent(p.Manifest, "", "  ")
 	if err != nil {
 		return nil, err
@@ -163,6 +174,11 @@ func (p *Package) Pack() ([]byte, error) {
 			return nil, err
 		}
 	}
+	for _, name := range p.SignatureNames() {
+		if err := write(name, p.signatures[name]); err != nil {
+			return nil, err
+		}
+	}
 	if err := writer.Close(); err != nil {
 		return nil, err
 	}
@@ -181,16 +197,70 @@ func (p *Package) WriteDir(dir string) error {
 	if err := os.WriteFile(filepath.Join(dir, ManifestFile), manifestJSON, 0o644); err != nil {
 		return err
 	}
-	for _, name := range p.FileNames() {
+	write := func(name string, data []byte) error {
 		target := filepath.Join(dir, filepath.FromSlash(name))
 		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 			return err
 		}
-		if err := os.WriteFile(target, p.files[name], 0o644); err != nil {
+		return os.WriteFile(target, data, 0o644)
+	}
+	for _, name := range p.FileNames() {
+		if err := write(name, p.files[name]); err != nil {
+			return err
+		}
+	}
+	for _, name := range p.SignatureNames() {
+		if err := write(name, p.signatures[name]); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// SignatureNames lists the package's signature files, sorted.
+func (p *Package) SignatureNames() []string {
+	names := make([]string, 0, len(p.signatures))
+	for name := range p.signatures {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
+}
+
+// Signature returns a signature file by package path, or nil.
+func (p *Package) Signature(name string) []byte {
+	return p.signatures[name]
+}
+
+// AddSignature adds a signature file under signatures/ and returns its
+// package path. The manifest is frozen first, so the signature stays valid
+// when the package is written.
+func (p *Package) AddSignature(kind string, data []byte) (string, error) {
+	if !signatureKindPattern.MatchString(kind) {
+		return "", fmt.Errorf("invalid signature type %q", kind)
+	}
+	if p.manifestRaw == nil {
+		raw, err := p.ManifestJSON()
+		if err != nil {
+			return "", err
+		}
+		p.manifestRaw = raw
+	}
+	if p.signatures == nil {
+		p.signatures = map[string][]byte{}
+	}
+	for i := 1; ; i++ {
+		name := fmt.Sprintf("%s%s-%d.json", SignaturesDir, kind, i)
+		if _, taken := p.signatures[name]; !taken {
+			p.signatures[name] = append([]byte(nil), data...)
+			return name, nil
+		}
+	}
+}
+
+// RemoveSignatures drops every signature.
+func (p *Package) RemoveSignatures() {
+	p.signatures = nil
 }
 
 // Read opens a package, checks its paths, sizes and hashes, and parses it.
@@ -292,6 +362,13 @@ func fromFiles(files map[string][]byte) (*Package, error) {
 		return nil, fmt.Errorf("package has no %s", ManifestFile)
 	}
 	delete(files, ManifestFile)
+	signatures := map[string][]byte{}
+	for name, data := range files {
+		if strings.HasPrefix(name, SignaturesDir) {
+			signatures[name] = data
+			delete(files, name)
+		}
+	}
 	var manifest Manifest
 	decoder := json.NewDecoder(bytes.NewReader(manifestJSON))
 	decoder.DisallowUnknownFields()
@@ -324,7 +401,13 @@ func fromFiles(files map[string][]byte) (*Package, error) {
 	if len(blueprint.Spec) == 0 {
 		return nil, fmt.Errorf("%s has no spec", BlueprintFile)
 	}
-	return &Package{Manifest: manifest, Blueprint: blueprint, files: files}, nil
+	if err := checkManifestFiles(&manifest, files); err != nil {
+		return nil, err
+	}
+	if len(signatures) == 0 {
+		signatures = nil
+	}
+	return &Package{Manifest: manifest, Blueprint: blueprint, files: files, signatures: signatures, manifestRaw: manifestJSON}, nil
 }
 
 // checkPackagePath rejects names that could escape the folder a package is
@@ -343,13 +426,50 @@ func checkPackagePath(name string) error {
 		}
 	}
 	switch clean {
-	case ManifestFile, BlueprintFile, RegistryFile, ProfilesFile, AgentsFile:
+	case ManifestFile, BlueprintFile, RegistryFile, ProfilesFile, AgentsFile, SBOMFile:
+		return nil
+	}
+	if rest, ok := strings.CutPrefix(clean, LocksDir); ok && lockFilePattern.MatchString(rest) {
+		return nil
+	}
+	if rest, ok := strings.CutPrefix(clean, SignaturesDir); ok && signatureFilePattern.MatchString(rest) {
 		return nil
 	}
 	if strings.HasPrefix(clean, AssetsDir) && len(clean) > len(AssetsDir) {
 		return nil
 	}
 	return fmt.Errorf("unexpected package file %q", name)
+}
+
+// Names allowed for lock and signature files: one level, no dots but the extension.
+var (
+	lockFilePattern      = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*\.txt$`)
+	signatureFilePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*\.json$`)
+	signatureKindPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9]*$`)
+)
+
+// checkManifestFiles checks that the files the manifest names for locks and
+// the SBOM are in the package (and so covered by its hashes).
+func checkManifestFiles(manifest *Manifest, files map[string][]byte) error {
+	if manifest.SBOM != "" {
+		if manifest.SBOM != SBOMFile {
+			return fmt.Errorf("manifest sbom must be %s", SBOMFile)
+		}
+		if _, ok := files[SBOMFile]; !ok {
+			return fmt.Errorf("package is missing %s", SBOMFile)
+		}
+	}
+	if manifest.Locks != nil {
+		for class, name := range manifest.Locks.Environments {
+			if !strings.HasPrefix(name, LocksDir) || checkPackagePath(name) != nil {
+				return fmt.Errorf("lock for %s has an invalid path %q", class, name)
+			}
+			if _, ok := files[name]; !ok {
+				return fmt.Errorf("package is missing %s", name)
+			}
+		}
+	}
+	return nil
 }
 
 func sha256Hex(data []byte) string {

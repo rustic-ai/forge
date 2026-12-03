@@ -15,6 +15,7 @@ import (
 )
 
 var (
+	serverAppTrustMode            string
 	serverDB                      string
 	serverRedis                   string
 	serverNATS                    string
@@ -83,6 +84,8 @@ func init() {
 	ServerCmd.Flags().StringVar(&serverTelemetrySQLiteDB, "otel-sqlite-db-path", "", "Path to sqlite-otel SQLite database file")
 	ServerCmd.Flags().IntVar(&serverTelemetrySQLitePort, "otel-sqlite-port", 4318, "Port for sqlite-otel OTLP/HTTP listener")
 
+	ServerCmd.Flags().StringVar(&serverAppTrustMode, "app-trust-mode", "", `Which app packages to install and how strictly to hold locked environments: "warn" (default), "signed" or "trusted" (default $FORGE_APP_TRUST_MODE)`)
+
 	RootCmd.AddCommand(ServerCmd)
 }
 
@@ -93,6 +96,9 @@ var ServerCmd = &cobra.Command{
 	PreRunE: func(cmd *cobra.Command, _ []string) error {
 		if serverMaxFileUploadBytes <= 0 {
 			return fmt.Errorf("--max-file-upload-bytes must be positive")
+		}
+		if err := applyAppTrustMode(serverAppTrustMode); err != nil {
+			return err
 		}
 		return validateSecretProviderFlag(cmd, serverSecretProviders)
 	},

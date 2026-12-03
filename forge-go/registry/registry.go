@@ -384,12 +384,31 @@ func ResolveCommand(entry *AgentRegistryEntry, extraDeps []string) []string {
 // DependencyRequirements returns the Python packages represented by the
 // existing uvx command contract without changing that launch contract.
 func DependencyRequirements(entry *AgentRegistryEntry, extraDeps []string) []string {
-	forgePkg := forgePythonPackage()
-	requirements := []string{forgePkg, "rusticai-core"}
+	requirements := PlatformRequirements()
 	requirements = append(requirements, entry.WithDependencies...)
 	if envDeps := os.Getenv("FORGE_EXTRA_DEPS"); envDeps != "" {
 		requirements = appendDependencyValues(requirements, envDeps)
 	}
+	return appendAgentRequirements(requirements, entry, extraDeps)
+}
+
+// PlatformRequirements lists the Python packages the host provides to every
+// agent: the Forge runner and rustic-ai core.
+func PlatformRequirements() []string {
+	return []string{forgePythonPackage(), "rusticai-core"}
+}
+
+// AgentRequirements lists what an agent's environment needs from its own
+// definition: the platform packages, the registry entry's packages and the
+// spec's extra dependencies. Unlike DependencyRequirements it leaves out the
+// host's FORGE_EXTRA_DEPS, so it describes the agent, not this host.
+func AgentRequirements(entry *AgentRegistryEntry, extraDeps []string) []string {
+	requirements := PlatformRequirements()
+	requirements = append(requirements, entry.WithDependencies...)
+	return appendAgentRequirements(requirements, entry, extraDeps)
+}
+
+func appendAgentRequirements(requirements []string, entry *AgentRegistryEntry, extraDeps []string) []string {
 	for _, dependency := range extraDeps {
 		requirements = appendDependencyValues(requirements, dependency)
 	}

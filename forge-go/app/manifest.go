@@ -29,6 +29,13 @@ const (
 	ProfilesFile  = "profiles.yaml"
 	AgentsFile    = "agents.json"
 	AssetsDir     = "assets/"
+	// LocksDir holds one requirements file per agent environment, pinned
+	// with hashes. SBOMFile is the CycloneDX SBOM generated from them.
+	LocksDir = "locks/"
+	SBOMFile = "sbom.cdx.json"
+	// SignaturesDir holds signatures over manifest.json. They are the only
+	// files the manifest does not list.
+	SignaturesDir = "signatures/"
 	// SourceManifestFile is the manifest in an app's source folder.
 	SourceManifestFile = "rustic-app.yaml"
 )
@@ -63,6 +70,22 @@ type Manifest struct {
 	Files map[string]string `json:"files,omitempty"`
 	// BuiltWith is the Forge version that built the package.
 	BuiltWith string `json:"built_with,omitempty"`
+	// Locks names the lock file of each agent environment. Written by Build.
+	Locks *LockSet `json:"locks,omitempty"`
+	// SBOM is the package path of the CycloneDX SBOM. Written by Build.
+	SBOM string `json:"sbom,omitempty"`
+}
+
+// LockSet records how the app's Python packages were locked.
+type LockSet struct {
+	// Python is the interpreter version the locks were resolved for.
+	Python string `json:"python"`
+	// Platform lists the host-provided requirements the locks were resolved
+	// against (rusticai-forge, rusticai-core). Locks leave these packages
+	// out: the host installs them.
+	Platform []string `json:"platform"`
+	// Environments maps an agent class name to its lock file under locks/.
+	Environments map[string]string `json:"environments"`
 }
 
 // Listing is what the install review, the catalog and the website show.

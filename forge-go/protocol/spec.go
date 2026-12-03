@@ -778,9 +778,15 @@ type AgentSpec struct {
 	// This is a Forge extension: rustic-ai core's AgentSpec ignores unknown keys, so the
 	// field is dropped when a spec round-trips through the Python guild manager. Forge
 	// re-attaches it from the guild store when handling a spawn request.
-	ForgeExtraDeps []string     `json:"forge_extra_deps,omitempty"`
-	Resources      ResourceSpec `json:"resources,omitempty"`
-	QOS            QOSSpec      `json:"qos,omitempty"`
+	ForgeExtraDeps []string `json:"forge_extra_deps,omitempty"`
+	// ForgeLock pins this agent's Python packages to a lock file from the
+	// installed app package the guild was launched from. Forge builds the
+	// agent's environment from it instead of resolving packages at launch.
+	// Like ForgeExtraDeps it is a Forge extension, re-attached from the
+	// guild store when handling a spawn request.
+	ForgeLock *AgentLock   `json:"forge_lock,omitempty"`
+	Resources ResourceSpec `json:"resources,omitempty"`
+	QOS       QOSSpec      `json:"qos,omitempty"`
 }
 
 func NewAgentSpec() AgentSpec {
@@ -839,6 +845,17 @@ func (a *AgentSpec) Normalize() {
 	}
 	a.Resources.Normalize()
 	a.QOS.Normalize()
+}
+
+// AgentLock names a lock file inside an installed app package.
+type AgentLock struct {
+	// App and Version identify the installed package (FORGE_HOME/apps/<app>/<version>).
+	App     string `json:"app"`
+	Version string `json:"version"`
+	// File is the lock's path inside the package, such as locks/llm-agent.txt.
+	File string `json:"file"`
+	// SHA256 is the lock file's hash from the package manifest.
+	SHA256 string `json:"sha256"`
 }
 
 // Validate checks the AgentSpec for correctness.

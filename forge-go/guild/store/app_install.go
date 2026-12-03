@@ -21,6 +21,16 @@ type AppInstall struct {
 	// CreatedAgentClasses lists the catalog agent rows this install added, so
 	// uninstall removes only those.
 	CreatedAgentClasses JSONBStringList `gorm:"type:jsonb" json:"created_agent_classes"`
+
+	// SignerType and SignerIdentity pin who signed this install; later
+	// versions of the app id are compared against them. Empty when unsigned.
+	SignerType     string `json:"signer_type,omitempty"`
+	SignerIdentity string `json:"signer_identity,omitempty"`
+	// SignerDisplay is the signer as people see it (an email, a workflow).
+	SignerDisplay string `json:"signer_display,omitempty"`
+	// TrustStatus and Publisher are the trust result at install time.
+	TrustStatus string `json:"trust_status,omitempty"`
+	Publisher   string `json:"publisher,omitempty"`
 }
 
 func (AppInstall) TableName() string {

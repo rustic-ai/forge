@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -16,6 +17,7 @@ import (
 	"time"
 
 	"github.com/rustic-ai/forge/forge-go/app"
+	"github.com/rustic-ai/forge/forge-go/app/signing"
 	"github.com/rustic-ai/forge/forge-go/applayers"
 	"github.com/rustic-ai/forge/forge-go/guild/store"
 	"github.com/rustic-ai/forge/forge-go/registry"
@@ -63,6 +65,23 @@ type AppInspectResponse struct {
 	Conflicts            []app.Conflict      `json:"conflicts"`
 	Errors               []string            `json:"errors"`
 	Warnings             []string            `json:"warnings"`
+	// Trust says who signed the package and whether to believe them.
+	Trust signing.TrustResult `json:"trust"`
+	// TrustMode is the app trust policy the server applied.
+	TrustMode string `json:"trust_mode"`
+	// Software summarises the package's SBOM; nil when it has none.
+	Software *app.SBOMSummary `json:"software,omitempty"`
+	// Vulnerabilities are known advisories for the SBOM's Python packages,
+	// from OSV. Informational only; nil when the package has no SBOM.
+	Vulnerabilities *app.VulnerabilityReport `json:"vulnerabilities,omitempty"`
+}
+
+// AppSigner is who signed an installed app, as recorded at install.
+type AppSigner struct {
+	Type        string `json:"type"`
+	Display     string `json:"display,omitempty"`
+	TrustStatus string `json:"trust_status,omitempty"`
+	Publisher   string `json:"publisher,omitempty"`
 }
 
 // AppInstallResponse describes an installed app.
@@ -74,6 +93,8 @@ type AppInstallResponse struct {
 	InstalledAt time.Time   `json:"installed_at"`
 	Listing     app.Listing `json:"listing"`
 	GuildCount  int64       `json:"guild_count"`
+	// Signer is nil for unsigned installs.
+	Signer *AppSigner `json:"signer,omitempty"`
 }
 
 func (s *Server) registerAppRoutes(mux *http.ServeMux) {
@@ -158,7 +179,61 @@ func (s *Server) installIdentity(r *http.Request) (userID, orgID string) {
 	return userID, orgID
 }
 
-func (s *Server) inspectPackage(pkg *app.Package, orgID string) (AppInspectResponse, error) {
+// installedPin returns the signer pinned by the most recent install of appID.
+func (s *Server) installedPin(appID string) (*signing.Pin, error) {
+	installs, err := s.store.ListAppInstalls()
+	if err != nil {
+		return nil, err
+	}
+	var latest *store.AppInstall
+	for i := range installs {
+		if installs[i].AppID != appID {
+			continue
+		}
+		if latest == nil || installs[i].InstalledAt.After(latest.InstalledAt) {
+			latest = &installs[i]
+		}
+	}
+	if latest == nil {
+		return nil, nil
+	}
+	// An unsigned install pins nothing.
+	if latest.SignerIdentity == "" {
+		return nil, nil
+	}
+	return &signing.Pin{Type: latest.SignerType, Identity: latest.SignerIdentity}, nil
+}
+
+// packageTrust verifies a package's signatures and decides trust.
+func (s *Server) packageTrust(ctx context.Context, pkg *app.Package) (signing.TrustResult, []string, error) {
+	var warnings []string
+	evaluator, err := signing.NewEvaluator()
+	if err != nil {
+		warnings = append(warnings, fmt.Sprintf("The trusted publishers file couldn't be read, so no publisher is trusted: %v", err))
+		evaluator = &signing.Evaluator{Store: &signing.TrustStore{}}
+	}
+	manifest, err := pkg.ManifestJSON()
+	if err != nil {
+		return signing.TrustResult{}, warnings, err
+	}
+	signatures := map[string][]byte{}
+	for _, name := range pkg.SignatureNames() {
+		signatures[name] = pkg.Signature(name)
+	}
+	pin, err := s.installedPin(pkg.Manifest.ID)
+	if err != nil {
+		return signing.TrustResult{}, warnings, err
+	}
+	result := evaluator.Evaluate(ctx, pkg.Manifest.ID, manifest, signatures, pin)
+	for _, checked := range result.Signatures {
+		if checked.Unknown {
+			warnings = append(warnings, fmt.Sprintf("%s has a signature type this Forge doesn't know (%s); it was ignored.", checked.File, checked.Type))
+		}
+	}
+	return result, warnings, nil
+}
+
+func (s *Server) inspectPackage(ctx context.Context, pkg *app.Package, orgID, source string) (AppInspectResponse, error) {
 	host, warnings := appHost()
 	report := app.Check(pkg, host)
 	resp := AppInspectResponse{
@@ -256,7 +331,34 @@ func (s *Server) inspectPackage(pkg *app.Package, orgID string) (AppInspectRespo
 	} else if !errors.Is(err, store.ErrNotFound) {
 		return resp, err
 	}
-	resp.Installable = report.OK() && compatible && !resp.AlreadyInstalled
+
+	trust, trustWarnings, err := s.packageTrust(ctx, pkg)
+	if err != nil {
+		return resp, err
+	}
+	resp.Trust = trust
+	resp.TrustMode = registry.AppTrustMode()
+	resp.Warnings = append(resp.Warnings, trustWarnings...)
+	trusted := true
+	if err := signing.CheckPolicy(resp.TrustMode, trust, source == "bundled"); err != nil {
+		resp.Errors = append(resp.Errors, err.Error())
+		trusted = false
+	} else if trust.PinChanged {
+		resp.Warnings = append(resp.Warnings, "This version is signed by someone else than the installed version.")
+	}
+
+	if bom, err := pkg.ReadSBOM(); err != nil {
+		resp.Warnings = append(resp.Warnings, fmt.Sprintf("The package's SBOM couldn't be read: %v", err))
+	} else if bom != nil {
+		resp.Software = app.SummarizeSBOM(bom)
+		if app.OSVCheckEnabled() {
+			resp.Vulnerabilities = app.NewOSVClient().Check(ctx, app.PackageURLs(bom))
+		} else {
+			resp.Vulnerabilities = &app.VulnerabilityReport{Status: app.VulnStatusOff, Counts: map[string]int{}, Items: []app.Vulnerability{}}
+		}
+	}
+
+	resp.Installable = report.OK() && compatible && trusted && !resp.AlreadyInstalled
 	return resp, nil
 }
 
@@ -268,7 +370,7 @@ func (s *Server) handleInspectApp() http.HandlerFunc {
 			return
 		}
 		_, orgID := s.installIdentity(r)
-		resp, err := s.inspectPackage(pkg, orgID)
+		resp, err := s.inspectPackage(r.Context(), pkg, orgID, strings.TrimSpace(r.FormValue("source")))
 		if err != nil {
 			ReplyError(w, http.StatusInternalServerError, err.Error())
 			return
@@ -538,7 +640,7 @@ func (s *Server) handleInstallApp() http.HandlerFunc {
 			source = "file"
 		}
 
-		inspection, err := s.inspectPackage(pkg, orgID)
+		inspection, err := s.inspectPackage(r.Context(), pkg, orgID, source)
 		if err != nil {
 			ReplyError(w, http.StatusInternalServerError, err.Error())
 			return
@@ -599,6 +701,11 @@ func (s *Server) handleInstallApp() http.HandlerFunc {
 			Manifest:            manifest,
 			Source:              source,
 			CreatedAgentClasses: store.JSONBStringList(created),
+			TrustStatus:         inspection.Trust.Status,
+			Publisher:           inspection.Trust.Publisher,
+		}
+		if signer := inspection.Trust.Signer; signer != nil {
+			install.SignerType, install.SignerIdentity, install.SignerDisplay = signer.Type, signer.Identity, signer.Display
 		}
 		if err := s.store.CreateAppInstall(install); err != nil {
 			fail(http.StatusInternalServerError, fmt.Errorf("record install: %w", err))
@@ -611,6 +718,13 @@ func (s *Server) handleInstallApp() http.HandlerFunc {
 			"blueprint_id": blueprintID,
 		})
 	}
+}
+
+func installSigner(install store.AppInstall) *AppSigner {
+	if install.SignerType == "" {
+		return nil
+	}
+	return &AppSigner{Type: install.SignerType, Display: install.SignerDisplay, TrustStatus: install.TrustStatus, Publisher: install.Publisher}
 }
 
 func listingFromManifest(manifest store.JSONB) app.Listing {
@@ -648,6 +762,7 @@ func (s *Server) handleListApps() http.HandlerFunc {
 				InstalledAt: install.InstalledAt,
 				Listing:     listingFromManifest(install.Manifest),
 				GuildCount:  count,
+				Signer:      installSigner(install),
 			})
 		}
 		ReplyJSON(w, http.StatusOK, resp)

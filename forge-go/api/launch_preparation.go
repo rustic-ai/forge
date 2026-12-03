@@ -16,6 +16,7 @@ import (
 	"github.com/rustic-ai/forge/forge-go/control"
 	"github.com/rustic-ai/forge/forge-go/guild"
 	"github.com/rustic-ai/forge/forge-go/guild/store"
+	"github.com/rustic-ai/forge/forge-go/lockedenv"
 	"github.com/rustic-ai/forge/forge-go/protocol"
 	"github.com/rustic-ai/forge/forge-go/registry"
 	"github.com/rustic-ai/forge/forge-go/scheduler"
@@ -211,7 +212,10 @@ func (s *Server) createPreparationRecord(blueprintID string, req LaunchGuildFrom
 			return nil, false, lookupErr
 		}
 		key := ""
-		if entry.Runtime == registry.RuntimeUVX {
+		if entry.Runtime == registry.RuntimeUVX && agentSpec.ForgeLock != nil {
+			// Locked agents share an environment per lock, not per requirement list.
+			key = nodeID + ":locked:" + lockedenv.Key(agentSpec.ForgeLock)
+		} else if entry.Runtime == registry.RuntimeUVX {
 			requirements := registry.DependencyRequirements(entry, agentSpec.ForgeExtraDeps)
 			sort.Strings(requirements)
 			sum := sha256.Sum256([]byte(strings.Join(requirements, "\x00")))

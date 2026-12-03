@@ -415,3 +415,7 @@ func (s *Server) UninstallApp(c *gin.Context, appID string, version string) {
 func (s *Server) ExportBlueprint(c *gin.Context, blueprintID string) {
 	s.dispatch(c, s.handleExportBlueprint(), map[string]string{"id": blueprintID})
 }
+
+func (s *Server) GetGuildSBOM(c *gin.Context, guildID string) {
+	s.dispatch(c, s.HandleGuildSBOM, map[string]string{"id": guildID})
+}

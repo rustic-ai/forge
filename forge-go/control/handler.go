@@ -180,8 +180,8 @@ func (h *ControlQueueHandler) handlePrepareRuntime(ctx context.Context, req *pro
 		if lookupErr != nil {
 			err = lookupErr
 		} else {
-			cached = h.dependencyPrewarmer.AgentPrepared(entry, req.AgentSpec.ForgeExtraDeps)
-			err = h.dependencyPrewarmer.PrepareAgent(ctx, metadata, entry, req.AgentSpec.ForgeExtraDeps)
+			cached = h.dependencyPrewarmer.LockedPrepared(entry, &req.AgentSpec)
+			err = h.dependencyPrewarmer.PrepareLocked(ctx, metadata, entry, &req.AgentSpec)
 		}
 	default:
 		err = fmt.Errorf("unsupported runtime preparation kind %q", req.Kind)
@@ -378,15 +378,22 @@ func (h *ControlQueueHandler) handleSpawn(ctx context.Context, req *protocol.Spa
 	// AgentSpec.ForgeExtraDeps is a Forge extension that rustic-ai core's AgentSpec does not
 	// model, so it is stripped when the Python guild manager re-serializes the spec to build
 	// this spawn request. The guild store is the authoritative copy; re-attach from there.
-	if len(req.AgentSpec.ForgeExtraDeps) == 0 {
+	if len(req.AgentSpec.ForgeExtraDeps) == 0 || req.AgentSpec.ForgeLock == nil {
 		for i := range guildSpec.Agents {
 			if guildSpec.Agents[i].ID != req.AgentSpec.ID {
 				continue
 			}
-			if deps := guildSpec.Agents[i].ForgeExtraDeps; len(deps) > 0 {
+			if deps := guildSpec.Agents[i].ForgeExtraDeps; len(deps) > 0 && len(req.AgentSpec.ForgeExtraDeps) == 0 {
 				req.AgentSpec.ForgeExtraDeps = deps
 				slog.Debug("handleSpawn: restored forge_extra_deps from guild spec",
 					"agent_id", req.AgentSpec.ID, "guild", req.GuildID, "deps", deps)
+			}
+			// ForgeLock is a Forge extension too, stripped the same way.
+			if lock := guildSpec.Agents[i].ForgeLock; lock != nil && req.AgentSpec.ForgeLock == nil {
+				copied := *lock
+				req.AgentSpec.ForgeLock = &copied
+				slog.Debug("handleSpawn: restored forge_lock from guild spec",
+					"agent_id", req.AgentSpec.ID, "guild", req.GuildID, "lock", lock.File)
 			}
 			break
 		}
@@ -413,7 +420,7 @@ func (h *ControlQueueHandler) handleSpawn(ctx context.Context, req *protocol.Spa
 			if req.AgentSpec.ID == req.GuildID+"#manager_agent" {
 				prepareErr = h.dependencyPrewarmer.PrepareGuild(ctx, metadata, entry, req.AgentSpec.ForgeExtraDeps, guildSpec)
 			} else {
-				prepareErr = h.dependencyPrewarmer.PrepareAgent(ctx, metadata, entry, req.AgentSpec.ForgeExtraDeps)
+				prepareErr = h.dependencyPrewarmer.PrepareLocked(ctx, metadata, entry, &req.AgentSpec)
 			}
 		}
 		if prepareErr != nil {

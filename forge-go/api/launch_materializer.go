@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 
+	"github.com/rustic-ai/forge/forge-go/app"
 	"github.com/rustic-ai/forge/forge-go/guild"
 	"github.com/rustic-ai/forge/forge-go/guild/store"
 	"github.com/rustic-ai/forge/forge-go/helper/idgen"
@@ -89,10 +90,40 @@ func materializeBlueprintLaunch(
 		return nil, fmt.Errorf("invalid dependency selection: %w", err)
 	}
 	guildSpec.Normalize()
+	attachAppLocks(s, blueprint.ID, &guildSpec)
 	return &materializedBlueprintLaunch{
 		Spec:               &guildSpec,
 		DependencyProfiles: dependencyProfiles,
 	}, nil
+}
+
+// attachAppLocks points each agent of a guild launched from an installed app
+// package at its lock file, so Forge builds the agent's environment from the
+// lock. Blueprints that didn't come from a locked package are left as they are.
+func attachAppLocks(s store.Store, blueprintID string, spec *protocol.GuildSpec) {
+	if s == nil || blueprintID == "" {
+		return
+	}
+	install, err := s.GetAppInstallForBlueprint(blueprintID)
+	if err != nil || install == nil {
+		return
+	}
+	data, err := json.Marshal(install.Manifest)
+	if err != nil {
+		return
+	}
+	var manifest app.Manifest
+	if err := json.Unmarshal(data, &manifest); err != nil || manifest.Locks == nil {
+		return
+	}
+	for i := range spec.Agents {
+		agent := &spec.Agents[i]
+		file, ok := manifest.Locks.Environments[agent.ClassName]
+		if !ok || manifest.Files[file] == "" {
+			continue
+		}
+		agent.ForgeLock = &protocol.AgentLock{App: install.AppID, Version: install.Version, File: file, SHA256: manifest.Files[file]}
+	}
 }
 
 func assignStableBlueprintAgentIDs(blueprint *store.Blueprint, spec map[string]interface{}) {

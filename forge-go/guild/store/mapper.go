@@ -226,6 +226,7 @@ func FromAgentSpec(spec *protocol.AgentSpec, guildID string) *AgentModel {
 		AdditionalTopics:       JSONBStringList(spec.AdditionalTopics),
 		AdditionalDependencies: JSONBStringList(spec.AdditionalDependencies),
 		ForgeExtraDeps:         JSONBStringList(spec.ForgeExtraDeps),
+		ForgeLock:              structToJSONB(spec.ForgeLock),
 		Resources:              structToJSONB(&spec.Resources),
 		QOS:                    structToJSONB(&spec.QOS),
 		Status:                 AgentStatusPendingLaunch,
@@ -273,6 +274,7 @@ func ToAgentSpec(model *AgentModel) *protocol.AgentSpec {
 		AdditionalTopics:       []string(model.AdditionalTopics),
 		AdditionalDependencies: []string(model.AdditionalDependencies),
 		ForgeExtraDeps:         []string(model.ForgeExtraDeps),
+		ForgeLock:              jsonbToStruct[protocol.AgentLock](model.ForgeLock),
 	}
 	if resources := jsonbToStruct[protocol.ResourceSpec](model.Resources); resources != nil {
 		spec.Resources = *resources

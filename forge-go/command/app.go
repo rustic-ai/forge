@@ -28,6 +28,8 @@ var (
 	appHostRegistry   string
 	appHostDeps       []string
 	appPackOutput     string
+	appPackNoLock     bool
+	appPackNoLicenses bool
 	appInstallServer  string
 	appInstallJSONOut bool
 )
@@ -57,7 +59,7 @@ var appValidateCmd = &cobra.Command{
 	Short: "Check an app source folder",
 	Args:  cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		pkg, report, err := buildApp(cmd, args[0])
+		pkg, report, _, err := buildApp(cmd, args[0])
 		if err != nil {
 			return err
 		}
@@ -75,13 +77,35 @@ var appPackCmd = &cobra.Command{
 	Short: "Build a .rustic package from an app source folder",
 	Args:  cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		pkg, report, err := buildApp(cmd, args[0])
+		pkg, report, host, err := buildApp(cmd, args[0])
 		if err != nil {
 			return err
 		}
 		printReport(cmd.OutOrStdout(), pkg, report)
 		if !report.OK() {
 			return fmt.Errorf("not packed: fix the problems above")
+		}
+		if appPackNoLock {
+			_, _ = fmt.Fprintln(cmd.OutOrStdout(), "  Not locked (--no-lock): agents will resolve their packages at launch.")
+		} else {
+			_, _ = fmt.Fprintln(cmd.OutOrStdout(), "  Locking agent environments with uv...")
+			result, err := app.Lock(cmd.Context(), pkg, host, app.LockOptions{Licenses: !appPackNoLicenses})
+			if err != nil {
+				return fmt.Errorf("lock: %w (use --no-lock to pack without locks)", err)
+			}
+			for _, warning := range result.Warnings {
+				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  warning: %s\n", warning)
+			}
+			if pkg, err = pkg.WithLocks(result); err != nil {
+				return err
+			}
+			bom, err := pkg.ReadSBOM()
+			if err != nil {
+				return err
+			}
+			summary := app.SummarizeSBOM(bom)
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Locked %d agent environment(s); the SBOM lists %d packages (%d provided by the host).\n",
+				len(uniqueValues(result.Set.Environments)), summary.Packages, summary.HostProvided)
 		}
 		data, err := pkg.Pack()
 		if err != nil {
@@ -135,6 +159,7 @@ var appInspectCmd = &cobra.Command{
 		if m.BuiltWith != "" {
 			_, _ = fmt.Fprintf(out, "  Built with Forge %s\n", m.BuiltWith)
 		}
+		printPackageTrust(cmd.Context(), out, pkg)
 		printRequirements(out, m.Requirements)
 		if entries, err := pkg.RegistryEntries(); err == nil && len(entries) > 0 {
 			_, _ = fmt.Fprintln(out, "  Agents added:")
@@ -210,7 +235,15 @@ var appInstallCmd = &cobra.Command{
 	},
 }
 
-func buildApp(cmd *cobra.Command, dir string) (*app.Package, app.Report, error) {
+func uniqueValues(m map[string]string) map[string]bool {
+	set := map[string]bool{}
+	for _, value := range m {
+		set[value] = true
+	}
+	return set
+}
+
+func buildApp(cmd *cobra.Command, dir string) (*app.Package, app.Report, *app.Host, error) {
 	registryPath := appHostRegistry
 	if registryPath == "" {
 		registryPath = os.Getenv("FORGE_AGENT_REGISTRY")
@@ -226,7 +259,8 @@ func buildApp(cmd *cobra.Command, dir string) (*app.Package, app.Report, error) 
 	for _, warning := range warnings {
 		_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "warning: %s\n", warning)
 	}
-	return app.Build(dir, host)
+	pkg, report, err := app.Build(dir, host)
+	return pkg, report, host, err
 }
 
 func printReport(out io.Writer, pkg *app.Package, report app.Report) {
@@ -285,6 +319,8 @@ func init() {
 		cmd.Flags().StringArrayVar(&appHostDeps, "dependency-config", nil, "host dependency profiles to check against, highest priority first (default FORGE_HOME's file, then $FORGE_DEPENDENCY_CONFIG)")
 	}
 	appPackCmd.Flags().StringVarP(&appPackOutput, "output", "o", "", "output file or folder (default <id>-<version>.rustic)")
+	appPackCmd.Flags().BoolVar(&appPackNoLock, "no-lock", false, "don't lock agent packages or write an SBOM (offline builds); agents then resolve packages at launch")
+	appPackCmd.Flags().BoolVar(&appPackNoLicenses, "no-licenses", false, "skip installing each environment to read licences; faster, but the SBOM has no licences")
 	appInstallCmd.Flags().StringVar(&appInstallServer, "server", "http://localhost:9090", "Forge server URL")
 	appInstallCmd.Flags().BoolVar(&appInstallJSONOut, "json", false, "print the server's JSON response")
 

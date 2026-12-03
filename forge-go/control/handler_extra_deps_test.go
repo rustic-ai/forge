@@ -127,6 +127,7 @@ entries:
 				Description:    "Owns the pandas toolset",
 				ClassName:      "test.Agent",
 				ForgeExtraDeps: store.JSONBStringList{"rusticai-pandas-analyst"},
+				ForgeLock:      store.JSONB{"app": "com.example.analyst", "version": "1.0.0", "file": "locks/analyst.txt", "sha256": "abc"},
 				Status:         store.AgentStatusPendingLaunch,
 			},
 			{
@@ -168,6 +169,8 @@ entries:
 	require.Equal(t, []string{"rusticai-pandas-analyst"},
 		sup.spec(t, guildID, "analyst").ForgeExtraDeps,
 		"deps should have been restored from the guild store")
+	require.Equal(t, &protocol.AgentLock{App: "com.example.analyst", Version: "1.0.0", File: "locks/analyst.txt", SHA256: "abc"},
+		sup.spec(t, guildID, "analyst").ForgeLock, "the lock should have been restored from the guild store")
 
 	// Sibling agents must not inherit them — per-agent scoping is the whole point.
 	handler.handleSpawn(ctx, &protocol.SpawnRequest{
@@ -178,6 +181,7 @@ entries:
 	requireSpawned(t, "req-deps-plain")
 	require.Empty(t, sup.spec(t, guildID, "plain").ForgeExtraDeps,
 		"sibling agent must not inherit another agent's packages")
+	require.Nil(t, sup.spec(t, guildID, "plain").ForgeLock, "sibling agent must not inherit another agent's lock")
 
 	// An agent absent from the store (e.g. created at runtime by the manager) is left
 	// untouched and still launches.

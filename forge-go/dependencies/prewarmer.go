@@ -17,6 +17,7 @@ import (
 
 	"github.com/rustic-ai/forge/forge-go/forgepath"
 	"github.com/rustic-ai/forge/forge-go/infraevents"
+	"github.com/rustic-ai/forge/forge-go/lockedenv"
 	"github.com/rustic-ai/forge/forge-go/protocol"
 	"github.com/rustic-ai/forge/forge-go/registry"
 )
@@ -328,6 +329,10 @@ func (c *Coordinator) PrepareGuild(ctx context.Context, metadata Metadata, manag
 			continue
 		}
 		agentMetadata := metadataForAgent(metadata, agentSpec.ID)
+		if agentSpec.ForgeLock != nil {
+			preparations = append(preparations, c.scheduleLocked(agentMetadata, entry, agentSpec))
+			continue
+		}
 		agentPreparation, scheduleErr := c.schedule(agentMetadata, registry.DependencyRequirements(entry, agentSpec.ForgeExtraDeps), c.argsForEntry(entry, agentSpec.ForgeExtraDeps))
 		if scheduleErr != nil {
 			c.emit(agentMetadata, "dependency.prepare.failed", infraevents.SeverityError, "dependency preparation could not be scheduled", map[string]any{"error": scheduleErr.Error()})
@@ -341,6 +346,48 @@ func (c *Coordinator) PrepareGuild(ctx context.Context, metadata Metadata, manag
 		}
 	}
 	return nil
+}
+
+// PrepareLocked builds the locked environment of an agent whose app package
+// locks its packages. It shares one build per environment with the
+// supervisors and other preparations.
+func (c *Coordinator) PrepareLocked(ctx context.Context, metadata Metadata, entry *registry.AgentRegistryEntry, agentSpec *protocol.AgentSpec) error {
+	if entry.Runtime != registry.RuntimeUVX || agentSpec.ForgeLock == nil {
+		return c.PrepareAgent(ctx, metadata, entry, agentSpec.ForgeExtraDeps)
+	}
+	return wait(ctx, c.scheduleLocked(metadata, entry, agentSpec))
+}
+
+// LockedPrepared reports whether a locked agent's environment is built.
+func (c *Coordinator) LockedPrepared(entry *registry.AgentRegistryEntry, agentSpec *protocol.AgentSpec) bool {
+	if entry.Runtime != registry.RuntimeUVX || agentSpec.ForgeLock == nil {
+		return c.AgentPrepared(entry, agentSpec.ForgeExtraDeps)
+	}
+	return lockedenv.Ready(agentSpec.ForgeLock)
+}
+
+func (c *Coordinator) scheduleLocked(metadata Metadata, entry *registry.AgentRegistryEntry, agentSpec *protocol.AgentSpec) *preparation {
+	prep := &preparation{done: make(chan struct{})}
+	lock := *agentSpec.ForgeLock
+	requirements := registry.AgentRequirements(entry, agentSpec.ForgeExtraDeps)
+	if lockedenv.Ready(&lock) {
+		prep.complete(nil)
+		return prep
+	}
+	go func() {
+		start := time.Now()
+		c.emit(metadata, "dependency.prepare.started", infraevents.SeverityInfo, "locked environment preparation started", map[string]any{"key": lockedenv.Key(&lock), "cache_state": "locked", "lock": lock.File})
+		_, err := lockedenv.Ensure(c.ctx, &lock, requirements)
+		detail := map[string]any{"key": lockedenv.Key(&lock), "cache_state": "locked", "lock": lock.File, "duration_ms": time.Since(start).Milliseconds()}
+		if err != nil {
+			detail["error"] = err.Error()
+			c.emit(metadata, "dependency.prepare.failed", infraevents.SeverityError, "locked environment preparation failed", detail)
+		} else {
+			c.emit(metadata, "dependency.prepare.completed", infraevents.SeverityInfo, "locked environment preparation completed", detail)
+		}
+		prep.complete(err)
+	}()
+	return prep
 }
 
 // PrepareAgent gates one UVX spawn on its exact environment.

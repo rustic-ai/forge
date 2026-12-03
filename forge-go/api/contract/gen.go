@@ -53,6 +53,123 @@ func (e AppConflictKind) Valid() bool {
 	}
 }
 
+// Defines values for AppInspectResponseTrustMode.
+const (
+	Signed  AppInspectResponseTrustMode = "signed"
+	Trusted AppInspectResponseTrustMode = "trusted"
+	Warn    AppInspectResponseTrustMode = "warn"
+)
+
+// Valid indicates whether the value is a known member of the AppInspectResponseTrustMode enum.
+func (e AppInspectResponseTrustMode) Valid() bool {
+	switch e {
+	case Signed:
+		return true
+	case Trusted:
+		return true
+	case Warn:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for AppTrustSource.
+const (
+	Domain     AppTrustSource = "domain"
+	Pin        AppTrustSource = "pin"
+	TrustStore AppTrustSource = "trust_store"
+)
+
+// Valid indicates whether the value is a known member of the AppTrustSource enum.
+func (e AppTrustSource) Valid() bool {
+	switch e {
+	case Domain:
+		return true
+	case Pin:
+		return true
+	case TrustStore:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for AppTrustStatus.
+const (
+	Invalid    AppTrustStatus = "invalid"
+	Unsigned   AppTrustStatus = "unsigned"
+	Unverified AppTrustStatus = "unverified"
+	Verified   AppTrustStatus = "verified"
+)
+
+// Valid indicates whether the value is a known member of the AppTrustStatus enum.
+func (e AppTrustStatus) Valid() bool {
+	switch e {
+	case Invalid:
+		return true
+	case Unsigned:
+		return true
+	case Unverified:
+		return true
+	case Verified:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for AppVulnerabilitiesStatus.
+const (
+	AppVulnerabilitiesStatusFound       AppVulnerabilitiesStatus = "found"
+	AppVulnerabilitiesStatusOff         AppVulnerabilitiesStatus = "off"
+	AppVulnerabilitiesStatusOk          AppVulnerabilitiesStatus = "ok"
+	AppVulnerabilitiesStatusUnavailable AppVulnerabilitiesStatus = "unavailable"
+)
+
+// Valid indicates whether the value is a known member of the AppVulnerabilitiesStatus enum.
+func (e AppVulnerabilitiesStatus) Valid() bool {
+	switch e {
+	case AppVulnerabilitiesStatusFound:
+		return true
+	case AppVulnerabilitiesStatusOff:
+		return true
+	case AppVulnerabilitiesStatusOk:
+		return true
+	case AppVulnerabilitiesStatusUnavailable:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for AppVulnerabilitySeverity.
+const (
+	AppVulnerabilitySeverityCritical AppVulnerabilitySeverity = "critical"
+	AppVulnerabilitySeverityHigh     AppVulnerabilitySeverity = "high"
+	AppVulnerabilitySeverityLow      AppVulnerabilitySeverity = "low"
+	AppVulnerabilitySeverityMedium   AppVulnerabilitySeverity = "medium"
+	AppVulnerabilitySeverityUnknown  AppVulnerabilitySeverity = "unknown"
+)
+
+// Valid indicates whether the value is a known member of the AppVulnerabilitySeverity enum.
+func (e AppVulnerabilitySeverity) Valid() bool {
+	switch e {
+	case AppVulnerabilitySeverityCritical:
+		return true
+	case AppVulnerabilitySeverityHigh:
+		return true
+	case AppVulnerabilitySeverityLow:
+		return true
+	case AppVulnerabilitySeverityMedium:
+		return true
+	case AppVulnerabilitySeverityUnknown:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for BlueprintExposure.
 const (
 	BlueprintExposureOrganization            BlueprintExposure = "organization"
@@ -693,14 +810,35 @@ type AppInspectResponse struct {
 	// Manifest An app package manifest (manifest.json).
 	Manifest     AppManifest         `json:"manifest"`
 	Requirements []LaunchRequirement `json:"requirements"`
-	Warnings     []string            `json:"warnings"`
+
+	// Software A summary of the package's SBOM.
+	Software *AppSoftwareSummary `json:"software,omitempty"`
+	Trust    AppTrust            `json:"trust"`
+
+	// TrustMode The app trust policy the server applied.
+	TrustMode AppInspectResponseTrustMode `json:"trust_mode"`
+
+	// Vulnerabilities Known advisories for the SBOM's Python packages, from OSV. Informational only.
+	Vulnerabilities *AppVulnerabilities `json:"vulnerabilities,omitempty"`
+	Warnings        []string            `json:"warnings"`
 }
+
+// AppInspectResponseTrustMode The app trust policy the server applied.
+type AppInspectResponseTrustMode string
 
 // AppInstallResult defines model for AppInstallResult.
 type AppInstallResult struct {
 	AppId       string `json:"app_id"`
 	BlueprintId string `json:"blueprint_id"`
 	Version     string `json:"version"`
+}
+
+// AppInstallSigner Who signed an installed app, recorded at install.
+type AppInstallSigner struct {
+	Display     *string `json:"display,omitempty"`
+	Publisher   *string `json:"publisher,omitempty"`
+	TrustStatus *string `json:"trust_status,omitempty"`
+	Type        string  `json:"type"`
 }
 
 // AppListing defines model for AppListing.
@@ -718,19 +856,25 @@ type AppListing struct {
 
 // AppManifest An app package manifest (manifest.json).
 type AppManifest struct {
-	Blueprint            map[string]interface{}  `json:"blueprint"`
-	BuiltWith            *string                 `json:"built_with,omitempty"`
-	Engines              *map[string]string      `json:"engines,omitempty"`
-	Files                *map[string]string      `json:"files,omitempty"`
-	Id                   string                  `json:"id"`
-	License              *string                 `json:"license,omitempty"`
-	Listing              AppListing              `json:"listing"`
-	Publisher            *string                 `json:"publisher,omitempty"`
-	Requirements         *map[string]interface{} `json:"requirements,omitempty"`
-	Requires             *map[string]interface{} `json:"requires,omitempty"`
-	Schema               int                     `json:"schema"`
-	Version              string                  `json:"version"`
-	AdditionalProperties map[string]interface{}  `json:"-"`
+	Blueprint map[string]interface{} `json:"blueprint"`
+	BuiltWith *string                `json:"built_with,omitempty"`
+	Engines   *map[string]string     `json:"engines,omitempty"`
+	Files     *map[string]string     `json:"files,omitempty"`
+	Id        string                 `json:"id"`
+	License   *string                `json:"license,omitempty"`
+	Listing   AppListing             `json:"listing"`
+
+	// Locks Locked Python environments: python, platform and environments (agent class to lock file).
+	Locks        *map[string]interface{} `json:"locks,omitempty"`
+	Publisher    *string                 `json:"publisher,omitempty"`
+	Requirements *map[string]interface{} `json:"requirements,omitempty"`
+	Requires     *map[string]interface{} `json:"requires,omitempty"`
+
+	// Sbom Path of the package's CycloneDX SBOM.
+	Sbom                 *string                `json:"sbom,omitempty"`
+	Schema               int                    `json:"schema"`
+	Version              string                 `json:"version"`
+	AdditionalProperties map[string]interface{} `json:"-"`
 }
 
 // AppPackageUpload defines model for AppPackageUpload.
@@ -747,6 +891,100 @@ type AppPackageUpload struct {
 	// UserId Owner of the created blueprint. Defaults to the local identity.
 	UserId *string `json:"user_id,omitempty"`
 }
+
+// AppSignatureCheck defines model for AppSignatureCheck.
+type AppSignatureCheck struct {
+	Error     *string    `json:"error,omitempty"`
+	File      string     `json:"file"`
+	Signer    *AppSigner `json:"signer,omitempty"`
+	Type      string     `json:"type"`
+	Unchecked *bool      `json:"unchecked,omitempty"`
+	Unknown   *bool      `json:"unknown,omitempty"`
+}
+
+// AppSigner defines model for AppSigner.
+type AppSigner struct {
+	Display string `json:"display"`
+
+	// Identity Key fingerprint, or issuer|subject for Sigstore.
+	Identity  string  `json:"identity"`
+	Issuer    *string `json:"issuer,omitempty"`
+	PublicKey *string `json:"public_key,omitempty"`
+	Subject   *string `json:"subject,omitempty"`
+
+	// Type ed25519 or sigstore.
+	Type string `json:"type"`
+}
+
+// AppSoftwareAgent defines model for AppSoftwareAgent.
+type AppSoftwareAgent struct {
+	ClassName string               `json:"class_name"`
+	Packages  []AppSoftwarePackage `json:"packages"`
+}
+
+// AppSoftwarePackage defines model for AppSoftwarePackage.
+type AppSoftwarePackage struct {
+	FromHost *bool   `json:"from_host,omitempty"`
+	License  *string `json:"license,omitempty"`
+	Name     string  `json:"name"`
+	Purl     string  `json:"purl"`
+	Version  string  `json:"version"`
+}
+
+// AppSoftwareSummary A summary of the package's SBOM.
+type AppSoftwareSummary struct {
+	Agents       []AppSoftwareAgent `json:"agents"`
+	HostProvided int                `json:"host_provided"`
+	Images       *[]string          `json:"images,omitempty"`
+	Packages     int                `json:"packages"`
+}
+
+// AppTrust defines model for AppTrust.
+type AppTrust struct {
+	PinChanged bool    `json:"pin_changed"`
+	Problem    *string `json:"problem,omitempty"`
+
+	// Publisher From the trust source, never from the manifest.
+	Publisher  *string              `json:"publisher,omitempty"`
+	Signatures *[]AppSignatureCheck `json:"signatures,omitempty"`
+	Signer     *AppSigner           `json:"signer,omitempty"`
+	Source     *AppTrustSource      `json:"source,omitempty"`
+	Status     AppTrustStatus       `json:"status"`
+}
+
+// AppTrustSource defines model for AppTrust.Source.
+type AppTrustSource string
+
+// AppTrustStatus defines model for AppTrust.Status.
+type AppTrustStatus string
+
+// AppVulnerabilities Known advisories for the SBOM's Python packages, from OSV. Informational only.
+type AppVulnerabilities struct {
+	Checked   int                      `json:"checked"`
+	CheckedAt *time.Time               `json:"checked_at,omitempty"`
+	Counts    map[string]int           `json:"counts"`
+	Items     []AppVulnerability       `json:"items"`
+	Problem   *string                  `json:"problem,omitempty"`
+	Status    AppVulnerabilitiesStatus `json:"status"`
+	Truncated *bool                    `json:"truncated,omitempty"`
+}
+
+// AppVulnerabilitiesStatus defines model for AppVulnerabilities.Status.
+type AppVulnerabilitiesStatus string
+
+// AppVulnerability defines model for AppVulnerability.
+type AppVulnerability struct {
+	Aliases  *[]string                `json:"aliases,omitempty"`
+	Id       string                   `json:"id"`
+	Package  string                   `json:"package"`
+	Severity AppVulnerabilitySeverity `json:"severity"`
+	Summary  *string                  `json:"summary,omitempty"`
+	Url      string                   `json:"url"`
+	Version  string                   `json:"version"`
+}
+
+// AppVulnerabilitySeverity defines model for AppVulnerability.Severity.
+type AppVulnerabilitySeverity string
 
 // AuthorizeRequest OAuth authorize request. clientId/clientSecret are required for providers that use static credentials and must be omitted for providers using dynamic client registration.
 type AuthorizeRequest struct {
@@ -1116,8 +1354,11 @@ type InstalledApp struct {
 	GuildCount  int        `json:"guild_count"`
 	InstalledAt time.Time  `json:"installed_at"`
 	Listing     AppListing `json:"listing"`
-	Source      string     `json:"source"`
-	Version     string     `json:"version"`
+
+	// Signer Who signed an installed app, recorded at install.
+	Signer  *AppInstallSigner `json:"signer,omitempty"`
+	Source  string            `json:"source"`
+	Version string            `json:"version"`
 }
 
 // JSONataPredicate defines model for JSONataPredicate.
@@ -2204,6 +2445,14 @@ func (a *AppManifest) UnmarshalJSON(b []byte) error {
 		delete(object, "listing")
 	}
 
+	if raw, found := object["locks"]; found {
+		err = json.Unmarshal(raw, &a.Locks)
+		if err != nil {
+			return fmt.Errorf("error reading 'locks': %w", err)
+		}
+		delete(object, "locks")
+	}
+
 	if raw, found := object["publisher"]; found {
 		err = json.Unmarshal(raw, &a.Publisher)
 		if err != nil {
@@ -2226,6 +2475,14 @@ func (a *AppManifest) UnmarshalJSON(b []byte) error {
 			return fmt.Errorf("error reading 'requires': %w", err)
 		}
 		delete(object, "requires")
+	}
+
+	if raw, found := object["sbom"]; found {
+		err = json.Unmarshal(raw, &a.Sbom)
+		if err != nil {
+			return fmt.Errorf("error reading 'sbom': %w", err)
+		}
+		delete(object, "sbom")
 	}
 
 	if raw, found := object["schema"]; found {
@@ -2308,6 +2565,13 @@ func (a AppManifest) MarshalJSON() ([]byte, error) {
 		return nil, fmt.Errorf("error marshaling 'listing': %w", err)
 	}
 
+	if a.Locks != nil {
+		object["locks"], err = json.Marshal(a.Locks)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'locks': %w", err)
+		}
+	}
+
 	if a.Publisher != nil {
 		object["publisher"], err = json.Marshal(a.Publisher)
 		if err != nil {
@@ -2326,6 +2590,13 @@ func (a AppManifest) MarshalJSON() ([]byte, error) {
 		object["requires"], err = json.Marshal(a.Requires)
 		if err != nil {
 			return nil, fmt.Errorf("error marshaling 'requires': %w", err)
+		}
+	}
+
+	if a.Sbom != nil {
+		object["sbom"], err = json.Marshal(a.Sbom)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'sbom': %w", err)
 		}
 	}
 
@@ -3076,6 +3347,9 @@ type ServerInterface interface {
 	// RelaunchGuild Relaunch Guild
 	// (POST /api/guilds/{guild_id}/relaunch)
 	RelaunchGuild(c *gin.Context, guildId string, params RelaunchGuildParams)
+	// GetGuildSBOM Get Guild Runtime SBOM
+	// (GET /api/guilds/{guild_id}/sbom)
+	GetGuildSBOM(c *gin.Context, guildId string)
 	// GetHistoricalUserMessages Get Historical User Notifications
 	// (GET /api/guilds/{guild_id}/{user_id}/messages)
 	GetHistoricalUserMessages(c *gin.Context, guildId string, userId string, params GetHistoricalUserMessagesParams)
@@ -3991,6 +4265,31 @@ func (siw *ServerInterfaceWrapper) RelaunchGuild(c *gin.Context) {
 	}
 
 	siw.Handler.RelaunchGuild(c, guildId, params)
+}
+
+// GetGuildSBOM operation middleware
+func (siw *ServerInterfaceWrapper) GetGuildSBOM(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "guild_id" -------------
+	var guildId string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "guild_id", c.Param("guild_id"), &guildId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter guild_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.GetGuildSBOM(c, guildId)
 }
 
 // GetHistoricalUserMessages operation middleware
@@ -6117,6 +6416,7 @@ func RegisterHandlersWithOptions(router gin.IRouter, si ServerInterface, options
 	router.DELETE(options.BaseURL+"/api/guilds/:guild_id/files/:filename", wrapper.DeleteGuildFile)
 	router.GET(options.BaseURL+"/api/guilds/:guild_id/files/:filename", wrapper.GetFileForGuild)
 	router.POST(options.BaseURL+"/api/guilds/:guild_id/relaunch", wrapper.RelaunchGuild)
+	router.GET(options.BaseURL+"/api/guilds/:guild_id/sbom", wrapper.GetGuildSBOM)
 	router.GET(options.BaseURL+"/api/guilds/:guild_id/:user_id/messages", wrapper.GetHistoricalUserMessages)
 	router.GET(options.BaseURL+"/api/registry/agents/", wrapper.GetAgentsByClass)
 	router.GET(options.BaseURL+"/api/registry/message_schema/", wrapper.GetMessageSchemaByClass)
