@@ -410,6 +410,9 @@ func TestExportCatalogBlueprint(t *testing.T) {
 	if rr.Code != http.StatusOK {
 		t.Fatalf("export: %d %s", rr.Code, rr.Body.String())
 	}
+	if got := rr.Header().Get("Access-Control-Expose-Headers"); got != "Content-Disposition" {
+		t.Fatalf("expose headers = %q", got)
+	}
 	if got := rr.Header().Get("Content-Disposition"); got != `attachment; filename="local.my-local-app-1.0.0.rustic"` {
 		t.Fatalf("unexpected filename: %s", got)
 	}

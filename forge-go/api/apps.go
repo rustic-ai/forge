@@ -858,6 +858,9 @@ func (s *Server) handleExportBlueprint() http.HandlerFunc {
 		}
 		w.Header().Set("Content-Type", "application/zip")
 		w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", pkg.Manifest.PackageFileName()))
+		// Studio's page is on another origin, so the browser hides this
+		// header from it unless it is exposed.
+		w.Header().Set("Access-Control-Expose-Headers", "Content-Disposition")
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write(data)
 	}
