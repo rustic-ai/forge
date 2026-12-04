@@ -126,6 +126,25 @@ func runningVersion(value string) (semver, bool) {
 	return v, true
 }
 
+// EngineSatisfied reports whether running, the version of an engine such as
+// Forge, satisfies constraint (">=0.9.0" or ">=0.9.0 <1.0.0"). An empty
+// constraint, or a running version that can't be compared (a "dev" build),
+// is satisfied. An unparseable constraint is an error.
+func EngineSatisfied(constraint, running string) (bool, error) {
+	constraint = strings.TrimSpace(constraint)
+	if constraint == "" {
+		return true, nil
+	}
+	if err := validRange(constraint); err != nil {
+		return false, err
+	}
+	version, ok := runningVersion(running)
+	if !ok {
+		return true, nil
+	}
+	return checkRange(version, constraint)
+}
+
 // checkRange reports whether version satisfies a range such as ">=0.8.3" or
 // ">=0.8.3 <0.9.0". Comparators separated by spaces must all hold.
 func checkRange(version semver, constraint string) (bool, error) {

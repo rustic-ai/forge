@@ -1,0 +1,254 @@
+// Package appstore reads and writes app store catalogs (rustic-store.json)
+// and store sources (store.yaml), and fetches catalogs and packages from
+// stores without reaching private networks.
+package appstore
+
+import (
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"net/url"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/rustic-ai/forge/forge-go/app"
+)
+
+const (
+	// CatalogFile is the catalog's file name, served beside the store's site.
+	CatalogFile = "rustic-store.json"
+	// CatalogSchema is the catalog schema version this package reads and
+	// writes.
+	CatalogSchema = 1
+	// MaxCatalogBytes limits a catalog's size.
+	MaxCatalogBytes = 5 << 20
+)
+
+// Catalog is a store's list of apps and where to download each version.
+type Catalog struct {
+	Schema      int          `json:"schema"`
+	Name        string       `json:"name"`
+	Description string       `json:"description,omitempty"`
+	Homepage    string       `json:"homepage,omitempty"`
+	Icon        string       `json:"icon,omitempty"`
+	GeneratedAt time.Time    `json:"generated_at"`
+	Apps        []CatalogApp `json:"apps"`
+}
+
+// CatalogApp is one app and its versions, newest first.
+type CatalogApp struct {
+	ID        string         `json:"id"`
+	Publisher string         `json:"publisher,omitempty"`
+	Listing   CatalogListing `json:"listing"`
+	// Page is the app's page on the store's website.
+	Page     string           `json:"page,omitempty"`
+	Versions []CatalogVersion `json:"versions"`
+}
+
+// CatalogListing is what a store card shows: the newest version's listing,
+// trimmed. The full listing is in each package.
+type CatalogListing struct {
+	Name             string   `json:"name"`
+	Tagline          string   `json:"tagline,omitempty"`
+	ShortDescription string   `json:"short_description,omitempty"`
+	Category         string   `json:"category,omitempty"`
+	Tags             []string `json:"tags,omitempty"`
+	Icon             string   `json:"icon,omitempty"`
+}
+
+// CatalogVersion is one downloadable version of an app.
+type CatalogVersion struct {
+	Version string `json:"version"`
+	// URL is where the package is downloaded from; relative URLs are
+	// relative to the catalog.
+	URL    string `json:"url"`
+	SHA256 string `json:"sha256"`
+	Size   int64  `json:"size"`
+
+	ReleasedAt   *time.Time        `json:"released_at,omitempty"`
+	Engines      map[string]string `json:"engines,omitempty"`
+	ReleaseNotes string            `json:"release_notes,omitempty"`
+	Requires     *CatalogRequires  `json:"requires,omitempty"`
+	// SignedBy describes the package's signatures as the store's exporter saw
+	// them. It is informational: Forge checks the signatures in the package.
+	SignedBy []CatalogSigner `json:"signed_by,omitempty"`
+	// Yanked, when set, says why this version should no longer be installed.
+	Yanked *string `json:"yanked,omitempty"`
+}
+
+// CatalogRequires lists the keys and sign-ins a version needs, by label.
+type CatalogRequires struct {
+	Secrets []string `json:"secrets"`
+	OAuth   []string `json:"oauth"`
+}
+
+// CatalogSigner is one signature on a package, as the exporter checked it.
+type CatalogSigner struct {
+	Type             string `json:"type"`
+	Display          string `json:"display,omitempty"`
+	Issuer           string `json:"issuer,omitempty"`
+	Subject          string `json:"subject,omitempty"`
+	SourceRepository string `json:"source_repository,omitempty"`
+	SourceRef        string `json:"source_ref,omitempty"`
+	KeyID            string `json:"key_id,omitempty"`
+	// Publisher is set when the exporter's trust store vouched for the
+	// signer.
+	Publisher string `json:"publisher,omitempty"`
+}
+
+// Parse decodes and checks a catalog. Apps and versions that are malformed
+// are dropped with a warning rather than failing the whole catalog. Versions
+// are sorted newest first.
+func Parse(data []byte) (*Catalog, []string, error) {
+	if len(data) > MaxCatalogBytes {
+		return nil, nil, fmt.Errorf("the catalog is larger than %d MiB", MaxCatalogBytes>>20)
+	}
+	var catalog Catalog
+	if err := json.Unmarshal(data, &catalog); err != nil {
+		return nil, nil, fmt.Errorf("the catalog isn't valid JSON: %w", err)
+	}
+	if catalog.Schema != CatalogSchema {
+		return nil, nil, fmt.Errorf("the catalog has schema %d; this Forge reads schema %d", catalog.Schema, CatalogSchema)
+	}
+	catalog.Name = strings.TrimSpace(catalog.Name)
+	if catalog.Name == "" {
+		return nil, nil, fmt.Errorf("the catalog has no name")
+	}
+	var warnings []string
+	seenApps := map[string]bool{}
+	apps := make([]CatalogApp, 0, len(catalog.Apps))
+	for _, entry := range catalog.Apps {
+		if !app.ValidAppID(entry.ID) {
+			warnings = append(warnings, fmt.Sprintf("skipped an app with id %q, which isn't a valid app id", entry.ID))
+			continue
+		}
+		if seenApps[entry.ID] {
+			warnings = append(warnings, fmt.Sprintf("skipped a second entry for %s", entry.ID))
+			continue
+		}
+		seenApps[entry.ID] = true
+		if strings.TrimSpace(entry.Listing.Name) == "" {
+			entry.Listing.Name = entry.ID
+		}
+		seenVersions := map[string]bool{}
+		versions := make([]CatalogVersion, 0, len(entry.Versions))
+		for _, version := range entry.Versions {
+			if problem := checkVersion(version); problem != "" {
+				warnings = append(warnings, fmt.Sprintf("skipped %s %s: %s", entry.ID, version.Version, problem))
+				continue
+			}
+			if seenVersions[version.Version] {
+				warnings = append(warnings, fmt.Sprintf("skipped a second entry for %s %s", entry.ID, version.Version))
+				continue
+			}
+			seenVersions[version.Version] = true
+			version.SHA256 = strings.ToLower(version.SHA256)
+			versions = append(versions, version)
+		}
+		if len(versions) == 0 {
+			warnings = append(warnings, fmt.Sprintf("skipped %s, which has no usable versions", entry.ID))
+			continue
+		}
+		sort.SliceStable(versions, func(i, j int) bool {
+			return app.CompareVersions(versions[i].Version, versions[j].Version) > 0
+		})
+		entry.Versions = versions
+		apps = append(apps, entry)
+	}
+	catalog.Apps = apps
+	return &catalog, warnings, nil
+}
+
+func checkVersion(version CatalogVersion) string {
+	switch {
+	case !app.ValidAppVersion(version.Version):
+		return "the version isn't valid"
+	case strings.TrimSpace(version.URL) == "":
+		return "it has no download URL"
+	case !validSHA256(version.SHA256):
+		return "its sha256 isn't 64 hex characters"
+	case version.Size <= 0 || version.Size > app.MaxPackageBytes:
+		return fmt.Sprintf("its size must be between 1 byte and %d MiB", app.MaxPackageBytes>>20)
+	}
+	if _, err := url.Parse(version.URL); err != nil {
+		return "its download URL can't be parsed"
+	}
+	for engine, constraint := range version.Engines {
+		if _, err := app.EngineSatisfied(constraint, "0.0.0"); err != nil {
+			return fmt.Sprintf("its %s engine range is invalid", engine)
+		}
+	}
+	return ""
+}
+
+func validSHA256(value string) bool {
+	if len(value) != 64 {
+		return false
+	}
+	_, err := hex.DecodeString(value)
+	return err == nil
+}
+
+// Resolve makes every URL in the catalog absolute, relative to base (the
+// catalog's own URL). URLs that can't be parsed are cleared.
+func (c *Catalog) Resolve(base *url.URL) {
+	c.Icon = resolveURL(base, c.Icon)
+	c.Homepage = resolveURL(base, c.Homepage)
+	for i := range c.Apps {
+		entry := &c.Apps[i]
+		entry.Page = resolveURL(base, entry.Page)
+		entry.Listing.Icon = resolveURL(base, entry.Listing.Icon)
+		for j := range entry.Versions {
+			entry.Versions[j].URL = resolveURL(base, entry.Versions[j].URL)
+		}
+	}
+}
+
+func resolveURL(base *url.URL, ref string) string {
+	ref = strings.TrimSpace(ref)
+	if ref == "" {
+		return ""
+	}
+	parsed, err := url.Parse(ref)
+	if err != nil {
+		return ""
+	}
+	return base.ResolveReference(parsed).String()
+}
+
+// App returns the catalog's entry for id, or nil.
+func (c *Catalog) App(id string) *CatalogApp {
+	for i := range c.Apps {
+		if c.Apps[i].ID == id {
+			return &c.Apps[i]
+		}
+	}
+	return nil
+}
+
+// Version returns the entry for version, or nil.
+func (a *CatalogApp) Version(version string) *CatalogVersion {
+	for i := range a.Versions {
+		if a.Versions[i].Version == version {
+			return &a.Versions[i]
+		}
+	}
+	return nil
+}
+
+// Newest returns the newest version that isn't yanked and whose Forge engine
+// range accepts forgeVersion, or nil.
+func (a *CatalogApp) Newest(forgeVersion string) *CatalogVersion {
+	for i := range a.Versions {
+		version := &a.Versions[i]
+		if version.Yanked != nil {
+			continue
+		}
+		if ok, err := app.EngineSatisfied(version.Engines[app.EngineForge], forgeVersion); err != nil || !ok {
+			continue
+		}
+		return version
+	}
+	return nil
+}

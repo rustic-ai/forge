@@ -10,12 +10,16 @@ const (
 	// AppUpgradesV1Capability: chats are pinned to their app version and
 	// can be updated (GET /api/guilds/{id}/app and the upgrade routes).
 	AppUpgradesV1Capability = "app_upgrades_v1"
+	// AppStoresV1Capability: organizations can add app stores and install
+	// from them (the /catalog/app-stores routes).
+	AppStoresV1Capability = "app_stores_v1"
 )
 
 var rusticV1Capabilities = []string{
 	LaunchRequirementsV2Capability,
 	DependencyProfilesV1Capability,
 	LaunchPreparationV1Capability,
+	AppStoresV1Capability,
 }
 
 type RusticCapabilitiesResponse struct {

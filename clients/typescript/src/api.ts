@@ -23,6 +23,14 @@ import type { RequestArgs } from './base';
 // @ts-ignore
 import { BASE_PATH, COLLECTION_FORMATS, BaseAPI, RequiredError, operationServerMap } from './base';
 
+export interface AddAppStoreRequest {
+    /**
+     * The store\'s site or catalog URL. rustic-store.json is added when the URL doesn\'t end in .json.
+     */
+    'url': string;
+    'user_id'?: string;
+    'organization_id'?: string;
+}
 export interface AddMessageToBoardRequest {
     'message_id': string;
 }
@@ -410,6 +418,124 @@ export interface AppSoftwareSummary {
     'host_provided': number;
     'agents': Array<AppSoftwareAgent>;
     'images'?: Array<string>;
+}
+export interface AppStore {
+    'id': string;
+    /**
+     * The catalog\'s URL.
+     */
+    'url': string;
+    'name': string;
+    'description'?: string;
+    'homepage'?: string;
+    /**
+     * Added from FORGE_DEFAULT_STORES.
+     */
+    'default': boolean;
+    'added_by'?: string;
+    'added_at': string;
+    /**
+     * The last successful fetch.
+     */
+    'fetched_at'?: string;
+    /**
+     * The last attempt.
+     */
+    'checked_at'?: string;
+    /**
+     * Why the last attempt failed; the last good catalog is kept.
+     */
+    'last_error'?: string;
+    'app_count': number;
+    /**
+     * Catalog entries Forge skipped.
+     */
+    'warnings': Array<string>;
+}
+export interface AppStoreApp {
+    'app_id': string;
+    'listing': AppStoreListing;
+    'stores': Array<AppStoreOffer>;
+    'newest'?: string;
+    /**
+     * The id of the store offering the newest version.
+     */
+    'newest_store'?: string;
+    /**
+     * The organization\'s highest installed version.
+     */
+    'installed_version'?: string;
+    'update_available': boolean;
+    /**
+     * Why a store withdrew the installed version.
+     */
+    'installed_yanked'?: string;
+}
+export interface AppStoreInstallRequest {
+    'user_id'?: string;
+    'organization_id'?: string;
+}
+export interface AppStoreListing {
+    'name': string;
+    'tagline'?: string;
+    'short_description'?: string;
+    'category'?: string;
+    'tags'?: Array<string>;
+    /**
+     * A Forge path that proxies the store\'s icon.
+     */
+    'icon'?: string;
+}
+export interface AppStoreOffer {
+    'store': AppStoreRef;
+    'publisher'?: string;
+    /**
+     * The app\'s page on the store\'s website.
+     */
+    'page'?: string;
+    'versions': Array<AppStoreVersion>;
+    /**
+     * The newest version this Forge can install.
+     */
+    'newest'?: string;
+}
+export interface AppStoreRef {
+    'id': string;
+    'name': string;
+    'url': string;
+}
+export interface AppStoreRequires {
+    'secrets': Array<string>;
+    'oauth': Array<string>;
+}
+/**
+ * A signature as the store\'s exporter saw it. Informational: Forge checks the package\'s signatures itself.
+ */
+export interface AppStoreSigner {
+    'type': string;
+    'display'?: string;
+    'issuer'?: string;
+    'subject'?: string;
+    'source_repository'?: string;
+    'source_ref'?: string;
+    'key_id'?: string;
+    'publisher'?: string;
+}
+export interface AppStoreVersion {
+    'version': string;
+    'size': bigint;
+    'released_at'?: string;
+    'release_notes'?: string;
+    'requires'?: AppStoreRequires;
+    'signed_by': Array<AppStoreSigner>;
+    /**
+     * Why the store withdrew this version.
+     */
+    'yanked'?: string;
+    /**
+     * False when the version needs another Forge.
+     */
+    'compatible': boolean;
 }
 export interface AppTrust {
     'status': AppTrustStatusEnum;
@@ -903,6 +1029,15 @@ export interface InstalledApp {
      * Chats with an update in flight to or from this version.
      */
     'pending_count'?: number;
+    'store'?: AppStoreRef;
+    /**
+     * On the latest row: a newer version one of the organization\'s stores offers.
+     */
+    'available_version'?: string;
+    /**
+     * Why a store withdrew this version.
+     */
+    'yanked'?: string;
 }
 export interface JSONataPredicate {
     'expression': string;
@@ -1851,6 +1986,46 @@ export class AgentsApi extends BaseAPI {
 export const AppsApiAxiosParamCreator = function (configuration?: Configuration) {
     return {
         /**
+         * Fetches the store\'s catalog and adds the store.
+         * @summary Add App Store
+         * @param {AddAppStoreRequest} addAppStoreRequest 
+         * @param {string} [organizationId] The organization whose stores these are. Defaults to Forge\&#39;s local organization.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        addAppStore: async (addAppStoreRequest: AddAppStoreRequest, organizationId?: string, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'addAppStoreRequest' is not null or undefined
+            assertParamExists('addAppStore', 'addAppStoreRequest', addAppStoreRequest)
+            const localVarPath = `/catalog/app-stores`;
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'POST', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            if (organizationId !== undefined) {
+                localVarQueryParameter['organization_id'] = organizationId;
+            }
+
+            localVarHeaderParameter['Content-Type'] = 'application/json';
+            localVarHeaderParameter['Accept'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+            localVarRequestOptions.data = serializeDataIfNeeded(addAppStoreRequest, localVarRequestOptions, configuration)
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
          * 
          * @summary Export Blueprint As App Package
          * @param {string | null} blueprintId 
@@ -1874,6 +2049,49 @@ export const AppsApiAxiosParamCreator = function (configuration?: Configuration)
             const localVarQueryParameter = {} as any;
 
             localVarHeaderParameter['Accept'] = 'application/zip,application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
+         * 
+         * @summary Get App Icon From Store
+         * @param {string} storeId 
+         * @param {string | null} appId 
+         * @param {string} [organizationId] The organization whose stores these are. Defaults to Forge\&#39;s local organization.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        getAppStoreAppIcon: async (storeId: string, appId: string | null, organizationId?: string, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'storeId' is not null or undefined
+            assertParamExists('getAppStoreAppIcon', 'storeId', storeId)
+            // verify required parameter 'appId' is not null or undefined
+            assertParamExists('getAppStoreAppIcon', 'appId', appId)
+            const localVarPath = `/catalog/app-stores/{store_id}/apps/{app_id}/icon`
+                .replace('{store_id}', encodeURIComponent(String(storeId)))
+                .replace('{app_id}', encodeURIComponent(String(appId)));
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'GET', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            if (organizationId !== undefined) {
+                localVarQueryParameter['organization_id'] = organizationId;
+            }
+
+            localVarHeaderParameter['Accept'] = 'image/*,application/json';
 
             setSearchParams(localVarUrlObj, localVarQueryParameter);
             let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
@@ -1940,6 +2158,56 @@ export const AppsApiAxiosParamCreator = function (configuration?: Configuration)
             };
         },
         /**
+         * Downloads the version, checks it against the catalog, and reports what installing it would do.
+         * @summary Inspect App From Store
+         * @param {string} storeId 
+         * @param {string} appId 
+         * @param {string | null} version 
+         * @param {string} [organizationId] The organization whose stores these are. Defaults to Forge\&#39;s local organization.
+         * @param {AppStoreInstallRequest} [appStoreInstallRequest] 
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        inspectAppStoreApp: async (storeId: string, appId: string, version: string | null, organizationId?: string, appStoreInstallRequest?: AppStoreInstallRequest, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'storeId' is not null or undefined
+            assertParamExists('inspectAppStoreApp', 'storeId', storeId)
+            // verify required parameter 'appId' is not null or undefined
+            assertParamExists('inspectAppStoreApp', 'appId', appId)
+            // verify required parameter 'version' is not null or undefined
+            assertParamExists('inspectAppStoreApp', 'version', version)
+            const localVarPath = `/catalog/app-stores/{store_id}/apps/{app_id}/{version}/inspect`
+                .replace('{store_id}', encodeURIComponent(String(storeId)))
+                .replace('{app_id}', encodeURIComponent(String(appId)))
+                .replace('{version}', encodeURIComponent(String(version)));
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'POST', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            if (organizationId !== undefined) {
+                localVarQueryParameter['organization_id'] = organizationId;
+            }
+
+            localVarHeaderParameter['Content-Type'] = 'application/json';
+            localVarHeaderParameter['Accept'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+            localVarRequestOptions.data = serializeDataIfNeeded(appStoreInstallRequest, localVarRequestOptions, configuration)
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
          * Installs a .rustic package: adds its registry entries, profiles and catalog agents, and creates its blueprint.
          * @summary Install App Package
          * @param {File} file The .rustic package.
@@ -1996,6 +2264,126 @@ export const AppsApiAxiosParamCreator = function (configuration?: Configuration)
         },
         /**
          * 
+         * @summary Install App From Store
+         * @param {string} storeId 
+         * @param {string} appId 
+         * @param {string} version 
+         * @param {string} [organizationId] The organization whose stores these are. Defaults to Forge\&#39;s local organization.
+         * @param {AppStoreInstallRequest} [appStoreInstallRequest] 
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        installAppStoreApp: async (storeId: string, appId: string, version: string, organizationId?: string, appStoreInstallRequest?: AppStoreInstallRequest, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'storeId' is not null or undefined
+            assertParamExists('installAppStoreApp', 'storeId', storeId)
+            // verify required parameter 'appId' is not null or undefined
+            assertParamExists('installAppStoreApp', 'appId', appId)
+            // verify required parameter 'version' is not null or undefined
+            assertParamExists('installAppStoreApp', 'version', version)
+            const localVarPath = `/catalog/app-stores/{store_id}/apps/{app_id}/{version}/install`
+                .replace('{store_id}', encodeURIComponent(String(storeId)))
+                .replace('{app_id}', encodeURIComponent(String(appId)))
+                .replace('{version}', encodeURIComponent(String(version)));
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'POST', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            if (organizationId !== undefined) {
+                localVarQueryParameter['organization_id'] = organizationId;
+            }
+
+            localVarHeaderParameter['Content-Type'] = 'application/json';
+            localVarHeaderParameter['Accept'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+            localVarRequestOptions.data = serializeDataIfNeeded(appStoreInstallRequest, localVarRequestOptions, configuration)
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
+         * Apps from all the organization\'s stores, merged by app id, with installed versions and updates.
+         * @summary List Apps In App Stores
+         * @param {string} [organizationId] The organization whose stores these are. Defaults to Forge\&#39;s local organization.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        listAppStoreApps: async (organizationId?: string, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            const localVarPath = `/catalog/app-stores/apps`;
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'GET', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            if (organizationId !== undefined) {
+                localVarQueryParameter['organization_id'] = organizationId;
+            }
+
+            localVarHeaderParameter['Accept'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
+         * 
+         * @summary List App Stores
+         * @param {string | null} [organizationId] The organization whose stores these are. Defaults to Forge\&#39;s local organization.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        listAppStores: async (organizationId?: string | null, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            const localVarPath = `/catalog/app-stores`;
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'GET', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            if (organizationId !== undefined) {
+                localVarQueryParameter['organization_id'] = organizationId;
+            }
+
+            localVarHeaderParameter['Accept'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
+         * 
          * @summary List Installed Apps
          * @param {string | null} [organizationId] List what this organization has: its own installs and its blueprints for versions other organizations installed.
          * @param {*} [options] Override http request option.
@@ -2030,15 +2418,93 @@ export const AppsApiAxiosParamCreator = function (configuration?: Configuration)
             };
         },
         /**
+         * Fetches the store\'s catalog now. A failure is reported in last_error.
+         * @summary Refresh App Store
+         * @param {string} storeId 
+         * @param {string} [organizationId] The organization whose stores these are. Defaults to Forge\&#39;s local organization.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        refreshAppStore: async (storeId: string, organizationId?: string, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'storeId' is not null or undefined
+            assertParamExists('refreshAppStore', 'storeId', storeId)
+            const localVarPath = `/catalog/app-stores/{store_id}/refresh`
+                .replace('{store_id}', encodeURIComponent(String(storeId)));
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'POST', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            if (organizationId !== undefined) {
+                localVarQueryParameter['organization_id'] = organizationId;
+            }
+
+            localVarHeaderParameter['Accept'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
+         * 
+         * @summary Remove App Store
+         * @param {string | null} storeId 
+         * @param {string} [organizationId] The organization whose stores these are. Defaults to Forge\&#39;s local organization.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        removeAppStore: async (storeId: string | null, organizationId?: string, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'storeId' is not null or undefined
+            assertParamExists('removeAppStore', 'storeId', storeId)
+            const localVarPath = `/catalog/app-stores/{store_id}`
+                .replace('{store_id}', encodeURIComponent(String(storeId)));
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'DELETE', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            if (organizationId !== undefined) {
+                localVarQueryParameter['organization_id'] = organizationId;
+            }
+
+            localVarHeaderParameter['Accept'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
          * 
          * @summary Uninstall App
-         * @param {string | null} appId 
-         * @param {string | null} version 
+         * @param {string} appId 
+         * @param {string} version 
          * @param {string | null} [organizationId] Uninstall this organization\&#39;s copy. Without it, the primary install.
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        uninstallApp: async (appId: string | null, version: string | null, organizationId?: string | null, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+        uninstallApp: async (appId: string, version: string, organizationId?: string | null, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
             // verify required parameter 'appId' is not null or undefined
             assertParamExists('uninstallApp', 'appId', appId)
             // verify required parameter 'version' is not null or undefined
@@ -2082,6 +2548,20 @@ export const AppsApiFp = function(configuration?: Configuration) {
     const localVarAxiosParamCreator = AppsApiAxiosParamCreator(configuration)
     return {
         /**
+         * Fetches the store\'s catalog and adds the store.
+         * @summary Add App Store
+         * @param {AddAppStoreRequest} addAppStoreRequest 
+         * @param {string} [organizationId] The organization whose stores these are. Defaults to Forge\&#39;s local organization.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async addAppStore(addAppStoreRequest: AddAppStoreRequest, organizationId?: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<AppStore>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.addAppStore(addAppStoreRequest, organizationId, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['AppsApi.addAppStore']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
          * 
          * @summary Export Blueprint As App Package
          * @param {string | null} blueprintId 
@@ -2092,6 +2572,21 @@ export const AppsApiFp = function(configuration?: Configuration) {
             const localVarAxiosArgs = await localVarAxiosParamCreator.exportBlueprint(blueprintId, options);
             const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
             const localVarOperationServerBasePath = operationServerMap['AppsApi.exportBlueprint']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
+         * 
+         * @summary Get App Icon From Store
+         * @param {string} storeId 
+         * @param {string | null} appId 
+         * @param {string} [organizationId] The organization whose stores these are. Defaults to Forge\&#39;s local organization.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async getAppStoreAppIcon(storeId: string, appId: string | null, organizationId?: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<File>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.getAppStoreAppIcon(storeId, appId, organizationId, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['AppsApi.getAppStoreAppIcon']?.[localVarOperationServerIndex]?.url;
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
@@ -2108,6 +2603,23 @@ export const AppsApiFp = function(configuration?: Configuration) {
             const localVarAxiosArgs = await localVarAxiosParamCreator.inspectApp(file, source, userId, organizationId, options);
             const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
             const localVarOperationServerBasePath = operationServerMap['AppsApi.inspectApp']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
+         * Downloads the version, checks it against the catalog, and reports what installing it would do.
+         * @summary Inspect App From Store
+         * @param {string} storeId 
+         * @param {string} appId 
+         * @param {string | null} version 
+         * @param {string} [organizationId] The organization whose stores these are. Defaults to Forge\&#39;s local organization.
+         * @param {AppStoreInstallRequest} [appStoreInstallRequest] 
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async inspectAppStoreApp(storeId: string, appId: string, version: string | null, organizationId?: string, appStoreInstallRequest?: AppStoreInstallRequest, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<AppInspectResponse>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.inspectAppStoreApp(storeId, appId, version, organizationId, appStoreInstallRequest, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['AppsApi.inspectAppStoreApp']?.[localVarOperationServerIndex]?.url;
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
@@ -2128,6 +2640,49 @@ export const AppsApiFp = function(configuration?: Configuration) {
         },
         /**
          * 
+         * @summary Install App From Store
+         * @param {string} storeId 
+         * @param {string} appId 
+         * @param {string} version 
+         * @param {string} [organizationId] The organization whose stores these are. Defaults to Forge\&#39;s local organization.
+         * @param {AppStoreInstallRequest} [appStoreInstallRequest] 
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async installAppStoreApp(storeId: string, appId: string, version: string, organizationId?: string, appStoreInstallRequest?: AppStoreInstallRequest, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<AppInstallResult>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.installAppStoreApp(storeId, appId, version, organizationId, appStoreInstallRequest, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['AppsApi.installAppStoreApp']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
+         * Apps from all the organization\'s stores, merged by app id, with installed versions and updates.
+         * @summary List Apps In App Stores
+         * @param {string} [organizationId] The organization whose stores these are. Defaults to Forge\&#39;s local organization.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async listAppStoreApps(organizationId?: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<Array<AppStoreApp>>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.listAppStoreApps(organizationId, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['AppsApi.listAppStoreApps']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
+         * 
+         * @summary List App Stores
+         * @param {string | null} [organizationId] The organization whose stores these are. Defaults to Forge\&#39;s local organization.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async listAppStores(organizationId?: string | null, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<Array<AppStore>>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.listAppStores(organizationId, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['AppsApi.listAppStores']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
+         * 
          * @summary List Installed Apps
          * @param {string | null} [organizationId] List what this organization has: its own installs and its blueprints for versions other organizations installed.
          * @param {*} [options] Override http request option.
@@ -2140,15 +2695,43 @@ export const AppsApiFp = function(configuration?: Configuration) {
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
+         * Fetches the store\'s catalog now. A failure is reported in last_error.
+         * @summary Refresh App Store
+         * @param {string} storeId 
+         * @param {string} [organizationId] The organization whose stores these are. Defaults to Forge\&#39;s local organization.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async refreshAppStore(storeId: string, organizationId?: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<AppStore>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.refreshAppStore(storeId, organizationId, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['AppsApi.refreshAppStore']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
+         * 
+         * @summary Remove App Store
+         * @param {string | null} storeId 
+         * @param {string} [organizationId] The organization whose stores these are. Defaults to Forge\&#39;s local organization.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async removeAppStore(storeId: string | null, organizationId?: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<void>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.removeAppStore(storeId, organizationId, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['AppsApi.removeAppStore']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
          * 
          * @summary Uninstall App
-         * @param {string | null} appId 
-         * @param {string | null} version 
+         * @param {string} appId 
+         * @param {string} version 
          * @param {string | null} [organizationId] Uninstall this organization\&#39;s copy. Without it, the primary install.
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        async uninstallApp(appId: string | null, version: string | null, organizationId?: string | null, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<void>> {
+        async uninstallApp(appId: string, version: string, organizationId?: string | null, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<void>> {
             const localVarAxiosArgs = await localVarAxiosParamCreator.uninstallApp(appId, version, organizationId, options);
             const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
             const localVarOperationServerBasePath = operationServerMap['AppsApi.uninstallApp']?.[localVarOperationServerIndex]?.url;
@@ -2164,6 +2747,16 @@ export const AppsApiFactory = function (configuration?: Configuration, basePath?
     const localVarFp = AppsApiFp(configuration)
     return {
         /**
+         * Fetches the store\'s catalog and adds the store.
+         * @summary Add App Store
+         * @param {AppsApiAddAppStoreRequest} requestParameters Request parameters.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        addAppStore(requestParameters: AppsApiAddAppStoreRequest, options?: RawAxiosRequestConfig): AxiosPromise<AppStore> {
+            return localVarFp.addAppStore(requestParameters.addAppStoreRequest, requestParameters.organizationId, options).then((request) => request(axios, basePath));
+        },
+        /**
          * 
          * @summary Export Blueprint As App Package
          * @param {AppsApiExportBlueprintRequest} requestParameters Request parameters.
@@ -2174,6 +2767,16 @@ export const AppsApiFactory = function (configuration?: Configuration, basePath?
             return localVarFp.exportBlueprint(requestParameters.blueprintId, options).then((request) => request(axios, basePath));
         },
         /**
+         * 
+         * @summary Get App Icon From Store
+         * @param {AppsApiGetAppStoreAppIconRequest} requestParameters Request parameters.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        getAppStoreAppIcon(requestParameters: AppsApiGetAppStoreAppIconRequest, options?: RawAxiosRequestConfig): AxiosPromise<File> {
+            return localVarFp.getAppStoreAppIcon(requestParameters.storeId, requestParameters.appId, requestParameters.organizationId, options).then((request) => request(axios, basePath));
+        },
+        /**
          * Checks a .rustic package and reports what installing it would do. Nothing is written.
          * @summary Inspect App Package
          * @param {AppsApiInspectAppRequest} requestParameters Request parameters.
@@ -2182,6 +2785,16 @@ export const AppsApiFactory = function (configuration?: Configuration, basePath?
          */
         inspectApp(requestParameters: AppsApiInspectAppRequest, options?: RawAxiosRequestConfig): AxiosPromise<AppInspectResponse> {
             return localVarFp.inspectApp(requestParameters.file, requestParameters.source, requestParameters.userId, requestParameters.organizationId, options).then((request) => request(axios, basePath));
+        },
+        /**
+         * Downloads the version, checks it against the catalog, and reports what installing it would do.
+         * @summary Inspect App From Store
+         * @param {AppsApiInspectAppStoreAppRequest} requestParameters Request parameters.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        inspectAppStoreApp(requestParameters: AppsApiInspectAppStoreAppRequest, options?: RawAxiosRequestConfig): AxiosPromise<AppInspectResponse> {
+            return localVarFp.inspectAppStoreApp(requestParameters.storeId, requestParameters.appId, requestParameters.version, requestParameters.organizationId, requestParameters.appStoreInstallRequest, options).then((request) => request(axios, basePath));
         },
         /**
          * Installs a .rustic package: adds its registry entries, profiles and catalog agents, and creates its blueprint.
@@ -2195,6 +2808,36 @@ export const AppsApiFactory = function (configuration?: Configuration, basePath?
         },
         /**
          * 
+         * @summary Install App From Store
+         * @param {AppsApiInstallAppStoreAppRequest} requestParameters Request parameters.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        installAppStoreApp(requestParameters: AppsApiInstallAppStoreAppRequest, options?: RawAxiosRequestConfig): AxiosPromise<AppInstallResult> {
+            return localVarFp.installAppStoreApp(requestParameters.storeId, requestParameters.appId, requestParameters.version, requestParameters.organizationId, requestParameters.appStoreInstallRequest, options).then((request) => request(axios, basePath));
+        },
+        /**
+         * Apps from all the organization\'s stores, merged by app id, with installed versions and updates.
+         * @summary List Apps In App Stores
+         * @param {AppsApiListAppStoreAppsRequest} requestParameters Request parameters.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        listAppStoreApps(requestParameters: AppsApiListAppStoreAppsRequest = {}, options?: RawAxiosRequestConfig): AxiosPromise<Array<AppStoreApp>> {
+            return localVarFp.listAppStoreApps(requestParameters.organizationId, options).then((request) => request(axios, basePath));
+        },
+        /**
+         * 
+         * @summary List App Stores
+         * @param {AppsApiListAppStoresRequest} requestParameters Request parameters.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        listAppStores(requestParameters: AppsApiListAppStoresRequest = {}, options?: RawAxiosRequestConfig): AxiosPromise<Array<AppStore>> {
+            return localVarFp.listAppStores(requestParameters.organizationId, options).then((request) => request(axios, basePath));
+        },
+        /**
+         * 
          * @summary List Installed Apps
          * @param {AppsApiListAppsRequest} requestParameters Request parameters.
          * @param {*} [options] Override http request option.
@@ -2202,6 +2845,26 @@ export const AppsApiFactory = function (configuration?: Configuration, basePath?
          */
         listApps(requestParameters: AppsApiListAppsRequest = {}, options?: RawAxiosRequestConfig): AxiosPromise<Array<InstalledApp>> {
             return localVarFp.listApps(requestParameters.organizationId, options).then((request) => request(axios, basePath));
+        },
+        /**
+         * Fetches the store\'s catalog now. A failure is reported in last_error.
+         * @summary Refresh App Store
+         * @param {AppsApiRefreshAppStoreRequest} requestParameters Request parameters.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        refreshAppStore(requestParameters: AppsApiRefreshAppStoreRequest, options?: RawAxiosRequestConfig): AxiosPromise<AppStore> {
+            return localVarFp.refreshAppStore(requestParameters.storeId, requestParameters.organizationId, options).then((request) => request(axios, basePath));
+        },
+        /**
+         * 
+         * @summary Remove App Store
+         * @param {AppsApiRemoveAppStoreRequest} requestParameters Request parameters.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        removeAppStore(requestParameters: AppsApiRemoveAppStoreRequest, options?: RawAxiosRequestConfig): AxiosPromise<void> {
+            return localVarFp.removeAppStore(requestParameters.storeId, requestParameters.organizationId, options).then((request) => request(axios, basePath));
         },
         /**
          * 
@@ -2217,10 +2880,36 @@ export const AppsApiFactory = function (configuration?: Configuration, basePath?
 };
 
 /**
+ * Request parameters for addAppStore operation in AppsApi.
+ */
+export interface AppsApiAddAppStoreRequest {
+    readonly addAppStoreRequest: AddAppStoreRequest
+
+    /**
+     * The organization whose stores these are. Defaults to Forge\&#39;s local organization.
+     */
+    readonly organizationId?: string
+}
+
+/**
  * Request parameters for exportBlueprint operation in AppsApi.
  */
 export interface AppsApiExportBlueprintRequest {
     readonly blueprintId: string | null
+}
+
+/**
+ * Request parameters for getAppStoreAppIcon operation in AppsApi.
+ */
+export interface AppsApiGetAppStoreAppIconRequest {
+    readonly storeId: string
+
+    readonly appId: string | null
+
+    /**
+     * The organization whose stores these are. Defaults to Forge\&#39;s local organization.
+     */
+    readonly organizationId?: string
 }
 
 /**
@@ -2249,6 +2938,24 @@ export interface AppsApiInspectAppRequest {
 }
 
 /**
+ * Request parameters for inspectAppStoreApp operation in AppsApi.
+ */
+export interface AppsApiInspectAppStoreAppRequest {
+    readonly storeId: string
+
+    readonly appId: string
+
+    readonly version: string | null
+
+    /**
+     * The organization whose stores these are. Defaults to Forge\&#39;s local organization.
+     */
+    readonly organizationId?: string
+
+    readonly appStoreInstallRequest?: AppStoreInstallRequest
+}
+
+/**
  * Request parameters for installApp operation in AppsApi.
  */
 export interface AppsApiInstallAppRequest {
@@ -2274,6 +2981,44 @@ export interface AppsApiInstallAppRequest {
 }
 
 /**
+ * Request parameters for installAppStoreApp operation in AppsApi.
+ */
+export interface AppsApiInstallAppStoreAppRequest {
+    readonly storeId: string
+
+    readonly appId: string
+
+    readonly version: string
+
+    /**
+     * The organization whose stores these are. Defaults to Forge\&#39;s local organization.
+     */
+    readonly organizationId?: string
+
+    readonly appStoreInstallRequest?: AppStoreInstallRequest
+}
+
+/**
+ * Request parameters for listAppStoreApps operation in AppsApi.
+ */
+export interface AppsApiListAppStoreAppsRequest {
+    /**
+     * The organization whose stores these are. Defaults to Forge\&#39;s local organization.
+     */
+    readonly organizationId?: string
+}
+
+/**
+ * Request parameters for listAppStores operation in AppsApi.
+ */
+export interface AppsApiListAppStoresRequest {
+    /**
+     * The organization whose stores these are. Defaults to Forge\&#39;s local organization.
+     */
+    readonly organizationId?: string | null
+}
+
+/**
  * Request parameters for listApps operation in AppsApi.
  */
 export interface AppsApiListAppsRequest {
@@ -2284,12 +3029,36 @@ export interface AppsApiListAppsRequest {
 }
 
 /**
+ * Request parameters for refreshAppStore operation in AppsApi.
+ */
+export interface AppsApiRefreshAppStoreRequest {
+    readonly storeId: string
+
+    /**
+     * The organization whose stores these are. Defaults to Forge\&#39;s local organization.
+     */
+    readonly organizationId?: string
+}
+
+/**
+ * Request parameters for removeAppStore operation in AppsApi.
+ */
+export interface AppsApiRemoveAppStoreRequest {
+    readonly storeId: string | null
+
+    /**
+     * The organization whose stores these are. Defaults to Forge\&#39;s local organization.
+     */
+    readonly organizationId?: string
+}
+
+/**
  * Request parameters for uninstallApp operation in AppsApi.
  */
 export interface AppsApiUninstallAppRequest {
-    readonly appId: string | null
+    readonly appId: string
 
-    readonly version: string | null
+    readonly version: string
 
     /**
      * Uninstall this organization\&#39;s copy. Without it, the primary install.
@@ -2302,6 +3071,17 @@ export interface AppsApiUninstallAppRequest {
  */
 export class AppsApi extends BaseAPI {
     /**
+     * Fetches the store\'s catalog and adds the store.
+     * @summary Add App Store
+     * @param {AppsApiAddAppStoreRequest} requestParameters Request parameters.
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public addAppStore(requestParameters: AppsApiAddAppStoreRequest, options?: RawAxiosRequestConfig) {
+        return AppsApiFp(this.configuration).addAppStore(requestParameters.addAppStoreRequest, requestParameters.organizationId, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
      * 
      * @summary Export Blueprint As App Package
      * @param {AppsApiExportBlueprintRequest} requestParameters Request parameters.
@@ -2313,6 +3093,17 @@ export class AppsApi extends BaseAPI {
     }
 
     /**
+     * 
+     * @summary Get App Icon From Store
+     * @param {AppsApiGetAppStoreAppIconRequest} requestParameters Request parameters.
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public getAppStoreAppIcon(requestParameters: AppsApiGetAppStoreAppIconRequest, options?: RawAxiosRequestConfig) {
+        return AppsApiFp(this.configuration).getAppStoreAppIcon(requestParameters.storeId, requestParameters.appId, requestParameters.organizationId, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
      * Checks a .rustic package and reports what installing it would do. Nothing is written.
      * @summary Inspect App Package
      * @param {AppsApiInspectAppRequest} requestParameters Request parameters.
@@ -2321,6 +3112,17 @@ export class AppsApi extends BaseAPI {
      */
     public inspectApp(requestParameters: AppsApiInspectAppRequest, options?: RawAxiosRequestConfig) {
         return AppsApiFp(this.configuration).inspectApp(requestParameters.file, requestParameters.source, requestParameters.userId, requestParameters.organizationId, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
+     * Downloads the version, checks it against the catalog, and reports what installing it would do.
+     * @summary Inspect App From Store
+     * @param {AppsApiInspectAppStoreAppRequest} requestParameters Request parameters.
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public inspectAppStoreApp(requestParameters: AppsApiInspectAppStoreAppRequest, options?: RawAxiosRequestConfig) {
+        return AppsApiFp(this.configuration).inspectAppStoreApp(requestParameters.storeId, requestParameters.appId, requestParameters.version, requestParameters.organizationId, requestParameters.appStoreInstallRequest, options).then((request) => request(this.axios, this.basePath));
     }
 
     /**
@@ -2336,6 +3138,39 @@ export class AppsApi extends BaseAPI {
 
     /**
      * 
+     * @summary Install App From Store
+     * @param {AppsApiInstallAppStoreAppRequest} requestParameters Request parameters.
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public installAppStoreApp(requestParameters: AppsApiInstallAppStoreAppRequest, options?: RawAxiosRequestConfig) {
+        return AppsApiFp(this.configuration).installAppStoreApp(requestParameters.storeId, requestParameters.appId, requestParameters.version, requestParameters.organizationId, requestParameters.appStoreInstallRequest, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
+     * Apps from all the organization\'s stores, merged by app id, with installed versions and updates.
+     * @summary List Apps In App Stores
+     * @param {AppsApiListAppStoreAppsRequest} requestParameters Request parameters.
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public listAppStoreApps(requestParameters: AppsApiListAppStoreAppsRequest = {}, options?: RawAxiosRequestConfig) {
+        return AppsApiFp(this.configuration).listAppStoreApps(requestParameters.organizationId, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
+     * 
+     * @summary List App Stores
+     * @param {AppsApiListAppStoresRequest} requestParameters Request parameters.
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public listAppStores(requestParameters: AppsApiListAppStoresRequest = {}, options?: RawAxiosRequestConfig) {
+        return AppsApiFp(this.configuration).listAppStores(requestParameters.organizationId, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
+     * 
      * @summary List Installed Apps
      * @param {AppsApiListAppsRequest} requestParameters Request parameters.
      * @param {*} [options] Override http request option.
@@ -2343,6 +3178,28 @@ export class AppsApi extends BaseAPI {
      */
     public listApps(requestParameters: AppsApiListAppsRequest = {}, options?: RawAxiosRequestConfig) {
         return AppsApiFp(this.configuration).listApps(requestParameters.organizationId, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
+     * Fetches the store\'s catalog now. A failure is reported in last_error.
+     * @summary Refresh App Store
+     * @param {AppsApiRefreshAppStoreRequest} requestParameters Request parameters.
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public refreshAppStore(requestParameters: AppsApiRefreshAppStoreRequest, options?: RawAxiosRequestConfig) {
+        return AppsApiFp(this.configuration).refreshAppStore(requestParameters.storeId, requestParameters.organizationId, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
+     * 
+     * @summary Remove App Store
+     * @param {AppsApiRemoveAppStoreRequest} requestParameters Request parameters.
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public removeAppStore(requestParameters: AppsApiRemoveAppStoreRequest, options?: RawAxiosRequestConfig) {
+        return AppsApiFp(this.configuration).removeAppStore(requestParameters.storeId, requestParameters.organizationId, options).then((request) => request(this.axios, this.basePath));
     }
 
     /**

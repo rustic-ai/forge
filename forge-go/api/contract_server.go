@@ -414,6 +414,40 @@ func (s *Server) UninstallApp(c *gin.Context, appID string, version string, _ co
 	s.dispatch(c, sameSiteOnly(s.handleUninstallApp()), map[string]string{"app_id": appID, "version": version})
 }
 
+// The app store routes read organization_id and user_id from the request
+// itself.
+func (s *Server) ListAppStores(c *gin.Context, _ contract.ListAppStoresParams) {
+	s.dispatch(c, s.handleListAppStores(), nil)
+}
+
+func (s *Server) AddAppStore(c *gin.Context, _ contract.AddAppStoreParams) {
+	s.dispatch(c, sameSiteOnly(s.handleAddAppStore()), nil)
+}
+
+func (s *Server) ListAppStoreApps(c *gin.Context, _ contract.ListAppStoreAppsParams) {
+	s.dispatch(c, s.handleListStoreApps(), nil)
+}
+
+func (s *Server) RemoveAppStore(c *gin.Context, storeID string, _ contract.RemoveAppStoreParams) {
+	s.dispatch(c, sameSiteOnly(s.handleRemoveAppStore()), map[string]string{"store_id": storeID})
+}
+
+func (s *Server) RefreshAppStore(c *gin.Context, storeID string, _ contract.RefreshAppStoreParams) {
+	s.dispatch(c, sameSiteOnly(s.handleRefreshAppStore()), map[string]string{"store_id": storeID})
+}
+
+func (s *Server) GetAppStoreAppIcon(c *gin.Context, storeID, appID string, _ contract.GetAppStoreAppIconParams) {
+	s.dispatch(c, s.handleStoreAppIcon(), map[string]string{"store_id": storeID, "app_id": appID})
+}
+
+func (s *Server) InspectAppStoreApp(c *gin.Context, storeID, appID, appVersion string, _ contract.InspectAppStoreAppParams) {
+	s.dispatch(c, sameSiteOnly(s.handleInspectStoreApp()), map[string]string{"store_id": storeID, "app_id": appID, "version": appVersion})
+}
+
+func (s *Server) InstallAppStoreApp(c *gin.Context, storeID, appID, appVersion string, _ contract.InstallAppStoreAppParams) {
+	s.dispatch(c, sameSiteOnly(s.handleInstallStoreApp()), map[string]string{"store_id": storeID, "app_id": appID, "version": appVersion})
+}
+
 func (s *Server) ExportBlueprint(c *gin.Context, blueprintID string) {
 	s.dispatch(c, s.handleExportBlueprint(), map[string]string{"id": blueprintID})
 }
