@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -243,7 +244,9 @@ type parsedStore struct {
 
 func parseStore(source store.AppStoreSource) parsedStore {
 	parsed := parsedStore{source: source, warnings: []string{}}
-	if len(source.Catalog) == 0 {
+	// A store that was never fetched has no catalog, which the database
+	// may hold as JSON null.
+	if raw := bytes.TrimSpace(source.Catalog); len(raw) == 0 || bytes.Equal(raw, []byte("null")) {
 		return parsed
 	}
 	catalog, warnings, err := appstore.Parse(source.Catalog)

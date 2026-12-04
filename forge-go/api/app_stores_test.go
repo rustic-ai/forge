@@ -15,6 +15,7 @@ import (
 
 	"github.com/rustic-ai/forge/forge-go/app"
 	"github.com/rustic-ai/forge/forge-go/appstore"
+	"github.com/rustic-ai/forge/forge-go/guild/store"
 )
 
 // fakeStore serves a catalog and packages over plain http, which
@@ -319,5 +320,14 @@ func TestAppStoreRefreshKeepsLastGoodCatalog(t *testing.T) {
 	}
 	if source.LeaseOwner != "" {
 		t.Error("the refresh lease wasn't released")
+	}
+}
+
+func TestParseStoreWithoutCatalog(t *testing.T) {
+	for _, raw := range []string{"", "null", " null\n"} {
+		parsed := parseStore(store.AppStoreSource{URL: "https://example.com/rustic-store.json", Catalog: store.RawJSON(raw)})
+		if parsed.catalog != nil || len(parsed.warnings) != 0 {
+			t.Fatalf("catalog %q: got catalog %v, warnings %v", raw, parsed.catalog, parsed.warnings)
+		}
 	}
 }
