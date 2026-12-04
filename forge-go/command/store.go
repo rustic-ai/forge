@@ -302,10 +302,17 @@ func exportStore(ctx context.Context, opts storeExportOptions) error {
 	// Check every package; group versions by app.
 	byApp := map[string][]*exportedVersion{}
 	seen := map[string]*exportedVersion{}
+	left := map[string]bool{}
 	for _, src := range sources {
 		pkg, err := app.Read(src.data)
 		if err != nil {
 			return fmt.Errorf("%s: %w", src.origin, err)
+		}
+		// An unlisted app's packages are left out before anything else is
+		// checked, so one the store doesn't list can't fail the export.
+		if !config.Lists(pkg.Manifest.ID) {
+			left[pkg.Manifest.ID] = true
+			continue
 		}
 		sum := sha256.Sum256(src.data)
 		version := &exportedVersion{pkg: pkg, src: src, sha256: hex.EncodeToString(sum[:])}
@@ -334,7 +341,8 @@ func exportStore(ctx context.Context, opts storeExportOptions) error {
 		byApp[pkg.Manifest.ID] = append(byApp[pkg.Manifest.ID], version)
 	}
 	for key := range config.Yanked {
-		if seen[key] == nil {
+		id, _, _ := strings.Cut(key, "@")
+		if seen[key] == nil && config.Lists(id) {
 			_, _ = fmt.Fprintf(opts.Warn, "warning: yanked %s matches no package\n", key)
 		}
 	}
@@ -410,6 +418,9 @@ func exportStore(ctx context.Context, opts storeExportOptions) error {
 		return err
 	}
 	_, _ = fmt.Fprintf(opts.Out, "Exported %d app(s), %d version(s) to %s", len(ids), versionCount, outDir)
+	if len(left) > 0 {
+		_, _ = fmt.Fprintf(opts.Out, " (left out %d unlisted app(s))", len(left))
+	}
 	if removed > 0 {
 		_, _ = fmt.Fprintf(opts.Out, " (removed %d stale file(s))", removed)
 	}

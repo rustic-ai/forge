@@ -136,13 +136,15 @@ packages:
   - url: https://example.com/a.rustic
 yanked:
   ai.rustic.a@1.0.0: crashes on start
+unlisted:
+  ai.rustic.demo: for development only
 host_packages: false
 `
 	config, err := ParseConfig([]byte(good))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if config.HostsPackages() || len(config.Packages) != 3 {
+	if config.HostsPackages() || len(config.Packages) != 3 || config.Lists("ai.rustic.demo") || !config.Lists("ai.rustic.a") {
 		t.Errorf("config = %+v", config)
 	}
 	if def, _ := ParseConfig([]byte("schema: 1\nname: x\n")); def == nil || !def.HostsPackages() {
@@ -159,6 +161,7 @@ host_packages: false
 		"repo":         "schema: 1\nname: x\npackages:\n  - github_releases: not-a-repo\n",
 		"http package": "schema: 1\nname: x\npackages:\n  - url: http://x/a.rustic\n",
 		"yanked key":   "schema: 1\nname: x\nyanked:\n  ai.rustic.a: why\n",
+		"unlisted key": "schema: 1\nname: x\nunlisted:\n  ai.rustic.a@1.0.0: why\n",
 	}
 	for name, data := range bad {
 		if _, err := ParseConfig([]byte(data)); err == nil {
