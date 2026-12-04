@@ -217,7 +217,7 @@ func (c *Client) FetchCatalog(ctx context.Context, catalogURL, etag string) (*Ca
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode == http.StatusNotModified && etag != "" {
 		return &CatalogResponse{ETag: etag, NotModified: true}, nil
 	}
@@ -244,7 +244,7 @@ func (c *Client) Download(ctx context.Context, packageURL string, size int64, sh
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("downloading the package: the store answered %s", resp.Status)
 	}
@@ -265,7 +265,7 @@ func (c *Client) FetchImage(ctx context.Context, imageURL string) ([]byte, strin
 	if err != nil {
 		return nil, "", err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		return nil, "", fmt.Errorf("the store answered %s", resp.Status)
 	}
@@ -291,7 +291,7 @@ func (c *Client) Get(ctx context.Context, rawURL string, header http.Header, lim
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("%s answered %s", resp.Request.URL.Host, resp.Status)
 	}

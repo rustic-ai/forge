@@ -136,12 +136,11 @@ type collected struct {
 
 // exportedVersion is one package after checking.
 type exportedVersion struct {
-	pkg     *app.Package
-	src     collected
-	sha256  string
-	trust   signing.TrustResult
-	report  app.Report
-	fileRel string // the package's path in the site, when hosted
+	pkg    *app.Package
+	src    collected
+	sha256 string
+	trust  signing.TrustResult
+	report app.Report
 }
 
 // Page data. JSON is valid YAML, so the same structs are Jekyll front
