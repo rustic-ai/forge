@@ -160,6 +160,28 @@ LDFLAGS := -ldflags "-s -w \
   -X github.com/rustic-ai/forge/forge-go/version.BuildDate=$(DATE)"
 ```
 
+## forge store export
+
+Builds an app store's files from its `store.yaml`: the catalog Rustic Studio reads (`rustic-store.json`), the packages, and the data for the store's website. The [`rustic-app-store`](https://github.com/rustic-ai/rustic-app-store) action runs it before building the site with Jekyll.
+
+```
+forge store export [--config store.yaml] [--out .] [--format jekyll|json] [--trust FILE]
+                   [--domain-check] [--require signed|verified]
+                   [--registry FILE --dependency-config FILE]
+```
+
+| Flag | Default | Purpose |
+|---|---|---|
+| `--config` | `store.yaml` | The store's source file. |
+| `--out` | `.` | Where to write the files. |
+| `--format` | `jekyll` | `jekyll` writes `_apps/`, `_data/store.json` and `assets/apps/` for the theme; `json` writes only `rustic-store.json`, `packages/` and `apps/<id>.json`. |
+| `--trust` | — | A trusted publishers file, so the data can say who verified a publisher. |
+| `--domain-check` | off | Also check publishers' `/.well-known/rustic-publisher.json`. |
+| `--require` | — | Fail unless every package is `signed` or `verified`. |
+| `--registry`, `--dependency-config` | — | Host files, so each app's access lists include agents the host provides. |
+
+Packages come from `path` globs, `https` URLs and every release of a GitHub repository (`github_releases: owner/repo`, read with `GITHUB_TOKEN` when it is set). The export fails if a package can't be read, or if two packages with the same app id and version differ. It lists the files it wrote in `.rustic-store-generated` and removes the ones a later export no longer writes, leaving other files alone.
+
 ## Compiled defaults vs. documented overrides
 
 It's easy to conflate the examples in the README and runbooks with what you get from a bare invocation. The table below disambiguates:
