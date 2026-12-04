@@ -23,6 +23,28 @@ the rustic-ui frontend.
 
 ## Installation
 
+Download an archive for your platform from the
+[releases](https://github.com/rustic-ai/forge/releases), or build from source.
+
+### Verifying a download
+
+Each release's archives and Python distributions have a build provenance
+attestation, which proves they were built by Forge's release workflow from
+this repository. Check one with the GitHub CLI before you use it:
+
+```bash
+gh attestation verify forge_<version>_Linux_x86_64.tar.gz \
+  --repo rustic-ai/forge \
+  --signer-workflow rustic-ai/forge/.github/workflows/forge-release.yml
+```
+
+`checksums.txt` in each release lists every file's SHA-256, but it comes
+from the same release, so on its own it only shows that a download is
+complete. Releases up to 0.9.0 were published before attestations were
+added and have none.
+
+### Building from source
+
 From the `forge-go` directory:
 
 ```bash
