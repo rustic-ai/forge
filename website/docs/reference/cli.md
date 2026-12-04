@@ -162,7 +162,7 @@ LDFLAGS := -ldflags "-s -w \
 
 ## forge store export
 
-Builds an app store's files from its `store.yaml`: the catalog Rustic Studio reads (`rustic-store.json`), the packages, and the data for the store's website. The [`rustic-app-store`](https://github.com/rustic-ai/rustic-app-store) action runs it before building the site with Jekyll.
+Builds an app store's files from its `store.yaml`: the catalog Rustic Studio reads (`rustic-store.json`), the packages, and the data for the store's website. The [`rustic-store-kit`](https://github.com/rustic-ai/rustic-store-kit) action runs it before building the site with Jekyll.
 
 ```
 forge store export [--config store.yaml] [--out .] [--format jekyll|json] [--trust FILE]

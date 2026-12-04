@@ -129,7 +129,7 @@ func TestResolveAndNewest(t *testing.T) {
 func TestParseConfig(t *testing.T) {
 	good := `schema: 1
 name: Rustic AI apps
-url: https://rustic-ai.github.io/rustic-apps-store/
+url: https://rustic-ai.github.io/rustic-apps/
 packages:
   - path: packages/*.rustic
   - github_releases: rustic-ai/rustic-apps
