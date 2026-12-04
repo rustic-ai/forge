@@ -1,0 +1,6 @@
+({
+  "format": "rustic_ai.core.ui_protocol.types.TextFormat",
+  "payload": {
+    "text": "The model couldn't answer: " & ($exists($.payload.message) ? $string($.payload.message) : "unknown error")
+  }
+})

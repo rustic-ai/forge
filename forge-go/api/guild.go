@@ -15,6 +15,7 @@ import (
 	"github.com/rustic-ai/forge/forge-go/guild"
 	"github.com/rustic-ai/forge/forge-go/guild/store"
 	"github.com/rustic-ai/forge/forge-go/infraevents"
+	"github.com/rustic-ai/forge/forge-go/lockedenv"
 	"github.com/rustic-ai/forge/forge-go/protocol"
 	"github.com/rustic-ai/forge/forge-go/supervisor"
 )
@@ -86,6 +87,23 @@ func (s *Server) HandleRelaunchGuild(w http.ResponseWriter, r *http.Request) {
 	if guildModel.Status == "stopped" || guildModel.Status == "stopping" {
 		ReplyError(w, http.StatusBadRequest, "Guild is already stopped")
 		return
+	}
+
+	// An update being applied starts the guild itself; a waiting update is
+	// applied when none of the guild's workloads run.
+	if active, err := s.store.GetActiveAppGuildUpgrade(guildID); err == nil {
+		switch active.Status {
+		case store.UpgradeSwitching, store.UpgradeStarting:
+			ReplyJSON(w, http.StatusOK, map[string]interface{}{"is_relaunching": true})
+			return
+		case store.UpgradePendingRestart:
+			workloads, err := s.activeGuildWorkloads(r.Context(), guildModel)
+			if err == nil && len(workloads) == 0 {
+				go s.applyWaitingUpgrade(active.ID, false)
+				ReplyJSON(w, http.StatusOK, map[string]interface{}{"is_relaunching": true})
+				return
+			}
+		}
 	}
 
 	isRunning, err := isManagerAgentRunning(r.Context(), s.statusStore, guildID)
@@ -229,4 +247,38 @@ func (s *Server) HandleGetGuild(w http.ResponseWriter, r *http.Request) {
 		Status:    model.Status,
 		CreatedBy: model.CreatedBy,
 	})
+}
+
+// HandleGuildSBOM returns a CycloneDX SBOM of what the guild's locked agents
+// run. Nodes record each locked agent's environment in the status store
+// when they launch it; agents without a record fall back to environments on
+// this node.
+func (s *Server) HandleGuildSBOM(w http.ResponseWriter, r *http.Request) {
+	guildID := r.PathValue("id")
+	model, err := s.store.GetGuild(guildID)
+	if err != nil {
+		ReplyError(w, http.StatusNotFound, "guild not found")
+		return
+	}
+	spec := store.ToGuildSpec(model)
+	var recorded func(agentID string) *lockedenv.Record
+	if records, ok := s.statusStore.(supervisor.EnvironmentRecordStore); ok {
+		ctx := r.Context()
+		recorded = func(agentID string) *lockedenv.Record {
+			record, err := records.GetEnvironment(ctx, guildID, agentID)
+			if err != nil {
+				slog.Warn("guild SBOM: failed to read environment record", "guild_id", guildID, "agent_id", agentID, "error", err)
+				return nil
+			}
+			return record
+		}
+	}
+	data, err := lockedenv.GuildSBOM(guildID, spec.Name, spec.Agents, recorded)
+	if err != nil {
+		ReplyError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	w.Header().Set("Content-Type", "application/vnd.cyclonedx+json")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(data)
 }

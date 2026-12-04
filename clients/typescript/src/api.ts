@@ -137,6 +137,379 @@ export interface AgentTag {
     'name'?: string | null;
 }
 /**
+ * Network and folder access the new version adds or drops.
+ */
+export interface AppAccessChanges {
+    'network_added': Array<string>;
+    'network_removed': Array<string>;
+    'filesystem_added': Array<string>;
+    'filesystem_removed': Array<string>;
+}
+/**
+ * An agent present in both versions that runs differently.
+ */
+export interface AppAgentChange {
+    'name': string;
+    'changes': Array<string>;
+}
+/**
+ * Blueprint agents compared by name.
+ */
+export interface AppAgentChanges {
+    'added': Array<string>;
+    'removed': Array<string>;
+    'changed': Array<AppAgentChange>;
+}
+export interface AppAgentInfo {
+    'class_name': string;
+    'source': AppAgentInfoSourceEnum;
+    'runtime'?: string;
+    'package'?: string;
+    'image'?: string;
+    'network': Array<string>;
+    'filesystem': Array<AppFilesystemPermission>;
+    /**
+     * Program a binary agent runs.
+     */
+    'executable'?: string;
+    /**
+     * Arguments a binary agent runs with.
+     */
+    'args'?: Array<string>;
+    /**
+     * Extra packages installed with the agent\'s package.
+     */
+    'with_dependencies'?: Array<string>;
+}
+
+export const AppAgentInfoSourceEnum = {
+    App: 'app',
+    Host: 'host',
+    Shared: 'shared',
+} as const;
+
+export type AppAgentInfoSourceEnum = typeof AppAgentInfoSourceEnum[keyof typeof AppAgentInfoSourceEnum];
+
+export interface AppConflict {
+    'kind': AppConflictKindEnum;
+    'name': string;
+    'with': string;
+}
+
+export const AppConflictKindEnum = {
+    Agent: 'agent',
+    Profile: 'profile',
+} as const;
+
+export type AppConflictKindEnum = typeof AppConflictKindEnum[keyof typeof AppConflictKindEnum];
+
+export interface AppEngineCheck {
+    'engine': string;
+    'required': string;
+    'running'?: string;
+    'checked': boolean;
+    'ok': boolean;
+    'message'?: string;
+}
+export interface AppFilesystemPermission {
+    'path': string;
+    'mode': string;
+}
+/**
+ * An update\'s status.
+ */
+export interface AppGuildUpgrade {
+    'id': string;
+    'guild_id': string;
+    'app_id': string;
+    'from_version': string;
+    'to_version': string;
+    'status': AppGuildUpgradeStatusEnum;
+    'apply': AppGuildUpgradeApplyEnum;
+    'step'?: string;
+    'problem'?: string;
+    'created_by': string;
+    'created_at': string;
+    'updated_at': string;
+    'finished_at'?: string;
+}
+
+export const AppGuildUpgradeStatusEnum = {
+    Preparing: 'preparing',
+    PendingRestart: 'pending_restart',
+    Switching: 'switching',
+    Starting: 'starting',
+    Done: 'done',
+    Failed: 'failed',
+    RolledBack: 'rolled_back',
+    Cancelled: 'cancelled',
+    NeedsAttention: 'needs_attention',
+} as const;
+
+export type AppGuildUpgradeStatusEnum = typeof AppGuildUpgradeStatusEnum[keyof typeof AppGuildUpgradeStatusEnum];
+export const AppGuildUpgradeApplyEnum = {
+    RestartNow: 'restart_now',
+    NextRestart: 'next_restart',
+} as const;
+
+export type AppGuildUpgradeApplyEnum = typeof AppGuildUpgradeApplyEnum[keyof typeof AppGuildUpgradeApplyEnum];
+
+export interface AppInspectResponse {
+    'manifest': AppManifest;
+    /**
+     * The app icon as a data URI.
+     */
+    'icon'?: string;
+    'installable': boolean;
+    'already_installed': boolean;
+    'installed_blueprint_id'?: string;
+    'engines': Array<AppEngineCheck>;
+    'requirements': Array<LaunchRequirement>;
+    'agents': Array<AppAgentInfo>;
+    'conflicts': Array<AppConflict>;
+    'errors': Array<string>;
+    'warnings': Array<string>;
+    'trust': AppTrust;
+    /**
+     * The app trust policy the server applied.
+     */
+    'trust_mode': AppInspectResponseTrustModeEnum;
+    'software'?: AppSoftwareSummary;
+    'vulnerabilities'?: AppVulnerabilities;
+    'upgrade'?: AppUpgradeInfo;
+}
+
+export const AppInspectResponseTrustModeEnum = {
+    Warn: 'warn',
+    Signed: 'signed',
+    Trusted: 'trusted',
+} as const;
+
+export type AppInspectResponseTrustModeEnum = typeof AppInspectResponseTrustModeEnum[keyof typeof AppInspectResponseTrustModeEnum];
+
+export interface AppInstallResult {
+    'app_id': string;
+    'version': string;
+    'blueprint_id': string;
+}
+/**
+ * Who signed an installed app, recorded at install.
+ */
+export interface AppInstallSigner {
+    'type': string;
+    'display'?: string;
+    'trust_status'?: string;
+    'publisher'?: string;
+}
+export interface AppListing {
+    'name': string;
+    'tagline'?: string;
+    'short_description'?: string;
+    'description'?: string;
+    'great_for'?: Array<string>;
+    'category'?: string;
+    'tags'?: Array<string>;
+    'icon'?: string;
+    'screenshots'?: Array<string>;
+    /**
+     * What changed in this version (Markdown).
+     */
+    'release_notes'?: string;
+}
+/**
+ * An app package manifest (manifest.json).
+ */
+export interface AppManifest {
+    [key: string]: any;
+
+    'schema': number;
+    'id': string | null;
+    'version': string | null;
+    'publisher'?: string | null;
+    'license'?: string | null;
+    'listing': AppListing;
+    'engines'?: { [key: string]: string; };
+    'blueprint': { [key: string]: any; };
+    'requires'?: { [key: string]: any; };
+    'requirements'?: { [key: string]: any; };
+    'files'?: { [key: string]: string; };
+    'built_with'?: string | null;
+    /**
+     * Locked Python environments: python, platform, environments (agent class to lock file, for classes with one environment) and agents (agent name to lock file).
+     */
+    'locks'?: { [key: string]: any; };
+    /**
+     * Path of the package\'s CycloneDX SBOM.
+     */
+    'sbom'?: string;
+}
+export interface AppPackageChange {
+    'name': string;
+    'from': string;
+    'to': string;
+}
+export interface AppPackageVersion {
+    'name': string;
+    'version': string;
+}
+export interface AppSignatureCheck {
+    'file': string;
+    'type': string;
+    'signer'?: AppSigner;
+    'error'?: string;
+    'unchecked'?: boolean;
+    'unknown'?: boolean;
+}
+export interface AppSigner {
+    /**
+     * ed25519 or sigstore.
+     */
+    'type': string;
+    /**
+     * Key fingerprint, or issuer|subject (|source repository when present) for Sigstore.
+     */
+    'identity': string;
+    'display': string;
+    'issuer'?: string;
+    'subject'?: string;
+    'public_key'?: string;
+    /**
+     * Sigstore: the repository the signing workflow ran in.
+     */
+    'source_repository'?: string;
+    /**
+     * Sigstore: the git ref the signing workflow ran for.
+     */
+    'source_ref'?: string;
+}
+export interface AppSoftwareAgent {
+    'class_name': string;
+    'packages': Array<AppSoftwarePackage>;
+}
+/**
+ * The packages the two versions\' SBOMs list.
+ */
+export interface AppSoftwareChanges {
+    'added': Array<AppPackageVersion>;
+    'removed': Array<AppPackageVersion>;
+    'changed': Array<AppPackageChange>;
+    'new_vulnerabilities': Array<AppVulnerability>;
+}
+export interface AppSoftwarePackage {
+    'name': string;
+    'version': string;
+    'license'?: string;
+    'purl': string;
+    'from_host'?: boolean;
+}
+/**
+ * A summary of the package\'s SBOM.
+ */
+export interface AppSoftwareSummary {
+    'packages': number;
+    'host_provided': number;
+    'agents': Array<AppSoftwareAgent>;
+    'images'?: Array<string>;
+}
+export interface AppTrust {
+    'status': AppTrustStatusEnum;
+    /**
+     * From the trust source, never from the manifest.
+     */
+    'publisher'?: string;
+    'source'?: AppTrustSourceEnum;
+    'signer'?: AppSigner;
+    'pin_changed': boolean;
+    'problem'?: string;
+    'signatures'?: Array<AppSignatureCheck>;
+}
+
+export const AppTrustStatusEnum = {
+    Verified: 'verified',
+    Unverified: 'unverified',
+    Unsigned: 'unsigned',
+    Invalid: 'invalid',
+} as const;
+
+export type AppTrustStatusEnum = typeof AppTrustStatusEnum[keyof typeof AppTrustStatusEnum];
+export const AppTrustSourceEnum = {
+    TrustStore: 'trust_store',
+    Domain: 'domain',
+    Pin: 'pin',
+} as const;
+
+export type AppTrustSourceEnum = typeof AppTrustSourceEnum[keyof typeof AppTrustSourceEnum];
+
+/**
+ * What installing this version changes, compared with the organization\'s highest installed version below it.
+ */
+export interface AppUpgradeInfo {
+    'from_version': string;
+    'guild_count': number;
+    'release_notes'?: string;
+    'agents': AppAgentChanges;
+    'software': AppSoftwareChanges;
+    'access': AppAccessChanges;
+    'requirements_added': Array<string>;
+}
+/**
+ * Known advisories for the SBOM\'s Python packages, from OSV. Informational only.
+ */
+export interface AppVulnerabilities {
+    'status': AppVulnerabilitiesStatusEnum;
+    'checked': number;
+    'counts': { [key: string]: number; };
+    'items': Array<AppVulnerability>;
+    'truncated'?: boolean;
+    'problem'?: string;
+    /**
+     * When the check ran. Absent when it did not.
+     */
+    'checked_at'?: string;
+    /**
+     * Advisories found, including any left out of items.
+     */
+    'total': number;
+    /**
+     * Some packages could not be checked.
+     */
+    'incomplete'?: boolean;
+}
+
+export const AppVulnerabilitiesStatusEnum = {
+    Ok: 'ok',
+    Found: 'found',
+    Unavailable: 'unavailable',
+    Off: 'off',
+} as const;
+
+export type AppVulnerabilitiesStatusEnum = typeof AppVulnerabilitiesStatusEnum[keyof typeof AppVulnerabilitiesStatusEnum];
+
+export interface AppVulnerability {
+    'id': string;
+    'package': string;
+    'version': string;
+    'severity': AppVulnerabilitySeverityEnum;
+    'summary'?: string;
+    'url': string;
+    'aliases'?: Array<string>;
+    /**
+     * The advisory\'s details could not be fetched, so severity is unknown.
+     */
+    'details_missing'?: boolean;
+}
+
+export const AppVulnerabilitySeverityEnum = {
+    Critical: 'critical',
+    High: 'high',
+    Medium: 'medium',
+    Low: 'low',
+    Unknown: 'unknown',
+} as const;
+
+export type AppVulnerabilitySeverityEnum = typeof AppVulnerabilitySeverityEnum[keyof typeof AppVulnerabilitySeverityEnum];
+
+/**
  * OAuth authorize request. clientId/clientSecret are required for providers that use static credentials and must be omitted for providers using dynamic client registration.
  */
 export interface AuthorizeRequest {
@@ -373,6 +746,62 @@ export interface GetOpenapiSha256200Response {
     'sha256'?: string | null;
 }
 /**
+ * The app version a chat runs and the version it can move to.
+ */
+export interface GuildApp {
+    'app_id': string;
+    'name'?: string;
+    'version': string;
+    'blueprint_id'?: string;
+    'latest_version'?: string;
+    'latest_blueprint_id'?: string;
+    'update_available': boolean;
+    'release_notes'?: string;
+    'fixes_vulnerabilities': boolean;
+    'updatable': boolean;
+    /**
+     * Why the chat can\'t be updated, when updatable is false.
+     */
+    'reason'?: string;
+    /**
+     * Whether the caller may update it (the chat\'s creator).
+     */
+    'can_update': boolean;
+    'pending': GuildAppPending | null;
+    'last_upgrade'?: AppGuildUpgrade;
+}
+/**
+ * A chat\'s update in flight.
+ */
+export interface GuildAppPending {
+    'upgrade_id': string;
+    'to_version': string;
+    'status': GuildAppPendingStatusEnum;
+    'apply': GuildAppPendingApplyEnum;
+    'step'?: string;
+}
+
+export const GuildAppPendingStatusEnum = {
+    Preparing: 'preparing',
+    PendingRestart: 'pending_restart',
+    Switching: 'switching',
+    Starting: 'starting',
+    Done: 'done',
+    Failed: 'failed',
+    RolledBack: 'rolled_back',
+    Cancelled: 'cancelled',
+    NeedsAttention: 'needs_attention',
+} as const;
+
+export type GuildAppPendingStatusEnum = typeof GuildAppPendingStatusEnum[keyof typeof GuildAppPendingStatusEnum];
+export const GuildAppPendingApplyEnum = {
+    RestartNow: 'restart_now',
+    NextRestart: 'next_restart',
+} as const;
+
+export type GuildAppPendingApplyEnum = typeof GuildAppPendingApplyEnum[keyof typeof GuildAppPendingApplyEnum];
+
+/**
  * A specification for a guild that describes its name, description, and agents.  Attributes:     name (str): The name of the guild.     description (str): A description of the guild.     properties (Dict[str, Any]): The properties of the guild.     agents (list[AgentSpec]): A list of agents in the guild.     dependency_map (Dict[str, DependencySpec]): A mapping for guild\'s dependency to resolver class.     routes (RoutingSlip): The routes to be attached to every message coming in the guild.     gateway (Optional[GatewayConfig]): Configuration for the automatic GatewayAgent.
  */
 export interface GuildSpec {
@@ -456,6 +885,24 @@ export interface HandlerEntry {
 }
 export interface IdInfo {
     'id': string;
+}
+export interface InstalledApp {
+    'app_id': string;
+    'version': string;
+    'blueprint_id': string;
+    'source': string;
+    'installed_at': string;
+    'listing': AppListing;
+    'guild_count': number;
+    'signer'?: AppInstallSigner;
+    /**
+     * Whether this is the organization\'s latest installed version of the app.
+     */
+    'latest'?: boolean;
+    /**
+     * Chats with an update in flight to or from this version.
+     */
+    'pending_count'?: number;
 }
 export interface JSONataPredicate {
     'expression': string;
@@ -881,6 +1328,25 @@ export interface ShareWithOrgRequest {
     'organization_id': string;
 }
 /**
+ * Starts an update from a plan.
+ */
+export interface StartUpgradeRequest {
+    'plan_id': string;
+    'fingerprint': string;
+    'apply': StartUpgradeRequestApplyEnum;
+}
+
+export const StartUpgradeRequestApplyEnum = {
+    RestartNow: 'restart_now',
+    NextRestart: 'next_restart',
+} as const;
+
+export type StartUpgradeRequestApplyEnum = typeof StartUpgradeRequestApplyEnum[keyof typeof StartUpgradeRequestApplyEnum];
+
+export interface StartUpgradeResponse {
+    'upgrade_id': string;
+}
+/**
  * Represents a transformer to be applied to the state of an agent or guild.  Attributes:     expression (str): The transformer to be applied to the state. This is a JSONata expression.     output_format (str): The format of the transformed state.
  */
 export interface StateTransformer {
@@ -937,6 +1403,71 @@ export interface UpdateSecretRequest {
      * The secret value, base64-encoded (standard encoding).
      */
     'value': string;
+}
+/**
+ * The chat\'s app agents an update keeps, adds and removes, by blueprint name.
+ */
+export interface UpgradeAgentChanges {
+    'kept': Array<string>;
+    'added': Array<string>;
+    'removed': Array<string>;
+    'changed': Array<AppAgentChange>;
+}
+/**
+ * The launch configuration an update carries over.
+ */
+export interface UpgradeConfiguration {
+    'values': { [key: string]: any; };
+    'carried_over': Array<string>;
+    'dropped': Array<string>;
+    /**
+     * Settings to ask for before the update can run.
+     */
+    'needed': Array<string>;
+    /**
+     * The new version\'s configuration form.
+     */
+    'schema'?: { [key: string]: any; };
+}
+/**
+ * Asks what updating a chat to another version does.
+ */
+export interface UpgradePlanRequest {
+    /**
+     * Defaults to the organization\'s latest version.
+     */
+    'to_version'?: string;
+    /**
+     * Settings to use instead of the carried-over ones.
+     */
+    'configuration'?: { [key: string]: any; };
+}
+/**
+ * What updating a chat to another version does.
+ */
+export interface UpgradePlanResponse {
+    'plan_id': string;
+    'fingerprint': string;
+    'expires_at': string;
+    'guild_id': string;
+    'app_id': string;
+    'from_version': string;
+    'to_version': string;
+    'blueprint_id': string;
+    'release_notes'?: string;
+    'running': boolean;
+    'needs_input': boolean;
+    'ready': boolean;
+    'agents': UpgradeAgentChanges;
+    'software': AppSoftwareChanges;
+    'access': AppAccessChanges;
+    'configuration': UpgradeConfiguration;
+    'requirements': Array<LaunchRequirement>;
+    'requirements_added': Array<string>;
+    'trust': AppTrust;
+    'trust_mode': string;
+    'errors': Array<string>;
+    'warnings': Array<string>;
 }
 export interface ValidationError {
     'loc': Array<LocationInner>;
@@ -1315,6 +1846,520 @@ export class AgentsApi extends BaseAPI {
 
 
 /**
+ * AppsApi - axios parameter creator
+ */
+export const AppsApiAxiosParamCreator = function (configuration?: Configuration) {
+    return {
+        /**
+         * 
+         * @summary Export Blueprint As App Package
+         * @param {string | null} blueprintId 
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        exportBlueprint: async (blueprintId: string | null, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'blueprintId' is not null or undefined
+            assertParamExists('exportBlueprint', 'blueprintId', blueprintId)
+            const localVarPath = `/catalog/blueprints/{blueprint_id}/export`
+                .replace('{blueprint_id}', encodeURIComponent(String(blueprintId)));
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'GET', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            localVarHeaderParameter['Accept'] = 'application/zip,application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
+         * Checks a .rustic package and reports what installing it would do. Nothing is written.
+         * @summary Inspect App Package
+         * @param {File} file The .rustic package.
+         * @param {string} [source] Where the package came from, such as file, bundled or cli. Install only.
+         * @param {string} [userId] Owner of the created blueprint. Defaults to the local identity.
+         * @param {string} [organizationId] Organization of the created blueprint. Defaults to the local identity.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        inspectApp: async (file: File, source?: string, userId?: string, organizationId?: string, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'file' is not null or undefined
+            assertParamExists('inspectApp', 'file', file)
+            const localVarPath = `/catalog/apps/inspect`;
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'POST', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+            const localVarFormParams = new ((configuration && configuration.formDataCtor) || FormData)();
+
+
+            if (file !== undefined) { 
+                localVarFormParams.append('file', file as any);
+            }
+
+            if (source !== undefined) { 
+                localVarFormParams.append('source', source as any);
+            }
+
+            if (userId !== undefined) { 
+                localVarFormParams.append('user_id', userId as any);
+            }
+
+            if (organizationId !== undefined) { 
+                localVarFormParams.append('organization_id', organizationId as any);
+            }
+            localVarHeaderParameter['Content-Type'] = 'multipart/form-data';
+            localVarHeaderParameter['Accept'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+            localVarRequestOptions.data = localVarFormParams;
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
+         * Installs a .rustic package: adds its registry entries, profiles and catalog agents, and creates its blueprint.
+         * @summary Install App Package
+         * @param {File} file The .rustic package.
+         * @param {string} [source] Where the package came from, such as file, bundled or cli. Install only.
+         * @param {string} [userId] Owner of the created blueprint. Defaults to the local identity.
+         * @param {string} [organizationId] Organization of the created blueprint. Defaults to the local identity.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        installApp: async (file: File, source?: string, userId?: string, organizationId?: string, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'file' is not null or undefined
+            assertParamExists('installApp', 'file', file)
+            const localVarPath = `/catalog/apps`;
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'POST', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+            const localVarFormParams = new ((configuration && configuration.formDataCtor) || FormData)();
+
+
+            if (file !== undefined) { 
+                localVarFormParams.append('file', file as any);
+            }
+
+            if (source !== undefined) { 
+                localVarFormParams.append('source', source as any);
+            }
+
+            if (userId !== undefined) { 
+                localVarFormParams.append('user_id', userId as any);
+            }
+
+            if (organizationId !== undefined) { 
+                localVarFormParams.append('organization_id', organizationId as any);
+            }
+            localVarHeaderParameter['Content-Type'] = 'multipart/form-data';
+            localVarHeaderParameter['Accept'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+            localVarRequestOptions.data = localVarFormParams;
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
+         * 
+         * @summary List Installed Apps
+         * @param {string | null} [organizationId] List what this organization has: its own installs and its blueprints for versions other organizations installed.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        listApps: async (organizationId?: string | null, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            const localVarPath = `/catalog/apps`;
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'GET', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            if (organizationId !== undefined) {
+                localVarQueryParameter['organization_id'] = organizationId;
+            }
+
+            localVarHeaderParameter['Accept'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
+         * 
+         * @summary Uninstall App
+         * @param {string | null} appId 
+         * @param {string | null} version 
+         * @param {string | null} [organizationId] Uninstall this organization\&#39;s copy. Without it, the primary install.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        uninstallApp: async (appId: string | null, version: string | null, organizationId?: string | null, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'appId' is not null or undefined
+            assertParamExists('uninstallApp', 'appId', appId)
+            // verify required parameter 'version' is not null or undefined
+            assertParamExists('uninstallApp', 'version', version)
+            const localVarPath = `/catalog/apps/{app_id}/{version}`
+                .replace('{app_id}', encodeURIComponent(String(appId)))
+                .replace('{version}', encodeURIComponent(String(version)));
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'DELETE', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            if (organizationId !== undefined) {
+                localVarQueryParameter['organization_id'] = organizationId;
+            }
+
+            localVarHeaderParameter['Accept'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+    }
+};
+
+/**
+ * AppsApi - functional programming interface
+ */
+export const AppsApiFp = function(configuration?: Configuration) {
+    const localVarAxiosParamCreator = AppsApiAxiosParamCreator(configuration)
+    return {
+        /**
+         * 
+         * @summary Export Blueprint As App Package
+         * @param {string | null} blueprintId 
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async exportBlueprint(blueprintId: string | null, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<File>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.exportBlueprint(blueprintId, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['AppsApi.exportBlueprint']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
+         * Checks a .rustic package and reports what installing it would do. Nothing is written.
+         * @summary Inspect App Package
+         * @param {File} file The .rustic package.
+         * @param {string} [source] Where the package came from, such as file, bundled or cli. Install only.
+         * @param {string} [userId] Owner of the created blueprint. Defaults to the local identity.
+         * @param {string} [organizationId] Organization of the created blueprint. Defaults to the local identity.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async inspectApp(file: File, source?: string, userId?: string, organizationId?: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<AppInspectResponse>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.inspectApp(file, source, userId, organizationId, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['AppsApi.inspectApp']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
+         * Installs a .rustic package: adds its registry entries, profiles and catalog agents, and creates its blueprint.
+         * @summary Install App Package
+         * @param {File} file The .rustic package.
+         * @param {string} [source] Where the package came from, such as file, bundled or cli. Install only.
+         * @param {string} [userId] Owner of the created blueprint. Defaults to the local identity.
+         * @param {string} [organizationId] Organization of the created blueprint. Defaults to the local identity.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async installApp(file: File, source?: string, userId?: string, organizationId?: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<AppInstallResult>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.installApp(file, source, userId, organizationId, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['AppsApi.installApp']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
+         * 
+         * @summary List Installed Apps
+         * @param {string | null} [organizationId] List what this organization has: its own installs and its blueprints for versions other organizations installed.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async listApps(organizationId?: string | null, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<Array<InstalledApp>>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.listApps(organizationId, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['AppsApi.listApps']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
+         * 
+         * @summary Uninstall App
+         * @param {string | null} appId 
+         * @param {string | null} version 
+         * @param {string | null} [organizationId] Uninstall this organization\&#39;s copy. Without it, the primary install.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async uninstallApp(appId: string | null, version: string | null, organizationId?: string | null, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<void>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.uninstallApp(appId, version, organizationId, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['AppsApi.uninstallApp']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+    }
+};
+
+/**
+ * AppsApi - factory interface
+ */
+export const AppsApiFactory = function (configuration?: Configuration, basePath?: string, axios?: AxiosInstance) {
+    const localVarFp = AppsApiFp(configuration)
+    return {
+        /**
+         * 
+         * @summary Export Blueprint As App Package
+         * @param {AppsApiExportBlueprintRequest} requestParameters Request parameters.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        exportBlueprint(requestParameters: AppsApiExportBlueprintRequest, options?: RawAxiosRequestConfig): AxiosPromise<File> {
+            return localVarFp.exportBlueprint(requestParameters.blueprintId, options).then((request) => request(axios, basePath));
+        },
+        /**
+         * Checks a .rustic package and reports what installing it would do. Nothing is written.
+         * @summary Inspect App Package
+         * @param {AppsApiInspectAppRequest} requestParameters Request parameters.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        inspectApp(requestParameters: AppsApiInspectAppRequest, options?: RawAxiosRequestConfig): AxiosPromise<AppInspectResponse> {
+            return localVarFp.inspectApp(requestParameters.file, requestParameters.source, requestParameters.userId, requestParameters.organizationId, options).then((request) => request(axios, basePath));
+        },
+        /**
+         * Installs a .rustic package: adds its registry entries, profiles and catalog agents, and creates its blueprint.
+         * @summary Install App Package
+         * @param {AppsApiInstallAppRequest} requestParameters Request parameters.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        installApp(requestParameters: AppsApiInstallAppRequest, options?: RawAxiosRequestConfig): AxiosPromise<AppInstallResult> {
+            return localVarFp.installApp(requestParameters.file, requestParameters.source, requestParameters.userId, requestParameters.organizationId, options).then((request) => request(axios, basePath));
+        },
+        /**
+         * 
+         * @summary List Installed Apps
+         * @param {AppsApiListAppsRequest} requestParameters Request parameters.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        listApps(requestParameters: AppsApiListAppsRequest = {}, options?: RawAxiosRequestConfig): AxiosPromise<Array<InstalledApp>> {
+            return localVarFp.listApps(requestParameters.organizationId, options).then((request) => request(axios, basePath));
+        },
+        /**
+         * 
+         * @summary Uninstall App
+         * @param {AppsApiUninstallAppRequest} requestParameters Request parameters.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        uninstallApp(requestParameters: AppsApiUninstallAppRequest, options?: RawAxiosRequestConfig): AxiosPromise<void> {
+            return localVarFp.uninstallApp(requestParameters.appId, requestParameters.version, requestParameters.organizationId, options).then((request) => request(axios, basePath));
+        },
+    };
+};
+
+/**
+ * Request parameters for exportBlueprint operation in AppsApi.
+ */
+export interface AppsApiExportBlueprintRequest {
+    readonly blueprintId: string | null
+}
+
+/**
+ * Request parameters for inspectApp operation in AppsApi.
+ */
+export interface AppsApiInspectAppRequest {
+    /**
+     * The .rustic package.
+     */
+    readonly file: File
+
+    /**
+     * Where the package came from, such as file, bundled or cli. Install only.
+     */
+    readonly source?: string
+
+    /**
+     * Owner of the created blueprint. Defaults to the local identity.
+     */
+    readonly userId?: string
+
+    /**
+     * Organization of the created blueprint. Defaults to the local identity.
+     */
+    readonly organizationId?: string
+}
+
+/**
+ * Request parameters for installApp operation in AppsApi.
+ */
+export interface AppsApiInstallAppRequest {
+    /**
+     * The .rustic package.
+     */
+    readonly file: File
+
+    /**
+     * Where the package came from, such as file, bundled or cli. Install only.
+     */
+    readonly source?: string
+
+    /**
+     * Owner of the created blueprint. Defaults to the local identity.
+     */
+    readonly userId?: string
+
+    /**
+     * Organization of the created blueprint. Defaults to the local identity.
+     */
+    readonly organizationId?: string
+}
+
+/**
+ * Request parameters for listApps operation in AppsApi.
+ */
+export interface AppsApiListAppsRequest {
+    /**
+     * List what this organization has: its own installs and its blueprints for versions other organizations installed.
+     */
+    readonly organizationId?: string | null
+}
+
+/**
+ * Request parameters for uninstallApp operation in AppsApi.
+ */
+export interface AppsApiUninstallAppRequest {
+    readonly appId: string | null
+
+    readonly version: string | null
+
+    /**
+     * Uninstall this organization\&#39;s copy. Without it, the primary install.
+     */
+    readonly organizationId?: string | null
+}
+
+/**
+ * AppsApi - object-oriented interface
+ */
+export class AppsApi extends BaseAPI {
+    /**
+     * 
+     * @summary Export Blueprint As App Package
+     * @param {AppsApiExportBlueprintRequest} requestParameters Request parameters.
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public exportBlueprint(requestParameters: AppsApiExportBlueprintRequest, options?: RawAxiosRequestConfig) {
+        return AppsApiFp(this.configuration).exportBlueprint(requestParameters.blueprintId, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
+     * Checks a .rustic package and reports what installing it would do. Nothing is written.
+     * @summary Inspect App Package
+     * @param {AppsApiInspectAppRequest} requestParameters Request parameters.
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public inspectApp(requestParameters: AppsApiInspectAppRequest, options?: RawAxiosRequestConfig) {
+        return AppsApiFp(this.configuration).inspectApp(requestParameters.file, requestParameters.source, requestParameters.userId, requestParameters.organizationId, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
+     * Installs a .rustic package: adds its registry entries, profiles and catalog agents, and creates its blueprint.
+     * @summary Install App Package
+     * @param {AppsApiInstallAppRequest} requestParameters Request parameters.
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public installApp(requestParameters: AppsApiInstallAppRequest, options?: RawAxiosRequestConfig) {
+        return AppsApiFp(this.configuration).installApp(requestParameters.file, requestParameters.source, requestParameters.userId, requestParameters.organizationId, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
+     * 
+     * @summary List Installed Apps
+     * @param {AppsApiListAppsRequest} requestParameters Request parameters.
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public listApps(requestParameters: AppsApiListAppsRequest = {}, options?: RawAxiosRequestConfig) {
+        return AppsApiFp(this.configuration).listApps(requestParameters.organizationId, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
+     * 
+     * @summary Uninstall App
+     * @param {AppsApiUninstallAppRequest} requestParameters Request parameters.
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public uninstallApp(requestParameters: AppsApiUninstallAppRequest, options?: RawAxiosRequestConfig) {
+        return AppsApiFp(this.configuration).uninstallApp(requestParameters.appId, requestParameters.version, requestParameters.organizationId, options).then((request) => request(this.axios, this.basePath));
+    }
+}
+
+
+
+/**
  * BlueprintsApi - axios parameter creator
  */
 export const BlueprintsApiAxiosParamCreator = function (configuration?: Configuration) {
@@ -1528,6 +2573,40 @@ export const BlueprintsApiAxiosParamCreator = function (configuration?: Configur
             let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
             localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
             localVarRequestOptions.data = serializeDataIfNeeded(launchPreparationRequest, localVarRequestOptions, configuration)
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
+         * 
+         * @summary Export Blueprint As App Package
+         * @param {string | null} blueprintId 
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        exportBlueprint: async (blueprintId: string | null, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'blueprintId' is not null or undefined
+            assertParamExists('exportBlueprint', 'blueprintId', blueprintId)
+            const localVarPath = `/catalog/blueprints/{blueprint_id}/export`
+                .replace('{blueprint_id}', encodeURIComponent(String(blueprintId)));
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'GET', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            localVarHeaderParameter['Accept'] = 'application/zip,application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
 
             return {
                 url: toPathString(localVarUrlObj),
@@ -2128,12 +3207,12 @@ export const BlueprintsApiAxiosParamCreator = function (configuration?: Configur
         /**
          * 
          * @summary Preflight Guild From Blueprint
-         * @param {string | null} blueprintId 
+         * @param {string} blueprintId 
          * @param {LaunchPreflightRequest} launchPreflightRequest 
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        preflightGuildFromBlueprint: async (blueprintId: string | null, launchPreflightRequest: LaunchPreflightRequest, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+        preflightGuildFromBlueprint: async (blueprintId: string, launchPreflightRequest: LaunchPreflightRequest, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
             // verify required parameter 'blueprintId' is not null or undefined
             assertParamExists('preflightGuildFromBlueprint', 'blueprintId', blueprintId)
             // verify required parameter 'launchPreflightRequest' is not null or undefined
@@ -2332,6 +3411,19 @@ export const BlueprintsApiFp = function(configuration?: Configuration) {
             const localVarAxiosArgs = await localVarAxiosParamCreator.createLaunchPreparation(blueprintId, launchPreparationRequest, options);
             const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
             const localVarOperationServerBasePath = operationServerMap['BlueprintsApi.createLaunchPreparation']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
+         * 
+         * @summary Export Blueprint As App Package
+         * @param {string | null} blueprintId 
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async exportBlueprint(blueprintId: string | null, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<File>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.exportBlueprint(blueprintId, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['BlueprintsApi.exportBlueprint']?.[localVarOperationServerIndex]?.url;
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
@@ -2548,12 +3640,12 @@ export const BlueprintsApiFp = function(configuration?: Configuration) {
         /**
          * 
          * @summary Preflight Guild From Blueprint
-         * @param {string | null} blueprintId 
+         * @param {string} blueprintId 
          * @param {LaunchPreflightRequest} launchPreflightRequest 
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        async preflightGuildFromBlueprint(blueprintId: string | null, launchPreflightRequest: LaunchPreflightRequest, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<LaunchPreflightResponse>> {
+        async preflightGuildFromBlueprint(blueprintId: string, launchPreflightRequest: LaunchPreflightRequest, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<LaunchPreflightResponse>> {
             const localVarAxiosArgs = await localVarAxiosParamCreator.preflightGuildFromBlueprint(blueprintId, launchPreflightRequest, options);
             const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
             const localVarOperationServerBasePath = operationServerMap['BlueprintsApi.preflightGuildFromBlueprint']?.[localVarOperationServerIndex]?.url;
@@ -2647,6 +3739,16 @@ export const BlueprintsApiFactory = function (configuration?: Configuration, bas
          */
         createLaunchPreparation(requestParameters: BlueprintsApiCreateLaunchPreparationRequest, options?: RawAxiosRequestConfig): AxiosPromise<LaunchPreparationResponse> {
             return localVarFp.createLaunchPreparation(requestParameters.blueprintId, requestParameters.launchPreparationRequest, options).then((request) => request(axios, basePath));
+        },
+        /**
+         * 
+         * @summary Export Blueprint As App Package
+         * @param {BlueprintsApiExportBlueprintRequest} requestParameters Request parameters.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        exportBlueprint(requestParameters: BlueprintsApiExportBlueprintRequest, options?: RawAxiosRequestConfig): AxiosPromise<File> {
+            return localVarFp.exportBlueprint(requestParameters.blueprintId, options).then((request) => request(axios, basePath));
         },
         /**
          * 
@@ -2885,6 +3987,13 @@ export interface BlueprintsApiCreateLaunchPreparationRequest {
 }
 
 /**
+ * Request parameters for exportBlueprint operation in BlueprintsApi.
+ */
+export interface BlueprintsApiExportBlueprintRequest {
+    readonly blueprintId: string | null
+}
+
+/**
  * Request parameters for getAccessibleBlueprintsByUserId operation in BlueprintsApi.
  */
 export interface BlueprintsApiGetAccessibleBlueprintsByUserIdRequest {
@@ -3025,7 +4134,7 @@ export interface BlueprintsApiListTagsRequest {
  * Request parameters for preflightGuildFromBlueprint operation in BlueprintsApi.
  */
 export interface BlueprintsApiPreflightGuildFromBlueprintRequest {
-    readonly blueprintId: string | null
+    readonly blueprintId: string
 
     readonly launchPreflightRequest: LaunchPreflightRequest
 }
@@ -3109,6 +4218,17 @@ export class BlueprintsApi extends BaseAPI {
      */
     public createLaunchPreparation(requestParameters: BlueprintsApiCreateLaunchPreparationRequest, options?: RawAxiosRequestConfig) {
         return BlueprintsApiFp(this.configuration).createLaunchPreparation(requestParameters.blueprintId, requestParameters.launchPreparationRequest, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
+     * 
+     * @summary Export Blueprint As App Package
+     * @param {BlueprintsApiExportBlueprintRequest} requestParameters Request parameters.
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public exportBlueprint(requestParameters: BlueprintsApiExportBlueprintRequest, options?: RawAxiosRequestConfig) {
+        return BlueprintsApiFp(this.configuration).exportBlueprint(requestParameters.blueprintId, options).then((request) => request(this.axios, this.basePath));
     }
 
     /**
@@ -3785,6 +4905,110 @@ export class BoardsApi extends BaseAPI {
 export const DefaultApiAxiosParamCreator = function (configuration?: Configuration) {
     return {
         /**
+         * Restarts the chat now to apply its waiting update.
+         * @summary Apply Guild Upgrade Now
+         * @param {string} guildId 
+         * @param {string} upgradeId 
+         * @param {string} userId The caller; updating needs the chat\&#39;s creator.
+         * @param {string} orgId The chat\&#39;s organization.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        applyGuildUpgrade: async (guildId: string, upgradeId: string, userId: string, orgId: string, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'guildId' is not null or undefined
+            assertParamExists('applyGuildUpgrade', 'guildId', guildId)
+            // verify required parameter 'upgradeId' is not null or undefined
+            assertParamExists('applyGuildUpgrade', 'upgradeId', upgradeId)
+            // verify required parameter 'userId' is not null or undefined
+            assertParamExists('applyGuildUpgrade', 'userId', userId)
+            // verify required parameter 'orgId' is not null or undefined
+            assertParamExists('applyGuildUpgrade', 'orgId', orgId)
+            const localVarPath = `/api/guilds/{guild_id}/upgrades/{upgrade_id}/apply`
+                .replace('{guild_id}', encodeURIComponent(String(guildId)))
+                .replace('{upgrade_id}', encodeURIComponent(String(upgradeId)));
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'POST', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            if (userId !== undefined) {
+                localVarQueryParameter['user_id'] = userId;
+            }
+
+            if (orgId !== undefined) {
+                localVarQueryParameter['org_id'] = orgId;
+            }
+
+            localVarHeaderParameter['Accept'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
+         * Cancels an update that is preparing or waiting.
+         * @summary Cancel Guild Upgrade
+         * @param {string} guildId 
+         * @param {string} upgradeId 
+         * @param {string} userId The caller; updating needs the chat\&#39;s creator.
+         * @param {string} orgId The chat\&#39;s organization.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        cancelGuildUpgrade: async (guildId: string, upgradeId: string, userId: string, orgId: string, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'guildId' is not null or undefined
+            assertParamExists('cancelGuildUpgrade', 'guildId', guildId)
+            // verify required parameter 'upgradeId' is not null or undefined
+            assertParamExists('cancelGuildUpgrade', 'upgradeId', upgradeId)
+            // verify required parameter 'userId' is not null or undefined
+            assertParamExists('cancelGuildUpgrade', 'userId', userId)
+            // verify required parameter 'orgId' is not null or undefined
+            assertParamExists('cancelGuildUpgrade', 'orgId', orgId)
+            const localVarPath = `/api/guilds/{guild_id}/upgrades/{upgrade_id}`
+                .replace('{guild_id}', encodeURIComponent(String(guildId)))
+                .replace('{upgrade_id}', encodeURIComponent(String(upgradeId)));
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'DELETE', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            if (userId !== undefined) {
+                localVarQueryParameter['user_id'] = userId;
+            }
+
+            if (orgId !== undefined) {
+                localVarQueryParameter['org_id'] = orgId;
+            }
+
+            localVarHeaderParameter['Accept'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
          * 
          * @summary Create Category
          * @param {BlueprintCategoryCreate} blueprintCategoryCreate 
@@ -4249,6 +5473,54 @@ export const DefaultApiAxiosParamCreator = function (configuration?: Configurati
             };
         },
         /**
+         * The installed app version a chat runs, the organization\'s latest version, whether the chat can be updated and its update in flight.
+         * @summary Get Guild App Version
+         * @param {string} guildId 
+         * @param {string | null} userId The caller; updating needs the chat\&#39;s creator.
+         * @param {string | null} orgId The chat\&#39;s organization.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        getGuildApp: async (guildId: string, userId: string | null, orgId: string | null, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'guildId' is not null or undefined
+            assertParamExists('getGuildApp', 'guildId', guildId)
+            // verify required parameter 'userId' is not null or undefined
+            assertParamExists('getGuildApp', 'userId', userId)
+            // verify required parameter 'orgId' is not null or undefined
+            assertParamExists('getGuildApp', 'orgId', orgId)
+            const localVarPath = `/api/guilds/{guild_id}/app`
+                .replace('{guild_id}', encodeURIComponent(String(guildId)));
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'GET', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            if (userId !== undefined) {
+                localVarQueryParameter['user_id'] = userId;
+            }
+
+            if (orgId !== undefined) {
+                localVarQueryParameter['org_id'] = orgId;
+            }
+
+            localVarHeaderParameter['Accept'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
          * Retrieves details for a guild based on the provided guild_id.  Args:     guild_id (str): The ID of the guild to retrieve details for.  Returns:     GuildSpecResponse: The retrieved guild details, or None if the guild was not found.  Raises:     HTTPException: If the guild is not found, raises an HTTPException with a status code of 404.
          * @summary Get Guild
          * @param {string} guildId 
@@ -4274,6 +5546,92 @@ export const DefaultApiAxiosParamCreator = function (configuration?: Configurati
 
             if (sqldb !== undefined) {
                 localVarQueryParameter['sqldb'] = sqldb;
+            }
+
+            localVarHeaderParameter['Accept'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
+         * A CycloneDX SBOM of what the guild\'s locked agents run on this node, from their built environments. Agents that aren\'t locked are listed in the metadata properties.
+         * @summary Get Guild Runtime SBOM
+         * @param {string} guildId 
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        getGuildSBOM: async (guildId: string, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'guildId' is not null or undefined
+            assertParamExists('getGuildSBOM', 'guildId', guildId)
+            const localVarPath = `/api/guilds/{guild_id}/sbom`
+                .replace('{guild_id}', encodeURIComponent(String(guildId)));
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'GET', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            localVarHeaderParameter['Accept'] = 'application/vnd.cyclonedx+json,application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
+         * An update\'s status and step.
+         * @summary Get Guild Upgrade
+         * @param {string} guildId 
+         * @param {string | null} upgradeId 
+         * @param {string} userId The caller; updating needs the chat\&#39;s creator.
+         * @param {string} orgId The chat\&#39;s organization.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        getGuildUpgrade: async (guildId: string, upgradeId: string | null, userId: string, orgId: string, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'guildId' is not null or undefined
+            assertParamExists('getGuildUpgrade', 'guildId', guildId)
+            // verify required parameter 'upgradeId' is not null or undefined
+            assertParamExists('getGuildUpgrade', 'upgradeId', upgradeId)
+            // verify required parameter 'userId' is not null or undefined
+            assertParamExists('getGuildUpgrade', 'userId', userId)
+            // verify required parameter 'orgId' is not null or undefined
+            assertParamExists('getGuildUpgrade', 'orgId', orgId)
+            const localVarPath = `/api/guilds/{guild_id}/upgrades/{upgrade_id}`
+                .replace('{guild_id}', encodeURIComponent(String(guildId)))
+                .replace('{upgrade_id}', encodeURIComponent(String(upgradeId)));
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'GET', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            if (userId !== undefined) {
+                localVarQueryParameter['user_id'] = userId;
+            }
+
+            if (orgId !== undefined) {
+                localVarQueryParameter['org_id'] = orgId;
             }
 
             localVarHeaderParameter['Accept'] = 'application/json';
@@ -4635,6 +5993,54 @@ export const DefaultApiAxiosParamCreator = function (configuration?: Configurati
             };
         },
         /**
+         * The chat\'s updates, newest first.
+         * @summary List Guild Upgrades
+         * @param {string} guildId 
+         * @param {string} userId The caller; updating needs the chat\&#39;s creator.
+         * @param {string} orgId The chat\&#39;s organization.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        listGuildUpgrades: async (guildId: string, userId: string, orgId: string, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'guildId' is not null or undefined
+            assertParamExists('listGuildUpgrades', 'guildId', guildId)
+            // verify required parameter 'userId' is not null or undefined
+            assertParamExists('listGuildUpgrades', 'userId', userId)
+            // verify required parameter 'orgId' is not null or undefined
+            assertParamExists('listGuildUpgrades', 'orgId', orgId)
+            const localVarPath = `/api/guilds/{guild_id}/upgrades`
+                .replace('{guild_id}', encodeURIComponent(String(guildId)));
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'GET', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            if (userId !== undefined) {
+                localVarQueryParameter['user_id'] = userId;
+            }
+
+            if (orgId !== undefined) {
+                localVarQueryParameter['org_id'] = orgId;
+            }
+
+            localVarHeaderParameter['Accept'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
          * 
          * @summary List Nodes
          * @param {*} [options] Override http request option.
@@ -4694,6 +6100,57 @@ export const DefaultApiAxiosParamCreator = function (configuration?: Configurati
             let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
             localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
             localVarRequestOptions.data = serializeDataIfNeeded(nodeHeartbeatRequest, localVarRequestOptions, configuration)
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
+         * What updating a chat to another installed version of its app does: agents kept, added and removed, software, access and requirement changes, the configuration carried over, and the target\'s trust. Body: {to_version?, configuration?}.
+         * @summary Plan Guild Upgrade
+         * @param {string} guildId 
+         * @param {string} userId The caller; updating needs the chat\&#39;s creator.
+         * @param {string} orgId The chat\&#39;s organization.
+         * @param {UpgradePlanRequest} [upgradePlanRequest] 
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        planGuildUpgrade: async (guildId: string, userId: string, orgId: string, upgradePlanRequest?: UpgradePlanRequest, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'guildId' is not null or undefined
+            assertParamExists('planGuildUpgrade', 'guildId', guildId)
+            // verify required parameter 'userId' is not null or undefined
+            assertParamExists('planGuildUpgrade', 'userId', userId)
+            // verify required parameter 'orgId' is not null or undefined
+            assertParamExists('planGuildUpgrade', 'orgId', orgId)
+            const localVarPath = `/api/guilds/{guild_id}/upgrade/plan`
+                .replace('{guild_id}', encodeURIComponent(String(guildId)));
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'POST', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            if (userId !== undefined) {
+                localVarQueryParameter['user_id'] = userId;
+            }
+
+            if (orgId !== undefined) {
+                localVarQueryParameter['org_id'] = orgId;
+            }
+
+            localVarHeaderParameter['Content-Type'] = 'application/json';
+            localVarHeaderParameter['Accept'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+            localVarRequestOptions.data = serializeDataIfNeeded(upgradePlanRequest, localVarRequestOptions, configuration)
 
             return {
                 url: toPathString(localVarUrlObj),
@@ -4797,6 +6254,59 @@ export const DefaultApiAxiosParamCreator = function (configuration?: Configurati
             setSearchParams(localVarUrlObj, localVarQueryParameter);
             let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
             localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
+         * Starts an update from a plan. Body: {plan_id, fingerprint, apply: restart_now | next_restart}.
+         * @summary Start Guild Upgrade
+         * @param {string} guildId 
+         * @param {string} userId The caller; updating needs the chat\&#39;s creator.
+         * @param {string} orgId The chat\&#39;s organization.
+         * @param {StartUpgradeRequest} startUpgradeRequest The plan to apply
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        startGuildUpgrade: async (guildId: string, userId: string, orgId: string, startUpgradeRequest: StartUpgradeRequest, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'guildId' is not null or undefined
+            assertParamExists('startGuildUpgrade', 'guildId', guildId)
+            // verify required parameter 'userId' is not null or undefined
+            assertParamExists('startGuildUpgrade', 'userId', userId)
+            // verify required parameter 'orgId' is not null or undefined
+            assertParamExists('startGuildUpgrade', 'orgId', orgId)
+            // verify required parameter 'startUpgradeRequest' is not null or undefined
+            assertParamExists('startGuildUpgrade', 'startUpgradeRequest', startUpgradeRequest)
+            const localVarPath = `/api/guilds/{guild_id}/upgrade`
+                .replace('{guild_id}', encodeURIComponent(String(guildId)));
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'POST', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            if (userId !== undefined) {
+                localVarQueryParameter['user_id'] = userId;
+            }
+
+            if (orgId !== undefined) {
+                localVarQueryParameter['org_id'] = orgId;
+            }
+
+            localVarHeaderParameter['Content-Type'] = 'application/json';
+            localVarHeaderParameter['Accept'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+            localVarRequestOptions.data = serializeDataIfNeeded(startUpgradeRequest, localVarRequestOptions, configuration)
 
             return {
                 url: toPathString(localVarUrlObj),
@@ -4924,6 +6434,38 @@ export const DefaultApiAxiosParamCreator = function (configuration?: Configurati
 export const DefaultApiFp = function(configuration?: Configuration) {
     const localVarAxiosParamCreator = DefaultApiAxiosParamCreator(configuration)
     return {
+        /**
+         * Restarts the chat now to apply its waiting update.
+         * @summary Apply Guild Upgrade Now
+         * @param {string} guildId 
+         * @param {string} upgradeId 
+         * @param {string} userId The caller; updating needs the chat\&#39;s creator.
+         * @param {string} orgId The chat\&#39;s organization.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async applyGuildUpgrade(guildId: string, upgradeId: string, userId: string, orgId: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<StartUpgradeResponse>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.applyGuildUpgrade(guildId, upgradeId, userId, orgId, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['DefaultApi.applyGuildUpgrade']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
+         * Cancels an update that is preparing or waiting.
+         * @summary Cancel Guild Upgrade
+         * @param {string} guildId 
+         * @param {string} upgradeId 
+         * @param {string} userId The caller; updating needs the chat\&#39;s creator.
+         * @param {string} orgId The chat\&#39;s organization.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async cancelGuildUpgrade(guildId: string, upgradeId: string, userId: string, orgId: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<void>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.cancelGuildUpgrade(guildId, upgradeId, userId, orgId, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['DefaultApi.cancelGuildUpgrade']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
         /**
          * 
          * @summary Create Category
@@ -5086,6 +6628,21 @@ export const DefaultApiFp = function(configuration?: Configuration) {
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
+         * The installed app version a chat runs, the organization\'s latest version, whether the chat can be updated and its update in flight.
+         * @summary Get Guild App Version
+         * @param {string} guildId 
+         * @param {string | null} userId The caller; updating needs the chat\&#39;s creator.
+         * @param {string | null} orgId The chat\&#39;s organization.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async getGuildApp(guildId: string, userId: string | null, orgId: string | null, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<GuildApp>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.getGuildApp(guildId, userId, orgId, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['DefaultApi.getGuildApp']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
          * Retrieves details for a guild based on the provided guild_id.  Args:     guild_id (str): The ID of the guild to retrieve details for.  Returns:     GuildSpecResponse: The retrieved guild details, or None if the guild was not found.  Raises:     HTTPException: If the guild is not found, raises an HTTPException with a status code of 404.
          * @summary Get Guild
          * @param {string} guildId 
@@ -5097,6 +6654,35 @@ export const DefaultApiFp = function(configuration?: Configuration) {
             const localVarAxiosArgs = await localVarAxiosParamCreator.getGuildDetailsById(guildId, sqldb, options);
             const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
             const localVarOperationServerBasePath = operationServerMap['DefaultApi.getGuildDetailsById']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
+         * A CycloneDX SBOM of what the guild\'s locked agents run on this node, from their built environments. Agents that aren\'t locked are listed in the metadata properties.
+         * @summary Get Guild Runtime SBOM
+         * @param {string} guildId 
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async getGuildSBOM(guildId: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<{ [key: string]: any; }>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.getGuildSBOM(guildId, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['DefaultApi.getGuildSBOM']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
+         * An update\'s status and step.
+         * @summary Get Guild Upgrade
+         * @param {string} guildId 
+         * @param {string | null} upgradeId 
+         * @param {string} userId The caller; updating needs the chat\&#39;s creator.
+         * @param {string} orgId The chat\&#39;s organization.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async getGuildUpgrade(guildId: string, upgradeId: string | null, userId: string, orgId: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<AppGuildUpgrade>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.getGuildUpgrade(guildId, upgradeId, userId, orgId, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['DefaultApi.getGuildUpgrade']?.[localVarOperationServerIndex]?.url;
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
@@ -5230,6 +6816,21 @@ export const DefaultApiFp = function(configuration?: Configuration) {
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
+         * The chat\'s updates, newest first.
+         * @summary List Guild Upgrades
+         * @param {string} guildId 
+         * @param {string} userId The caller; updating needs the chat\&#39;s creator.
+         * @param {string} orgId The chat\&#39;s organization.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async listGuildUpgrades(guildId: string, userId: string, orgId: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<Array<AppGuildUpgrade>>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.listGuildUpgrades(guildId, userId, orgId, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['DefaultApi.listGuildUpgrades']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
          * 
          * @summary List Nodes
          * @param {*} [options] Override http request option.
@@ -5253,6 +6854,22 @@ export const DefaultApiFp = function(configuration?: Configuration) {
             const localVarAxiosArgs = await localVarAxiosParamCreator.nodeHeartbeat(nodeId, nodeHeartbeatRequest, options);
             const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
             const localVarOperationServerBasePath = operationServerMap['DefaultApi.nodeHeartbeat']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
+         * What updating a chat to another installed version of its app does: agents kept, added and removed, software, access and requirement changes, the configuration carried over, and the target\'s trust. Body: {to_version?, configuration?}.
+         * @summary Plan Guild Upgrade
+         * @param {string} guildId 
+         * @param {string} userId The caller; updating needs the chat\&#39;s creator.
+         * @param {string} orgId The chat\&#39;s organization.
+         * @param {UpgradePlanRequest} [upgradePlanRequest] 
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async planGuildUpgrade(guildId: string, userId: string, orgId: string, upgradePlanRequest?: UpgradePlanRequest, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<UpgradePlanResponse>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.planGuildUpgrade(guildId, userId, orgId, upgradePlanRequest, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['DefaultApi.planGuildUpgrade']?.[localVarOperationServerIndex]?.url;
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
@@ -5292,6 +6909,22 @@ export const DefaultApiFp = function(configuration?: Configuration) {
             const localVarAxiosArgs = await localVarAxiosParamCreator.relaunchGuild(guildId, sqldb, options);
             const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
             const localVarOperationServerBasePath = operationServerMap['DefaultApi.relaunchGuild']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
+         * Starts an update from a plan. Body: {plan_id, fingerprint, apply: restart_now | next_restart}.
+         * @summary Start Guild Upgrade
+         * @param {string} guildId 
+         * @param {string} userId The caller; updating needs the chat\&#39;s creator.
+         * @param {string} orgId The chat\&#39;s organization.
+         * @param {StartUpgradeRequest} startUpgradeRequest The plan to apply
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async startGuildUpgrade(guildId: string, userId: string, orgId: string, startUpgradeRequest: StartUpgradeRequest, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<StartUpgradeResponse>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.startGuildUpgrade(guildId, userId, orgId, startUpgradeRequest, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['DefaultApi.startGuildUpgrade']?.[localVarOperationServerIndex]?.url;
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
@@ -5336,6 +6969,26 @@ export const DefaultApiFp = function(configuration?: Configuration) {
 export const DefaultApiFactory = function (configuration?: Configuration, basePath?: string, axios?: AxiosInstance) {
     const localVarFp = DefaultApiFp(configuration)
     return {
+        /**
+         * Restarts the chat now to apply its waiting update.
+         * @summary Apply Guild Upgrade Now
+         * @param {DefaultApiApplyGuildUpgradeRequest} requestParameters Request parameters.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        applyGuildUpgrade(requestParameters: DefaultApiApplyGuildUpgradeRequest, options?: RawAxiosRequestConfig): AxiosPromise<StartUpgradeResponse> {
+            return localVarFp.applyGuildUpgrade(requestParameters.guildId, requestParameters.upgradeId, requestParameters.userId, requestParameters.orgId, options).then((request) => request(axios, basePath));
+        },
+        /**
+         * Cancels an update that is preparing or waiting.
+         * @summary Cancel Guild Upgrade
+         * @param {DefaultApiCancelGuildUpgradeRequest} requestParameters Request parameters.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        cancelGuildUpgrade(requestParameters: DefaultApiCancelGuildUpgradeRequest, options?: RawAxiosRequestConfig): AxiosPromise<void> {
+            return localVarFp.cancelGuildUpgrade(requestParameters.guildId, requestParameters.upgradeId, requestParameters.userId, requestParameters.orgId, options).then((request) => request(axios, basePath));
+        },
         /**
          * 
          * @summary Create Category
@@ -5446,6 +7099,16 @@ export const DefaultApiFactory = function (configuration?: Configuration, basePa
             return localVarFp.getForgeCapabilities(options).then((request) => request(axios, basePath));
         },
         /**
+         * The installed app version a chat runs, the organization\'s latest version, whether the chat can be updated and its update in flight.
+         * @summary Get Guild App Version
+         * @param {DefaultApiGetGuildAppRequest} requestParameters Request parameters.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        getGuildApp(requestParameters: DefaultApiGetGuildAppRequest, options?: RawAxiosRequestConfig): AxiosPromise<GuildApp> {
+            return localVarFp.getGuildApp(requestParameters.guildId, requestParameters.userId, requestParameters.orgId, options).then((request) => request(axios, basePath));
+        },
+        /**
          * Retrieves details for a guild based on the provided guild_id.  Args:     guild_id (str): The ID of the guild to retrieve details for.  Returns:     GuildSpecResponse: The retrieved guild details, or None if the guild was not found.  Raises:     HTTPException: If the guild is not found, raises an HTTPException with a status code of 404.
          * @summary Get Guild
          * @param {DefaultApiGetGuildDetailsByIdRequest} requestParameters Request parameters.
@@ -5454,6 +7117,26 @@ export const DefaultApiFactory = function (configuration?: Configuration, basePa
          */
         getGuildDetailsById(requestParameters: DefaultApiGetGuildDetailsByIdRequest, options?: RawAxiosRequestConfig): AxiosPromise<GuildSpecResponse> {
             return localVarFp.getGuildDetailsById(requestParameters.guildId, requestParameters.sqldb, options).then((request) => request(axios, basePath));
+        },
+        /**
+         * A CycloneDX SBOM of what the guild\'s locked agents run on this node, from their built environments. Agents that aren\'t locked are listed in the metadata properties.
+         * @summary Get Guild Runtime SBOM
+         * @param {DefaultApiGetGuildSBOMRequest} requestParameters Request parameters.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        getGuildSBOM(requestParameters: DefaultApiGetGuildSBOMRequest, options?: RawAxiosRequestConfig): AxiosPromise<{ [key: string]: any; }> {
+            return localVarFp.getGuildSBOM(requestParameters.guildId, options).then((request) => request(axios, basePath));
+        },
+        /**
+         * An update\'s status and step.
+         * @summary Get Guild Upgrade
+         * @param {DefaultApiGetGuildUpgradeRequest} requestParameters Request parameters.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        getGuildUpgrade(requestParameters: DefaultApiGetGuildUpgradeRequest, options?: RawAxiosRequestConfig): AxiosPromise<AppGuildUpgrade> {
+            return localVarFp.getGuildUpgrade(requestParameters.guildId, requestParameters.upgradeId, requestParameters.userId, requestParameters.orgId, options).then((request) => request(axios, basePath));
         },
         /**
          * 
@@ -5551,6 +7234,16 @@ export const DefaultApiFactory = function (configuration?: Configuration, basePa
             return localVarFp.listFilesForGuild(requestParameters.guildId, requestParameters.sqldb, options).then((request) => request(axios, basePath));
         },
         /**
+         * The chat\'s updates, newest first.
+         * @summary List Guild Upgrades
+         * @param {DefaultApiListGuildUpgradesRequest} requestParameters Request parameters.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        listGuildUpgrades(requestParameters: DefaultApiListGuildUpgradesRequest, options?: RawAxiosRequestConfig): AxiosPromise<Array<AppGuildUpgrade>> {
+            return localVarFp.listGuildUpgrades(requestParameters.guildId, requestParameters.userId, requestParameters.orgId, options).then((request) => request(axios, basePath));
+        },
+        /**
          * 
          * @summary List Nodes
          * @param {*} [options] Override http request option.
@@ -5568,6 +7261,16 @@ export const DefaultApiFactory = function (configuration?: Configuration, basePa
          */
         nodeHeartbeat(requestParameters: DefaultApiNodeHeartbeatRequest, options?: RawAxiosRequestConfig): AxiosPromise<void> {
             return localVarFp.nodeHeartbeat(requestParameters.nodeId, requestParameters.nodeHeartbeatRequest, options).then((request) => request(axios, basePath));
+        },
+        /**
+         * What updating a chat to another installed version of its app does: agents kept, added and removed, software, access and requirement changes, the configuration carried over, and the target\'s trust. Body: {to_version?, configuration?}.
+         * @summary Plan Guild Upgrade
+         * @param {DefaultApiPlanGuildUpgradeRequest} requestParameters Request parameters.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        planGuildUpgrade(requestParameters: DefaultApiPlanGuildUpgradeRequest, options?: RawAxiosRequestConfig): AxiosPromise<UpgradePlanResponse> {
+            return localVarFp.planGuildUpgrade(requestParameters.guildId, requestParameters.userId, requestParameters.orgId, requestParameters.upgradePlanRequest, options).then((request) => request(axios, basePath));
         },
         /**
          * 
@@ -5599,6 +7302,16 @@ export const DefaultApiFactory = function (configuration?: Configuration, basePa
             return localVarFp.relaunchGuild(requestParameters.guildId, requestParameters.sqldb, options).then((request) => request(axios, basePath));
         },
         /**
+         * Starts an update from a plan. Body: {plan_id, fingerprint, apply: restart_now | next_restart}.
+         * @summary Start Guild Upgrade
+         * @param {DefaultApiStartGuildUpgradeRequest} requestParameters Request parameters.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        startGuildUpgrade(requestParameters: DefaultApiStartGuildUpgradeRequest, options?: RawAxiosRequestConfig): AxiosPromise<StartUpgradeResponse> {
+            return localVarFp.startGuildUpgrade(requestParameters.guildId, requestParameters.userId, requestParameters.orgId, requestParameters.startUpgradeRequest, options).then((request) => request(axios, basePath));
+        },
+        /**
          * 
          * @summary Upload File For Agent
          * @param {DefaultApiUploadFileForAgentRequest} requestParameters Request parameters.
@@ -5620,6 +7333,44 @@ export const DefaultApiFactory = function (configuration?: Configuration, basePa
         },
     };
 };
+
+/**
+ * Request parameters for applyGuildUpgrade operation in DefaultApi.
+ */
+export interface DefaultApiApplyGuildUpgradeRequest {
+    readonly guildId: string
+
+    readonly upgradeId: string
+
+    /**
+     * The caller; updating needs the chat\&#39;s creator.
+     */
+    readonly userId: string
+
+    /**
+     * The chat\&#39;s organization.
+     */
+    readonly orgId: string
+}
+
+/**
+ * Request parameters for cancelGuildUpgrade operation in DefaultApi.
+ */
+export interface DefaultApiCancelGuildUpgradeRequest {
+    readonly guildId: string
+
+    readonly upgradeId: string
+
+    /**
+     * The caller; updating needs the chat\&#39;s creator.
+     */
+    readonly userId: string
+
+    /**
+     * The chat\&#39;s organization.
+     */
+    readonly orgId: string
+}
 
 /**
  * Request parameters for createCategory operation in DefaultApi.
@@ -5730,12 +7481,55 @@ export interface DefaultApiGetFileForGuildRequest {
 }
 
 /**
+ * Request parameters for getGuildApp operation in DefaultApi.
+ */
+export interface DefaultApiGetGuildAppRequest {
+    readonly guildId: string
+
+    /**
+     * The caller; updating needs the chat\&#39;s creator.
+     */
+    readonly userId: string | null
+
+    /**
+     * The chat\&#39;s organization.
+     */
+    readonly orgId: string | null
+}
+
+/**
  * Request parameters for getGuildDetailsById operation in DefaultApi.
  */
 export interface DefaultApiGetGuildDetailsByIdRequest {
     readonly guildId: string
 
     readonly sqldb?: string
+}
+
+/**
+ * Request parameters for getGuildSBOM operation in DefaultApi.
+ */
+export interface DefaultApiGetGuildSBOMRequest {
+    readonly guildId: string
+}
+
+/**
+ * Request parameters for getGuildUpgrade operation in DefaultApi.
+ */
+export interface DefaultApiGetGuildUpgradeRequest {
+    readonly guildId: string
+
+    readonly upgradeId: string | null
+
+    /**
+     * The caller; updating needs the chat\&#39;s creator.
+     */
+    readonly userId: string
+
+    /**
+     * The chat\&#39;s organization.
+     */
+    readonly orgId: string
 }
 
 /**
@@ -5784,12 +7578,48 @@ export interface DefaultApiListFilesForGuildRequest {
 }
 
 /**
+ * Request parameters for listGuildUpgrades operation in DefaultApi.
+ */
+export interface DefaultApiListGuildUpgradesRequest {
+    readonly guildId: string
+
+    /**
+     * The caller; updating needs the chat\&#39;s creator.
+     */
+    readonly userId: string
+
+    /**
+     * The chat\&#39;s organization.
+     */
+    readonly orgId: string
+}
+
+/**
  * Request parameters for nodeHeartbeat operation in DefaultApi.
  */
 export interface DefaultApiNodeHeartbeatRequest {
     readonly nodeId: string | null
 
     readonly nodeHeartbeatRequest?: NodeHeartbeatRequest
+}
+
+/**
+ * Request parameters for planGuildUpgrade operation in DefaultApi.
+ */
+export interface DefaultApiPlanGuildUpgradeRequest {
+    readonly guildId: string
+
+    /**
+     * The caller; updating needs the chat\&#39;s creator.
+     */
+    readonly userId: string
+
+    /**
+     * The chat\&#39;s organization.
+     */
+    readonly orgId: string
+
+    readonly upgradePlanRequest?: UpgradePlanRequest
 }
 
 /**
@@ -5806,6 +7636,28 @@ export interface DefaultApiRelaunchGuildRequest {
     readonly guildId: string
 
     readonly sqldb?: string
+}
+
+/**
+ * Request parameters for startGuildUpgrade operation in DefaultApi.
+ */
+export interface DefaultApiStartGuildUpgradeRequest {
+    readonly guildId: string
+
+    /**
+     * The caller; updating needs the chat\&#39;s creator.
+     */
+    readonly userId: string
+
+    /**
+     * The chat\&#39;s organization.
+     */
+    readonly orgId: string
+
+    /**
+     * The plan to apply
+     */
+    readonly startUpgradeRequest: StartUpgradeRequest
 }
 
 /**
@@ -5840,6 +7692,28 @@ export interface DefaultApiUploadFileForGuildRequest {
  * DefaultApi - object-oriented interface
  */
 export class DefaultApi extends BaseAPI {
+    /**
+     * Restarts the chat now to apply its waiting update.
+     * @summary Apply Guild Upgrade Now
+     * @param {DefaultApiApplyGuildUpgradeRequest} requestParameters Request parameters.
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public applyGuildUpgrade(requestParameters: DefaultApiApplyGuildUpgradeRequest, options?: RawAxiosRequestConfig) {
+        return DefaultApiFp(this.configuration).applyGuildUpgrade(requestParameters.guildId, requestParameters.upgradeId, requestParameters.userId, requestParameters.orgId, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
+     * Cancels an update that is preparing or waiting.
+     * @summary Cancel Guild Upgrade
+     * @param {DefaultApiCancelGuildUpgradeRequest} requestParameters Request parameters.
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public cancelGuildUpgrade(requestParameters: DefaultApiCancelGuildUpgradeRequest, options?: RawAxiosRequestConfig) {
+        return DefaultApiFp(this.configuration).cancelGuildUpgrade(requestParameters.guildId, requestParameters.upgradeId, requestParameters.userId, requestParameters.orgId, options).then((request) => request(this.axios, this.basePath));
+    }
+
     /**
      * 
      * @summary Create Category
@@ -5961,6 +7835,17 @@ export class DefaultApi extends BaseAPI {
     }
 
     /**
+     * The installed app version a chat runs, the organization\'s latest version, whether the chat can be updated and its update in flight.
+     * @summary Get Guild App Version
+     * @param {DefaultApiGetGuildAppRequest} requestParameters Request parameters.
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public getGuildApp(requestParameters: DefaultApiGetGuildAppRequest, options?: RawAxiosRequestConfig) {
+        return DefaultApiFp(this.configuration).getGuildApp(requestParameters.guildId, requestParameters.userId, requestParameters.orgId, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
      * Retrieves details for a guild based on the provided guild_id.  Args:     guild_id (str): The ID of the guild to retrieve details for.  Returns:     GuildSpecResponse: The retrieved guild details, or None if the guild was not found.  Raises:     HTTPException: If the guild is not found, raises an HTTPException with a status code of 404.
      * @summary Get Guild
      * @param {DefaultApiGetGuildDetailsByIdRequest} requestParameters Request parameters.
@@ -5969,6 +7854,28 @@ export class DefaultApi extends BaseAPI {
      */
     public getGuildDetailsById(requestParameters: DefaultApiGetGuildDetailsByIdRequest, options?: RawAxiosRequestConfig) {
         return DefaultApiFp(this.configuration).getGuildDetailsById(requestParameters.guildId, requestParameters.sqldb, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
+     * A CycloneDX SBOM of what the guild\'s locked agents run on this node, from their built environments. Agents that aren\'t locked are listed in the metadata properties.
+     * @summary Get Guild Runtime SBOM
+     * @param {DefaultApiGetGuildSBOMRequest} requestParameters Request parameters.
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public getGuildSBOM(requestParameters: DefaultApiGetGuildSBOMRequest, options?: RawAxiosRequestConfig) {
+        return DefaultApiFp(this.configuration).getGuildSBOM(requestParameters.guildId, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
+     * An update\'s status and step.
+     * @summary Get Guild Upgrade
+     * @param {DefaultApiGetGuildUpgradeRequest} requestParameters Request parameters.
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public getGuildUpgrade(requestParameters: DefaultApiGetGuildUpgradeRequest, options?: RawAxiosRequestConfig) {
+        return DefaultApiFp(this.configuration).getGuildUpgrade(requestParameters.guildId, requestParameters.upgradeId, requestParameters.userId, requestParameters.orgId, options).then((request) => request(this.axios, this.basePath));
     }
 
     /**
@@ -6077,6 +7984,17 @@ export class DefaultApi extends BaseAPI {
     }
 
     /**
+     * The chat\'s updates, newest first.
+     * @summary List Guild Upgrades
+     * @param {DefaultApiListGuildUpgradesRequest} requestParameters Request parameters.
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public listGuildUpgrades(requestParameters: DefaultApiListGuildUpgradesRequest, options?: RawAxiosRequestConfig) {
+        return DefaultApiFp(this.configuration).listGuildUpgrades(requestParameters.guildId, requestParameters.userId, requestParameters.orgId, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
      * 
      * @summary List Nodes
      * @param {*} [options] Override http request option.
@@ -6095,6 +8013,17 @@ export class DefaultApi extends BaseAPI {
      */
     public nodeHeartbeat(requestParameters: DefaultApiNodeHeartbeatRequest, options?: RawAxiosRequestConfig) {
         return DefaultApiFp(this.configuration).nodeHeartbeat(requestParameters.nodeId, requestParameters.nodeHeartbeatRequest, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
+     * What updating a chat to another installed version of its app does: agents kept, added and removed, software, access and requirement changes, the configuration carried over, and the target\'s trust. Body: {to_version?, configuration?}.
+     * @summary Plan Guild Upgrade
+     * @param {DefaultApiPlanGuildUpgradeRequest} requestParameters Request parameters.
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public planGuildUpgrade(requestParameters: DefaultApiPlanGuildUpgradeRequest, options?: RawAxiosRequestConfig) {
+        return DefaultApiFp(this.configuration).planGuildUpgrade(requestParameters.guildId, requestParameters.userId, requestParameters.orgId, requestParameters.upgradePlanRequest, options).then((request) => request(this.axios, this.basePath));
     }
 
     /**
@@ -6127,6 +8056,17 @@ export class DefaultApi extends BaseAPI {
      */
     public relaunchGuild(requestParameters: DefaultApiRelaunchGuildRequest, options?: RawAxiosRequestConfig) {
         return DefaultApiFp(this.configuration).relaunchGuild(requestParameters.guildId, requestParameters.sqldb, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
+     * Starts an update from a plan. Body: {plan_id, fingerprint, apply: restart_now | next_restart}.
+     * @summary Start Guild Upgrade
+     * @param {DefaultApiStartGuildUpgradeRequest} requestParameters Request parameters.
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public startGuildUpgrade(requestParameters: DefaultApiStartGuildUpgradeRequest, options?: RawAxiosRequestConfig) {
+        return DefaultApiFp(this.configuration).startGuildUpgrade(requestParameters.guildId, requestParameters.userId, requestParameters.orgId, requestParameters.startUpgradeRequest, options).then((request) => request(this.axios, this.basePath));
     }
 
     /**
@@ -6562,12 +8502,12 @@ export const GuildsApiAxiosParamCreator = function (configuration?: Configuratio
         /**
          * 
          * @summary Preflight Guild From Blueprint
-         * @param {string | null} blueprintId 
+         * @param {string} blueprintId 
          * @param {LaunchPreflightRequest} launchPreflightRequest 
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        preflightGuildFromBlueprint: async (blueprintId: string | null, launchPreflightRequest: LaunchPreflightRequest, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+        preflightGuildFromBlueprint: async (blueprintId: string, launchPreflightRequest: LaunchPreflightRequest, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
             // verify required parameter 'blueprintId' is not null or undefined
             assertParamExists('preflightGuildFromBlueprint', 'blueprintId', blueprintId)
             // verify required parameter 'launchPreflightRequest' is not null or undefined
@@ -6709,12 +8649,12 @@ export const GuildsApiFp = function(configuration?: Configuration) {
         /**
          * 
          * @summary Preflight Guild From Blueprint
-         * @param {string | null} blueprintId 
+         * @param {string} blueprintId 
          * @param {LaunchPreflightRequest} launchPreflightRequest 
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        async preflightGuildFromBlueprint(blueprintId: string | null, launchPreflightRequest: LaunchPreflightRequest, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<LaunchPreflightResponse>> {
+        async preflightGuildFromBlueprint(blueprintId: string, launchPreflightRequest: LaunchPreflightRequest, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<LaunchPreflightResponse>> {
             const localVarAxiosArgs = await localVarAxiosParamCreator.preflightGuildFromBlueprint(blueprintId, launchPreflightRequest, options);
             const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
             const localVarOperationServerBasePath = operationServerMap['GuildsApi.preflightGuildFromBlueprint']?.[localVarOperationServerIndex]?.url;
@@ -6881,7 +8821,7 @@ export interface GuildsApiLaunchGuildFromBlueprintRequest {
  * Request parameters for preflightGuildFromBlueprint operation in GuildsApi.
  */
 export interface GuildsApiPreflightGuildFromBlueprintRequest {
-    readonly blueprintId: string | null
+    readonly blueprintId: string
 
     readonly launchPreflightRequest: LaunchPreflightRequest
 }

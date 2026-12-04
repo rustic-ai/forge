@@ -128,13 +128,18 @@ func (p *ProcessSupervisor) Launch(ctx context.Context, guildID string, agentSpe
 	p.agents[key] = agent
 	p.mu.Unlock()
 
-	entry, err := reg.Lookup(agentSpec.ClassName)
+	entry, err := reg.LookupFor(agentSpec.ClassName, agentSpec.App())
 	if err != nil {
 		agent.SetState(StateFailed)
 		return fmt.Errorf("failed to lookup agent class %s: %w", agentSpec.ClassName, err)
 	}
 
-	runtimeCmd := registry.ResolveCommand(entry, agentSpec.ForgeExtraDeps)
+	runtimeCmd, err := resolveAgentCommand(ctx, entry, agentSpec)
+	if err != nil {
+		agent.SetState(StateFailed)
+		agent.LastError = err
+		return err
+	}
 
 	if err := p.startProcess(ctx, guildID, agent, agentSpec, runtimeCmd, env); err != nil {
 		_ = p.emitProcessEvent(ctx, guildID, agent.ID, "agent.process.failed", infraevents.SeverityError, "agent process failed before startup completed", nil, map[string]any{

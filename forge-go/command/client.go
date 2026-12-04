@@ -13,6 +13,7 @@ import (
 )
 
 var (
+	clientAppTrustMode      string
 	clientServerURL         string
 	clientRedisURL          string
 	clientNATSUrl           string
@@ -49,6 +50,8 @@ func init() {
 	ClientCmd.Flags().StringVar(&clientDependencyConfig, "dependency-config", forgepath.DefaultDependencyConfigPath, "Path to dependency map config used to report profile readiness")
 	ClientCmd.Flags().StringVar(&clientSecretProviders, "secret-providers", "keychain", "Ordered runtime secret provider chain (keychain,env,dotenv,file); non-keychain providers are unsafe")
 
+	ClientCmd.Flags().StringVar(&clientAppTrustMode, "app-trust-mode", "", `Which app packages to install and how strictly to hold locked environments: "warn" (default), "signed" or "trusted" (default $FORGE_APP_TRUST_MODE)`)
+
 	RootCmd.AddCommand(ClientCmd)
 }
 
@@ -57,6 +60,9 @@ var ClientCmd = &cobra.Command{
 	Short: "Start a Forge distributed compute node",
 	Long:  `Starts a client daemon that connects to the server and accepts agent spawn requests.`,
 	PreRunE: func(cmd *cobra.Command, _ []string) error {
+		if err := applyAppTrustMode(clientAppTrustMode); err != nil {
+			return err
+		}
 		return validateSecretProviderFlag(cmd, clientSecretProviders)
 	},
 	Run: func(cmd *cobra.Command, args []string) {

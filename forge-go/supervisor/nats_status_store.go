@@ -22,6 +22,8 @@ type NATSAgentStatusStore struct {
 	js  nats.JetStreamContext
 	kv  nats.KeyValue
 	now func() time.Time
+	// environments holds locked environment records (environment_records.go).
+	environments natsEnvironments
 }
 
 var _ AgentStatusStore = (*NATSAgentStatusStore)(nil)

@@ -220,7 +220,7 @@ func (d *DockerSupervisor) Launch(ctx context.Context, guildID string, agentSpec
 	}
 	d.mu.Unlock()
 
-	entry, err := reg.Lookup(agentSpec.ClassName)
+	entry, err := reg.LookupFor(agentSpec.ClassName, agentSpec.App())
 	if err != nil {
 		return err
 	}
@@ -248,7 +248,11 @@ func (d *DockerSupervisor) Launch(ctx context.Context, guildID string, agentSpec
 		}
 		cmd = append(cmd, entry.Args...)
 	} else {
-		cmd = registry.ResolveCommand(entry, agentSpec.ForgeExtraDeps)
+		resolved, err := resolveContainerCommand(entry, agentSpec)
+		if err != nil {
+			return err
+		}
+		cmd = resolved
 	}
 
 	if len(cmd) > 0 {
@@ -432,7 +436,7 @@ func (d *DockerSupervisor) monitorContainer(ctx context.Context, guildID string,
 }
 
 func (d *DockerSupervisor) relaunchContainer(ctx context.Context, guildID string, agent *DockerAgent, agentSpec *protocol.AgentSpec, reg *registry.Registry, env []string) error {
-	entry, err := reg.Lookup(agentSpec.ClassName)
+	entry, err := reg.LookupFor(agentSpec.ClassName, agentSpec.App())
 	if err != nil {
 		return err
 	}
@@ -449,7 +453,11 @@ func (d *DockerSupervisor) relaunchContainer(ctx context.Context, guildID string
 		}
 		cmd = append(cmd, entry.Args...)
 	} else {
-		cmd = registry.ResolveCommand(entry, agentSpec.ForgeExtraDeps)
+		resolved, err := resolveContainerCommand(entry, agentSpec)
+		if err != nil {
+			return err
+		}
+		cmd = resolved
 	}
 
 	if len(cmd) > 0 {

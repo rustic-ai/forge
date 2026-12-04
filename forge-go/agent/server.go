@@ -290,6 +290,11 @@ func StartServer(ctx context.Context, cfg *ServerConfig) error {
 			// Forge-owned placement metadata. Caller-supplied values never reach workers.
 			req.AgentSpec = *store.ToAgentSpec(persistedAgent)
 			req.DependencyProfiles = persistedAgent.LaunchDependencyProfiles()
+			// Agents stored before rows carried their app version get it
+			// from the guild's app record.
+			if req.AgentSpec.ForgeApp == nil {
+				req.AgentSpec.ForgeApp = guild.AppRefForAgent(gm.Properties, agentID)
+			}
 		}
 
 		resolvedRequirements, err := api.ResolveAgentCredentialRequirements(&req.AgentSpec, req.DependencyProfiles, credentialRegistry, cfg.DependencyConfig)

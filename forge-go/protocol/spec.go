@@ -778,9 +778,22 @@ type AgentSpec struct {
 	// This is a Forge extension: rustic-ai core's AgentSpec ignores unknown keys, so the
 	// field is dropped when a spec round-trips through the Python guild manager. Forge
 	// re-attaches it from the guild store when handling a spawn request.
-	ForgeExtraDeps []string     `json:"forge_extra_deps,omitempty"`
-	Resources      ResourceSpec `json:"resources,omitempty"`
-	QOS            QOSSpec      `json:"qos,omitempty"`
+	ForgeExtraDeps []string `json:"forge_extra_deps,omitempty"`
+	// ForgeLock pins this agent's Python packages to a lock file from the
+	// installed app package the guild was launched from. Forge builds the
+	// agent's environment from it instead of resolving packages at launch.
+	// Like ForgeExtraDeps it is a Forge extension, re-attached from the
+	// guild store when handling a spawn request.
+	ForgeLock *AgentLock `json:"forge_lock,omitempty"`
+	// ForgeApp names the installed app version this agent belongs to. Forge
+	// looks the agent's class up in that version's registry entries first, so
+	// a chat keeps running the version it was launched (or updated) with even
+	// when a newer version is installed. Like ForgeLock it is a Forge
+	// extension, re-attached from the guild store when handling a spawn
+	// request.
+	ForgeApp  *AppRef      `json:"forge_app,omitempty"`
+	Resources ResourceSpec `json:"resources,omitempty"`
+	QOS       QOSSpec      `json:"qos,omitempty"`
 }
 
 func NewAgentSpec() AgentSpec {
@@ -839,6 +852,52 @@ func (a *AgentSpec) Normalize() {
 	}
 	a.Resources.Normalize()
 	a.QOS.Normalize()
+}
+
+// AppRef names one installed app version (FORGE_HOME/apps/<id>/<version>).
+type AppRef struct {
+	ID      string `json:"id"`
+	Version string `json:"version"`
+}
+
+// App returns the installed app version the agent belongs to: ForgeApp, else
+// the package its lock file comes from, else nil.
+func (a AgentSpec) App() *AppRef {
+	if a.ForgeApp != nil && a.ForgeApp.ID != "" && a.ForgeApp.Version != "" {
+		return a.ForgeApp
+	}
+	if a.ForgeLock != nil && a.ForgeLock.App != "" && a.ForgeLock.Version != "" {
+		return &AppRef{ID: a.ForgeLock.App, Version: a.ForgeLock.Version}
+	}
+	return nil
+}
+
+// App returns the installed app version the guild's agents belong to, from
+// the first agent that names one, or nil.
+func (g *GuildSpec) App() *AppRef {
+	if g == nil {
+		return nil
+	}
+	for i := range g.Agents {
+		if ref := g.Agents[i].App(); ref != nil {
+			return ref
+		}
+	}
+	return nil
+}
+
+// AgentLock names a lock file inside an installed app package.
+type AgentLock struct {
+	// App and Version identify the installed package (FORGE_HOME/apps/<app>/<version>).
+	App     string `json:"app"`
+	Version string `json:"version"`
+	// File is the lock's path inside the package, such as locks/llm-agent.txt.
+	File string `json:"file"`
+	// SHA256 is the lock file's hash from the package manifest.
+	SHA256 string `json:"sha256"`
+	// Python is the interpreter version the lock was resolved for (the
+	// manifest's locks.python).
+	Python string `json:"python,omitempty"`
 }
 
 // Validate checks the AgentSpec for correctness.

@@ -33,7 +33,7 @@ func ParseFile(path string) (*protocol.GuildSpec, []byte, error) {
 		}
 
 		baseDir := filepath.Dir(path)
-		if err := resolveYamlTags(&rootNode, baseDir, make(map[string]bool)); err != nil {
+		if err := resolveYamlTags(&rootNode, baseDir, "", make(map[string]bool)); err != nil {
 			return nil, nil, fmt.Errorf("failed to resolve modular guild tags: %w", err)
 		}
 
@@ -59,17 +59,69 @@ func ParseFile(path string) (*protocol.GuildSpec, []byte, error) {
 	return &spec, rawJSON, nil
 }
 
-// resolveYamlTags recursively walks the parsed YAML AST to resolve !include and !code
-func resolveYamlTags(node *yaml.Node, baseDir string, visited map[string]bool) error {
+// ResolveYAMLFile reads a YAML file and resolves its !include and !code tags.
+// When root is not empty, every file the tags pull in must be inside root:
+// absolute paths, ".." segments and symlinks that leave root are rejected.
+// It returns the resolved document decoded into plain Go values.
+func ResolveYAMLFile(path, root string) (interface{}, error) {
+	if root != "" {
+		if err := checkWithinRoot(path, root); err != nil {
+			return nil, err
+		}
+	}
+	content, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read file %s: %w", path, err)
+	}
+	var rootNode yaml.Node
+	if err := yaml.Unmarshal(content, &rootNode); err != nil {
+		return nil, fmt.Errorf("failed to unmarshal YAML %s: %w", path, err)
+	}
+	if err := resolveYamlTags(&rootNode, filepath.Dir(path), root, map[string]bool{}); err != nil {
+		return nil, err
+	}
+	var body interface{}
+	if err := rootNode.Decode(&body); err != nil {
+		return nil, fmt.Errorf("failed to decode resolved YAML %s: %w", path, err)
+	}
+	return body, nil
+}
+
+// checkWithinRoot rejects a tag target outside root, following symlinks.
+func checkWithinRoot(target, root string) error {
+	absRoot, err := filepath.Abs(root)
+	if err != nil {
+		return err
+	}
+	if resolvedRoot, err := filepath.EvalSymlinks(absRoot); err == nil {
+		absRoot = resolvedRoot
+	}
+	absTarget, err := filepath.Abs(target)
+	if err != nil {
+		return err
+	}
+	resolved := absTarget
+	if r, err := filepath.EvalSymlinks(absTarget); err == nil {
+		resolved = r
+	}
+	if !isWithinRoot(resolved, absRoot) {
+		return fmt.Errorf("%s is outside %s", target, root)
+	}
+	return nil
+}
+
+// resolveYamlTags recursively walks the parsed YAML AST to resolve !include and !code.
+// A non-empty root confines every target to that folder.
+func resolveYamlTags(node *yaml.Node, baseDir, root string, visited map[string]bool) error {
 	switch node.ShortTag() {
 	case "!include":
 		if node.Kind != yaml.ScalarNode {
 			return fmt.Errorf("!include tag must be on a scalar value (file path)")
 		}
 
-		targetPath := node.Value
-		if !filepath.IsAbs(targetPath) {
-			targetPath = filepath.Join(baseDir, targetPath)
+		targetPath, err := tagTarget(node.Value, baseDir, root)
+		if err != nil {
+			return err
 		}
 
 		if visited[targetPath] {
@@ -94,7 +146,7 @@ func resolveYamlTags(node *yaml.Node, baseDir string, visited map[string]bool) e
 		newVisited := maps.Clone(visited)
 		newVisited[targetPath] = true
 
-		if err := resolveYamlTags(&subNode, filepath.Dir(targetPath), newVisited); err != nil {
+		if err := resolveYamlTags(&subNode, filepath.Dir(targetPath), root, newVisited); err != nil {
 			return err
 		}
 
@@ -108,9 +160,9 @@ func resolveYamlTags(node *yaml.Node, baseDir string, visited map[string]bool) e
 			return fmt.Errorf("!code tag must be on a scalar value (file path)")
 		}
 
-		targetPath := node.Value
-		if !filepath.IsAbs(targetPath) {
-			targetPath = filepath.Join(baseDir, targetPath)
+		targetPath, err := tagTarget(node.Value, baseDir, root)
+		if err != nil {
+			return err
 		}
 
 		content, err := os.ReadFile(targetPath)
@@ -124,10 +176,27 @@ func resolveYamlTags(node *yaml.Node, baseDir string, visited map[string]bool) e
 	}
 
 	for _, child := range node.Content {
-		if err := resolveYamlTags(child, baseDir, visited); err != nil {
+		if err := resolveYamlTags(child, baseDir, root, visited); err != nil {
 			return err
 		}
 	}
 
 	return nil
+}
+
+// tagTarget turns a tag's path into a file path, confined to root when set.
+func tagTarget(value, baseDir, root string) (string, error) {
+	if root != "" && filepath.IsAbs(value) {
+		return "", fmt.Errorf("tag path %q must be relative to the file that uses it", value)
+	}
+	target := value
+	if !filepath.IsAbs(target) {
+		target = filepath.Join(baseDir, target)
+	}
+	if root != "" {
+		if err := checkWithinRoot(target, root); err != nil {
+			return "", err
+		}
+	}
+	return target, nil
 }

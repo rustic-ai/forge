@@ -96,13 +96,17 @@ func (p *BubblewrapSupervisor) Launch(ctx context.Context, guildID string, agent
 	p.agents[key] = agent
 	p.mu.Unlock()
 
-	entry, err := reg.Lookup(agentSpec.ClassName)
+	entry, err := reg.LookupFor(agentSpec.ClassName, agentSpec.App())
 	if err != nil {
 		agent.SetState(StateFailed)
 		return fmt.Errorf("failed to lookup agent class %s: %w", agentSpec.ClassName, err)
 	}
 
-	runtimeCmd := registry.ResolveCommand(entry, agentSpec.ForgeExtraDeps)
+	runtimeCmd, err := resolveAgentCommand(ctx, entry, agentSpec)
+	if err != nil {
+		agent.SetState(StateFailed)
+		return err
+	}
 	if len(runtimeCmd) == 0 {
 		return fmt.Errorf("runtimeCmd is empty")
 	}

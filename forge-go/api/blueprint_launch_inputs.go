@@ -66,10 +66,23 @@ func materializeBlueprintDependencySelections(
 	configuration map[string]interface{},
 	configPath string,
 ) (map[string][]string, error) {
+	return materializeBlueprintDependencySelectionsFor(s, bp, spec, configuration, configPath, nil)
+}
+
+// materializeBlueprintDependencySelectionsFor resolves selections against the
+// profiles the given installed app version sees (nil: every installed app).
+func materializeBlueprintDependencySelectionsFor(
+	s store.Store,
+	bp *store.Blueprint,
+	spec *protocol.GuildSpec,
+	configuration map[string]interface{},
+	configPath string,
+	app *protocol.AppRef,
+) (map[string][]string, error) {
 	agentProfiles := map[string][]string{}
 	schema, _ := bp.Spec["configuration_schema"].(map[string]interface{})
 	properties, _ := schema["properties"].(map[string]interface{})
-	profiles, err := loadConfiguredDependencyProfiles(configPath)
+	profiles, err := loadConfiguredDependencyProfilesFor(configPath, app)
 	if err != nil {
 		return nil, err
 	}
@@ -157,12 +170,16 @@ func materializeBlueprintDependencySelections(
 // by name. The configuration itself keeps the plain keys. A value that isn't a
 // valid selection is left as it is: materializing the selections reports it.
 func profileSelectionTemplateValues(bp *store.Blueprint, configuration map[string]interface{}, configPath string) map[string]interface{} {
+	return profileSelectionTemplateValuesFor(bp, configuration, configPath, nil)
+}
+
+func profileSelectionTemplateValuesFor(bp *store.Blueprint, configuration map[string]interface{}, configPath string, app *protocol.AppRef) map[string]interface{} {
 	schema, _ := bp.Spec["configuration_schema"].(map[string]interface{})
 	properties, _ := schema["properties"].(map[string]interface{})
 	if len(properties) == 0 || len(configuration) == 0 {
 		return configuration
 	}
-	profiles, err := loadConfiguredDependencyProfiles(configPath)
+	profiles, err := loadConfiguredDependencyProfilesFor(configPath, app)
 	if err != nil {
 		return configuration
 	}

@@ -1,6 +1,1383 @@
 {
   "components": {
     "schemas": {
+      "AppListing": {
+        "type": "object",
+        "title": "AppListing",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "tagline": {
+            "type": "string"
+          },
+          "short_description": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "great_for": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "category": {
+            "type": "string"
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "icon": {
+            "type": "string"
+          },
+          "screenshots": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "release_notes": {
+            "type": "string",
+            "description": "What changed in this version (Markdown)."
+          }
+        }
+      },
+      "AppManifest": {
+        "type": "object",
+        "title": "AppManifest",
+        "required": [
+          "schema",
+          "id",
+          "version",
+          "listing",
+          "blueprint"
+        ],
+        "description": "An app package manifest (manifest.json).",
+        "additionalProperties": true,
+        "properties": {
+          "schema": {
+            "type": "integer"
+          },
+          "id": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          },
+          "publisher": {
+            "type": "string"
+          },
+          "license": {
+            "type": "string"
+          },
+          "listing": {
+            "$ref": "#/components/schemas/AppListing"
+          },
+          "engines": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "blueprint": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "requires": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "requirements": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "files": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "built_with": {
+            "type": "string"
+          },
+          "locks": {
+            "type": "object",
+            "additionalProperties": true,
+            "description": "Locked Python environments: python, platform, environments (agent class to lock file, for classes with one environment) and agents (agent name to lock file)."
+          },
+          "sbom": {
+            "type": "string",
+            "description": "Path of the package's CycloneDX SBOM."
+          }
+        }
+      },
+      "AppEngineCheck": {
+        "type": "object",
+        "title": "AppEngineCheck",
+        "required": [
+          "engine",
+          "required",
+          "checked",
+          "ok"
+        ],
+        "properties": {
+          "engine": {
+            "type": "string"
+          },
+          "required": {
+            "type": "string"
+          },
+          "running": {
+            "type": "string"
+          },
+          "checked": {
+            "type": "boolean"
+          },
+          "ok": {
+            "type": "boolean"
+          },
+          "message": {
+            "type": "string"
+          }
+        }
+      },
+      "AppFilesystemPermission": {
+        "type": "object",
+        "title": "AppFilesystemPermission",
+        "required": [
+          "path",
+          "mode"
+        ],
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "mode": {
+            "type": "string"
+          }
+        }
+      },
+      "AppAgentInfo": {
+        "type": "object",
+        "title": "AppAgentInfo",
+        "required": [
+          "class_name",
+          "source",
+          "network",
+          "filesystem"
+        ],
+        "properties": {
+          "class_name": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "app",
+              "host",
+              "shared"
+            ]
+          },
+          "runtime": {
+            "type": "string"
+          },
+          "package": {
+            "type": "string"
+          },
+          "image": {
+            "type": "string"
+          },
+          "network": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "filesystem": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AppFilesystemPermission"
+            }
+          },
+          "executable": {
+            "type": "string",
+            "description": "Program a binary agent runs."
+          },
+          "args": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Arguments a binary agent runs with."
+          },
+          "with_dependencies": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Extra packages installed with the agent's package."
+          }
+        }
+      },
+      "AppConflict": {
+        "type": "object",
+        "title": "AppConflict",
+        "required": [
+          "kind",
+          "name",
+          "with"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "agent",
+              "profile"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "with": {
+            "type": "string"
+          }
+        }
+      },
+      "AppInspectResponse": {
+        "type": "object",
+        "title": "AppInspectResponse",
+        "required": [
+          "manifest",
+          "installable",
+          "already_installed",
+          "engines",
+          "requirements",
+          "agents",
+          "conflicts",
+          "errors",
+          "warnings",
+          "trust",
+          "trust_mode"
+        ],
+        "properties": {
+          "manifest": {
+            "$ref": "#/components/schemas/AppManifest"
+          },
+          "icon": {
+            "type": "string",
+            "description": "The app icon as a data URI."
+          },
+          "installable": {
+            "type": "boolean"
+          },
+          "already_installed": {
+            "type": "boolean"
+          },
+          "installed_blueprint_id": {
+            "type": "string"
+          },
+          "engines": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AppEngineCheck"
+            }
+          },
+          "requirements": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LaunchRequirement"
+            }
+          },
+          "agents": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AppAgentInfo"
+            }
+          },
+          "conflicts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AppConflict"
+            }
+          },
+          "errors": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "trust": {
+            "$ref": "#/components/schemas/AppTrust"
+          },
+          "trust_mode": {
+            "type": "string",
+            "enum": [
+              "warn",
+              "signed",
+              "trusted"
+            ],
+            "description": "The app trust policy the server applied."
+          },
+          "software": {
+            "$ref": "#/components/schemas/AppSoftwareSummary"
+          },
+          "vulnerabilities": {
+            "$ref": "#/components/schemas/AppVulnerabilities"
+          },
+          "upgrade": {
+            "$ref": "#/components/schemas/AppUpgradeInfo"
+          }
+        }
+      },
+      "AppPackageUpload": {
+        "type": "object",
+        "title": "AppPackageUpload",
+        "required": [
+          "file"
+        ],
+        "properties": {
+          "file": {
+            "type": "string",
+            "format": "binary",
+            "description": "The .rustic package."
+          },
+          "source": {
+            "type": "string",
+            "description": "Where the package came from, such as file, bundled or cli. Install only."
+          },
+          "user_id": {
+            "type": "string",
+            "description": "Owner of the created blueprint. Defaults to the local identity."
+          },
+          "organization_id": {
+            "type": "string",
+            "description": "Organization of the created blueprint. Defaults to the local identity."
+          }
+        }
+      },
+      "AppInstallResult": {
+        "type": "object",
+        "title": "AppInstallResult",
+        "required": [
+          "app_id",
+          "version",
+          "blueprint_id"
+        ],
+        "properties": {
+          "app_id": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          },
+          "blueprint_id": {
+            "type": "string"
+          }
+        }
+      },
+      "InstalledApp": {
+        "type": "object",
+        "title": "InstalledApp",
+        "required": [
+          "app_id",
+          "version",
+          "blueprint_id",
+          "source",
+          "installed_at",
+          "listing",
+          "guild_count"
+        ],
+        "properties": {
+          "app_id": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          },
+          "blueprint_id": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          },
+          "installed_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "listing": {
+            "$ref": "#/components/schemas/AppListing"
+          },
+          "guild_count": {
+            "type": "integer"
+          },
+          "signer": {
+            "$ref": "#/components/schemas/AppInstallSigner"
+          },
+          "latest": {
+            "type": "boolean",
+            "description": "Whether this is the organization's latest installed version of the app."
+          },
+          "pending_count": {
+            "type": "integer",
+            "description": "Chats with an update in flight to or from this version."
+          }
+        }
+      },
+      "AppInstallSigner": {
+        "type": "object",
+        "title": "AppInstallSigner",
+        "required": [
+          "type"
+        ],
+        "description": "Who signed an installed app, recorded at install.",
+        "properties": {
+          "type": {
+            "type": "string"
+          },
+          "display": {
+            "type": "string"
+          },
+          "trust_status": {
+            "type": "string"
+          },
+          "publisher": {
+            "type": "string"
+          }
+        }
+      },
+      "AppSigner": {
+        "type": "object",
+        "title": "AppSigner",
+        "required": [
+          "type",
+          "identity",
+          "display"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "description": "ed25519 or sigstore."
+          },
+          "identity": {
+            "type": "string",
+            "description": "Key fingerprint, or issuer|subject (|source repository when present) for Sigstore."
+          },
+          "display": {
+            "type": "string"
+          },
+          "issuer": {
+            "type": "string"
+          },
+          "subject": {
+            "type": "string"
+          },
+          "public_key": {
+            "type": "string"
+          },
+          "source_repository": {
+            "type": "string",
+            "description": "Sigstore: the repository the signing workflow ran in."
+          },
+          "source_ref": {
+            "type": "string",
+            "description": "Sigstore: the git ref the signing workflow ran for."
+          }
+        }
+      },
+      "AppSignatureCheck": {
+        "type": "object",
+        "title": "AppSignatureCheck",
+        "required": [
+          "file",
+          "type"
+        ],
+        "properties": {
+          "file": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string"
+          },
+          "signer": {
+            "$ref": "#/components/schemas/AppSigner"
+          },
+          "error": {
+            "type": "string"
+          },
+          "unchecked": {
+            "type": "boolean"
+          },
+          "unknown": {
+            "type": "boolean"
+          }
+        }
+      },
+      "AppTrust": {
+        "type": "object",
+        "title": "AppTrust",
+        "required": [
+          "status",
+          "pin_changed"
+        ],
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "verified",
+              "unverified",
+              "unsigned",
+              "invalid"
+            ]
+          },
+          "publisher": {
+            "type": "string",
+            "description": "From the trust source, never from the manifest."
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "trust_store",
+              "domain",
+              "pin"
+            ]
+          },
+          "signer": {
+            "$ref": "#/components/schemas/AppSigner"
+          },
+          "pin_changed": {
+            "type": "boolean"
+          },
+          "problem": {
+            "type": "string"
+          },
+          "signatures": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AppSignatureCheck"
+            }
+          }
+        }
+      },
+      "AppSoftwarePackage": {
+        "type": "object",
+        "title": "AppSoftwarePackage",
+        "required": [
+          "name",
+          "version",
+          "purl"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          },
+          "license": {
+            "type": "string"
+          },
+          "purl": {
+            "type": "string"
+          },
+          "from_host": {
+            "type": "boolean"
+          }
+        }
+      },
+      "AppSoftwareAgent": {
+        "type": "object",
+        "title": "AppSoftwareAgent",
+        "required": [
+          "class_name",
+          "packages"
+        ],
+        "properties": {
+          "class_name": {
+            "type": "string"
+          },
+          "packages": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AppSoftwarePackage"
+            }
+          }
+        }
+      },
+      "AppSoftwareSummary": {
+        "type": "object",
+        "title": "AppSoftwareSummary",
+        "required": [
+          "packages",
+          "host_provided",
+          "agents"
+        ],
+        "description": "A summary of the package's SBOM.",
+        "properties": {
+          "packages": {
+            "type": "integer"
+          },
+          "host_provided": {
+            "type": "integer"
+          },
+          "agents": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AppSoftwareAgent"
+            }
+          },
+          "images": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "AppVulnerability": {
+        "type": "object",
+        "title": "AppVulnerability",
+        "required": [
+          "id",
+          "package",
+          "version",
+          "severity",
+          "url"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "package": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          },
+          "severity": {
+            "type": "string",
+            "enum": [
+              "critical",
+              "high",
+              "medium",
+              "low",
+              "unknown"
+            ]
+          },
+          "summary": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          },
+          "aliases": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "details_missing": {
+            "type": "boolean",
+            "description": "The advisory's details could not be fetched, so severity is unknown."
+          }
+        }
+      },
+      "AppAgentChange": {
+        "type": "object",
+        "title": "AppAgentChange",
+        "description": "An agent present in both versions that runs differently.",
+        "required": [
+          "name",
+          "changes"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "changes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "AppAgentChanges": {
+        "type": "object",
+        "title": "AppAgentChanges",
+        "description": "Blueprint agents compared by name.",
+        "required": [
+          "added",
+          "removed",
+          "changed"
+        ],
+        "properties": {
+          "added": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "removed": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "changed": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AppAgentChange"
+            }
+          }
+        }
+      },
+      "AppPackageVersion": {
+        "type": "object",
+        "title": "AppPackageVersion",
+        "required": [
+          "name",
+          "version"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          }
+        }
+      },
+      "AppPackageChange": {
+        "type": "object",
+        "title": "AppPackageChange",
+        "required": [
+          "name",
+          "from",
+          "to"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "from": {
+            "type": "string"
+          },
+          "to": {
+            "type": "string"
+          }
+        }
+      },
+      "AppSoftwareChanges": {
+        "type": "object",
+        "title": "AppSoftwareChanges",
+        "description": "The packages the two versions' SBOMs list.",
+        "required": [
+          "added",
+          "removed",
+          "changed",
+          "new_vulnerabilities"
+        ],
+        "properties": {
+          "added": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AppPackageVersion"
+            }
+          },
+          "removed": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AppPackageVersion"
+            }
+          },
+          "changed": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AppPackageChange"
+            }
+          },
+          "new_vulnerabilities": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AppVulnerability"
+            }
+          }
+        }
+      },
+      "AppAccessChanges": {
+        "type": "object",
+        "title": "AppAccessChanges",
+        "description": "Network and folder access the new version adds or drops.",
+        "required": [
+          "network_added",
+          "network_removed",
+          "filesystem_added",
+          "filesystem_removed"
+        ],
+        "properties": {
+          "network_added": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "network_removed": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "filesystem_added": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "filesystem_removed": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "AppUpgradeInfo": {
+        "type": "object",
+        "title": "AppUpgradeInfo",
+        "description": "What installing this version changes, compared with the organization's highest installed version below it.",
+        "required": [
+          "from_version",
+          "guild_count",
+          "agents",
+          "software",
+          "access",
+          "requirements_added"
+        ],
+        "properties": {
+          "from_version": {
+            "type": "string"
+          },
+          "guild_count": {
+            "type": "integer"
+          },
+          "release_notes": {
+            "type": "string"
+          },
+          "agents": {
+            "$ref": "#/components/schemas/AppAgentChanges"
+          },
+          "software": {
+            "$ref": "#/components/schemas/AppSoftwareChanges"
+          },
+          "access": {
+            "$ref": "#/components/schemas/AppAccessChanges"
+          },
+          "requirements_added": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "UpgradeAgentChanges": {
+        "type": "object",
+        "title": "UpgradeAgentChanges",
+        "description": "The chat's app agents an update keeps, adds and removes, by blueprint name.",
+        "required": [
+          "kept",
+          "added",
+          "removed",
+          "changed"
+        ],
+        "properties": {
+          "kept": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "added": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "removed": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "changed": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AppAgentChange"
+            }
+          }
+        }
+      },
+      "UpgradeConfiguration": {
+        "type": "object",
+        "title": "UpgradeConfiguration",
+        "description": "The launch configuration an update carries over.",
+        "required": [
+          "values",
+          "carried_over",
+          "dropped",
+          "needed"
+        ],
+        "properties": {
+          "values": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "carried_over": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "dropped": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "needed": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Settings to ask for before the update can run."
+          },
+          "schema": {
+            "type": "object",
+            "additionalProperties": true,
+            "description": "The new version's configuration form."
+          }
+        }
+      },
+      "UpgradePlanRequest": {
+        "type": "object",
+        "title": "UpgradePlanRequest",
+        "description": "Asks what updating a chat to another version does.",
+        "required": [],
+        "properties": {
+          "to_version": {
+            "type": "string",
+            "description": "Defaults to the organization's latest version."
+          },
+          "configuration": {
+            "type": "object",
+            "additionalProperties": true,
+            "description": "Settings to use instead of the carried-over ones."
+          }
+        }
+      },
+      "UpgradePlanResponse": {
+        "type": "object",
+        "title": "UpgradePlanResponse",
+        "description": "What updating a chat to another version does.",
+        "required": [
+          "plan_id",
+          "fingerprint",
+          "expires_at",
+          "guild_id",
+          "app_id",
+          "from_version",
+          "to_version",
+          "blueprint_id",
+          "running",
+          "needs_input",
+          "ready",
+          "agents",
+          "software",
+          "access",
+          "configuration",
+          "requirements",
+          "requirements_added",
+          "trust",
+          "trust_mode",
+          "errors",
+          "warnings"
+        ],
+        "properties": {
+          "plan_id": {
+            "type": "string"
+          },
+          "fingerprint": {
+            "type": "string"
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "guild_id": {
+            "type": "string"
+          },
+          "app_id": {
+            "type": "string"
+          },
+          "from_version": {
+            "type": "string"
+          },
+          "to_version": {
+            "type": "string"
+          },
+          "blueprint_id": {
+            "type": "string"
+          },
+          "release_notes": {
+            "type": "string"
+          },
+          "running": {
+            "type": "boolean"
+          },
+          "needs_input": {
+            "type": "boolean"
+          },
+          "ready": {
+            "type": "boolean"
+          },
+          "agents": {
+            "$ref": "#/components/schemas/UpgradeAgentChanges"
+          },
+          "software": {
+            "$ref": "#/components/schemas/AppSoftwareChanges"
+          },
+          "access": {
+            "$ref": "#/components/schemas/AppAccessChanges"
+          },
+          "configuration": {
+            "$ref": "#/components/schemas/UpgradeConfiguration"
+          },
+          "requirements": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LaunchRequirement"
+            }
+          },
+          "requirements_added": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "trust": {
+            "$ref": "#/components/schemas/AppTrust"
+          },
+          "trust_mode": {
+            "type": "string"
+          },
+          "errors": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "StartUpgradeRequest": {
+        "type": "object",
+        "title": "StartUpgradeRequest",
+        "description": "Starts an update from a plan.",
+        "required": [
+          "plan_id",
+          "fingerprint",
+          "apply"
+        ],
+        "properties": {
+          "plan_id": {
+            "type": "string"
+          },
+          "fingerprint": {
+            "type": "string"
+          },
+          "apply": {
+            "type": "string",
+            "enum": [
+              "restart_now",
+              "next_restart"
+            ]
+          }
+        }
+      },
+      "StartUpgradeResponse": {
+        "type": "object",
+        "title": "StartUpgradeResponse",
+        "required": [
+          "upgrade_id"
+        ],
+        "properties": {
+          "upgrade_id": {
+            "type": "string"
+          }
+        }
+      },
+      "AppGuildUpgrade": {
+        "type": "object",
+        "title": "AppGuildUpgrade",
+        "description": "An update's status.",
+        "required": [
+          "id",
+          "guild_id",
+          "app_id",
+          "from_version",
+          "to_version",
+          "status",
+          "apply",
+          "created_by",
+          "created_at",
+          "updated_at"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "guild_id": {
+            "type": "string"
+          },
+          "app_id": {
+            "type": "string"
+          },
+          "from_version": {
+            "type": "string"
+          },
+          "to_version": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "preparing",
+              "pending_restart",
+              "switching",
+              "starting",
+              "done",
+              "failed",
+              "rolled_back",
+              "cancelled",
+              "needs_attention"
+            ]
+          },
+          "apply": {
+            "type": "string",
+            "enum": [
+              "restart_now",
+              "next_restart"
+            ]
+          },
+          "step": {
+            "type": "string"
+          },
+          "problem": {
+            "type": "string"
+          },
+          "created_by": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "finished_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "GuildAppPending": {
+        "type": "object",
+        "title": "GuildAppPending",
+        "description": "A chat's update in flight.",
+        "required": [
+          "upgrade_id",
+          "to_version",
+          "status",
+          "apply"
+        ],
+        "properties": {
+          "upgrade_id": {
+            "type": "string"
+          },
+          "to_version": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "preparing",
+              "pending_restart",
+              "switching",
+              "starting",
+              "done",
+              "failed",
+              "rolled_back",
+              "cancelled",
+              "needs_attention"
+            ]
+          },
+          "apply": {
+            "type": "string",
+            "enum": [
+              "restart_now",
+              "next_restart"
+            ]
+          },
+          "step": {
+            "type": "string"
+          }
+        }
+      },
+      "GuildApp": {
+        "type": "object",
+        "title": "GuildApp",
+        "description": "The app version a chat runs and the version it can move to.",
+        "required": [
+          "app_id",
+          "version",
+          "update_available",
+          "fixes_vulnerabilities",
+          "updatable",
+          "can_update",
+          "pending"
+        ],
+        "properties": {
+          "app_id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          },
+          "blueprint_id": {
+            "type": "string"
+          },
+          "latest_version": {
+            "type": "string"
+          },
+          "latest_blueprint_id": {
+            "type": "string"
+          },
+          "update_available": {
+            "type": "boolean"
+          },
+          "release_notes": {
+            "type": "string"
+          },
+          "fixes_vulnerabilities": {
+            "type": "boolean"
+          },
+          "updatable": {
+            "type": "boolean"
+          },
+          "reason": {
+            "type": "string",
+            "description": "Why the chat can't be updated, when updatable is false."
+          },
+          "can_update": {
+            "type": "boolean",
+            "description": "Whether the caller may update it (the chat's creator)."
+          },
+          "pending": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/GuildAppPending"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "last_upgrade": {
+            "$ref": "#/components/schemas/AppGuildUpgrade"
+          }
+        }
+      },
+      "AppVulnerabilities": {
+        "type": "object",
+        "title": "AppVulnerabilities",
+        "required": [
+          "status",
+          "checked",
+          "total",
+          "counts",
+          "items"
+        ],
+        "description": "Known advisories for the SBOM's Python packages, from OSV. Informational only.",
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "ok",
+              "found",
+              "unavailable",
+              "off"
+            ]
+          },
+          "checked": {
+            "type": "integer"
+          },
+          "counts": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "integer"
+            }
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AppVulnerability"
+            }
+          },
+          "truncated": {
+            "type": "boolean"
+          },
+          "problem": {
+            "type": "string"
+          },
+          "checked_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the check ran. Absent when it did not."
+          },
+          "total": {
+            "type": "integer",
+            "description": "Advisories found, including any left out of items."
+          },
+          "incomplete": {
+            "type": "boolean",
+            "description": "Some packages could not be checked."
+          }
+        }
+      },
       "AddMessageToBoardRequest": {
         "properties": {
           "message_id": {
@@ -3316,6 +4693,331 @@
   },
   "openapi": "3.1.0",
   "paths": {
+    "/catalog/apps/inspect": {
+      "post": {
+        "operationId": "inspectApp",
+        "summary": "Inspect App Package",
+        "description": "Checks a .rustic package and reports what installing it would do. Nothing is written.",
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/AppPackageUpload"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppInspectResponse"
+                }
+              }
+            },
+            "description": "Package inspected"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "description": "The package could not be read"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "description": "Request from another site"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "description": "Package too large"
+          }
+        },
+        "tags": [
+          "apps"
+        ]
+      }
+    },
+    "/catalog/apps": {
+      "get": {
+        "operationId": "listApps",
+        "summary": "List Installed Apps",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/InstalledApp"
+                  }
+                }
+              }
+            },
+            "description": "Installed apps"
+          }
+        },
+        "tags": [
+          "apps"
+        ],
+        "parameters": [
+          {
+            "name": "organization_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "List what this organization has: its own installs and its blueprints for versions other organizations installed."
+          }
+        ]
+      },
+      "post": {
+        "operationId": "installApp",
+        "summary": "Install App Package",
+        "description": "Installs a .rustic package: adds its registry entries, profiles and catalog agents, and creates its blueprint.",
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/AppPackageUpload"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppInstallResult"
+                }
+              }
+            },
+            "description": "App installed"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "description": "This version is already installed"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "description": "The package can't be installed"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "description": "Request from another site"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "description": "Package too large"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "description": "Install failed"
+          }
+        },
+        "tags": [
+          "apps"
+        ]
+      }
+    },
+    "/catalog/apps/{app_id}/{version}": {
+      "delete": {
+        "operationId": "uninstallApp",
+        "summary": "Uninstall App",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "app_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "version",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "organization_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Uninstall this organization's copy. Without it, the primary install."
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "App uninstalled"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "description": "Not installed"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "description": "Guilds still use the app"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "description": "Request from another site"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "description": "Uninstall failed"
+          }
+        },
+        "tags": [
+          "apps"
+        ]
+      }
+    },
+    "/catalog/blueprints/{blueprint_id}/export": {
+      "get": {
+        "operationId": "exportBlueprint",
+        "summary": "Export Blueprint As App Package",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "blueprint_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/zip": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            },
+            "description": "The .rustic package"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "description": "Blueprint not found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "description": "The blueprint can't be exported"
+          }
+        },
+        "tags": [
+          "apps",
+          "blueprints"
+        ]
+      }
+    },
     "/capabilities": {
       "get": {
         "operationId": "getForgeCapabilities",
@@ -4501,6 +6203,547 @@
           }
         },
         "summary": "Relaunch Guild"
+      }
+    },
+    "/api/guilds/{guild_id}/sbom": {
+      "get": {
+        "operationId": "getGuildSBOM",
+        "summary": "Get Guild Runtime SBOM",
+        "description": "A CycloneDX SBOM of what the guild's locked agents run on this node, from their built environments. Agents that aren't locked are listed in the metadata properties.",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "guild_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/vnd.cyclonedx+json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "description": "CycloneDX 1.5 JSON"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "description": "Guild not found"
+          }
+        }
+      }
+    },
+    "/api/guilds/{guild_id}/app": {
+      "get": {
+        "operationId": "getGuildApp",
+        "summary": "Get Guild App Version",
+        "description": "The installed app version a chat runs, the organization's latest version, whether the chat can be updated and its update in flight.",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "guild_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "user_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The caller; updating needs the chat's creator."
+          },
+          {
+            "in": "query",
+            "name": "org_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The chat's organization."
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GuildApp"
+                }
+              }
+            },
+            "description": "The chat's app version"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "description": "The chat wasn't launched from an installed app"
+          }
+        }
+      }
+    },
+    "/api/guilds/{guild_id}/upgrade/plan": {
+      "post": {
+        "operationId": "planGuildUpgrade",
+        "summary": "Plan Guild Upgrade",
+        "description": "What updating a chat to another installed version of its app does: agents kept, added and removed, software, access and requirement changes, the configuration carried over, and the target's trust. Body: {to_version?, configuration?}.",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "guild_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "user_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The caller; updating needs the chat's creator."
+          },
+          {
+            "in": "query",
+            "name": "org_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The chat's organization."
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpgradePlanRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UpgradePlanResponse"
+                }
+              }
+            },
+            "description": "The update plan"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "description": "Only the chat's creator can update it"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "description": "The version isn't installed or the chat can't be updated"
+          }
+        }
+      }
+    },
+    "/api/guilds/{guild_id}/upgrade": {
+      "post": {
+        "operationId": "startGuildUpgrade",
+        "summary": "Start Guild Upgrade",
+        "description": "Starts an update from a plan. Body: {plan_id, fingerprint, apply: restart_now | next_restart}.",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "guild_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "user_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The caller; updating needs the chat's creator."
+          },
+          {
+            "in": "query",
+            "name": "org_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The chat's organization."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StartUpgradeRequest"
+              }
+            }
+          },
+          "description": "The plan to apply"
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StartUpgradeResponse"
+                }
+              }
+            },
+            "description": "The update started"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "description": "Only the chat's creator can update it"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "description": "Another update is in flight, or the plan expired or changed"
+          },
+          "412": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "description": "Requirements aren't met"
+          }
+        }
+      }
+    },
+    "/api/guilds/{guild_id}/upgrades": {
+      "get": {
+        "operationId": "listGuildUpgrades",
+        "summary": "List Guild Upgrades",
+        "description": "The chat's updates, newest first.",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "guild_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "user_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The caller; updating needs the chat's creator."
+          },
+          {
+            "in": "query",
+            "name": "org_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The chat's organization."
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/AppGuildUpgrade"
+                  }
+                }
+              }
+            },
+            "description": "Updates"
+          }
+        }
+      }
+    },
+    "/api/guilds/{guild_id}/upgrades/{upgrade_id}": {
+      "get": {
+        "operationId": "getGuildUpgrade",
+        "summary": "Get Guild Upgrade",
+        "description": "An update's status and step.",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "guild_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "upgrade_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "user_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The caller; updating needs the chat's creator."
+          },
+          {
+            "in": "query",
+            "name": "org_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The chat's organization."
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppGuildUpgrade"
+                }
+              }
+            },
+            "description": "The update"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "description": "Not found"
+          }
+        }
+      },
+      "delete": {
+        "operationId": "cancelGuildUpgrade",
+        "summary": "Cancel Guild Upgrade",
+        "description": "Cancels an update that is preparing or waiting.",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "guild_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "upgrade_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "user_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The caller; updating needs the chat's creator."
+          },
+          {
+            "in": "query",
+            "name": "org_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The chat's organization."
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Cancelled"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "description": "The update can't be cancelled any more"
+          }
+        }
+      }
+    },
+    "/api/guilds/{guild_id}/upgrades/{upgrade_id}/apply": {
+      "post": {
+        "operationId": "applyGuildUpgrade",
+        "summary": "Apply Guild Upgrade Now",
+        "description": "Restarts the chat now to apply its waiting update.",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "guild_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "upgrade_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "user_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The caller; updating needs the chat's creator."
+          },
+          {
+            "in": "query",
+            "name": "org_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The chat's organization."
+          }
+        ],
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StartUpgradeResponse"
+                }
+              }
+            },
+            "description": "The chat is restarting into the new version"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "description": "The update isn't waiting"
+          }
+        }
       }
     },
     "/api/guilds/{guild_id}/{user_id}/messages": {

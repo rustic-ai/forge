@@ -1,0 +1,1494 @@
+package api
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/rustic-ai/forge/forge-go/app"
+	"github.com/rustic-ai/forge/forge-go/app/signing"
+	"github.com/rustic-ai/forge/forge-go/applayers"
+	"github.com/rustic-ai/forge/forge-go/guild/store"
+	"github.com/rustic-ai/forge/forge-go/registry"
+	"github.com/rustic-ai/forge/forge-go/version"
+)
+
+// maxAppUploadBytes bounds a multipart package upload: the package limit plus
+// room for the form fields.
+const maxAppUploadBytes = app.MaxPackageBytes + 1<<20
+
+// AppEngineCheck is one engines entry in an app manifest checked against the
+// running version. Forge checks only its own engine; Checked is false for the
+// others, which the client checks.
+type AppEngineCheck struct {
+	Engine   string `json:"engine"`
+	Required string `json:"required"`
+	Running  string `json:"running,omitempty"`
+	Checked  bool   `json:"checked"`
+	OK       bool   `json:"ok"`
+	Message  string `json:"message,omitempty"`
+}
+
+// AppAgentInfo is an agent class an app launches and what it may reach.
+type AppAgentInfo struct {
+	ClassName string `json:"class_name"`
+	Source    string `json:"source"` // "app", "host" or "shared"
+	Runtime   string `json:"runtime,omitempty"`
+	Package   string `json:"package,omitempty"`
+	Image     string `json:"image,omitempty"`
+	// Executable and Args are what a binary agent runs.
+	Executable string   `json:"executable,omitempty"`
+	Args       []string `json:"args,omitempty"`
+	// WithDependencies are extra packages a uvx agent installs (they can be
+	// URLs or paths).
+	WithDependencies []string                        `json:"with_dependencies,omitempty"`
+	Network          []string                        `json:"network"`
+	Filesystem       []registry.FilesystemPermission `json:"filesystem"`
+}
+
+// AppInspectResponse is what installing a package would do, without doing it.
+type AppInspectResponse struct {
+	Manifest app.Manifest `json:"manifest"`
+	// Icon is the app icon as a data URI, from the package's blueprint.
+	Icon                 string              `json:"icon,omitempty"`
+	Installable          bool                `json:"installable"`
+	AlreadyInstalled     bool                `json:"already_installed"`
+	InstalledBlueprintID string              `json:"installed_blueprint_id,omitempty"`
+	Engines              []AppEngineCheck    `json:"engines"`
+	Requirements         []LaunchRequirement `json:"requirements"`
+	Agents               []AppAgentInfo      `json:"agents"`
+	Conflicts            []app.Conflict      `json:"conflicts"`
+	Errors               []string            `json:"errors"`
+	Warnings             []string            `json:"warnings"`
+	// Trust says who signed the package and whether to believe them.
+	Trust signing.TrustResult `json:"trust"`
+	// TrustMode is the app trust policy the server applied.
+	TrustMode string `json:"trust_mode"`
+	// Software summarises the package's SBOM; nil when it has none.
+	Software *app.SBOMSummary `json:"software,omitempty"`
+	// Vulnerabilities are known advisories for the SBOM's Python packages,
+	// from OSV. Informational only; nil when the package has no SBOM.
+	Vulnerabilities *app.VulnerabilityReport `json:"vulnerabilities,omitempty"`
+	// Upgrade is set when the organization has an older version of the
+	// app installed: what installing this one changes.
+	Upgrade *AppUpgradeInfo `json:"upgrade,omitempty"`
+}
+
+// AppSigner is who signed an installed app, as recorded at install.
+type AppSigner struct {
+	Type        string `json:"type"`
+	Display     string `json:"display,omitempty"`
+	TrustStatus string `json:"trust_status,omitempty"`
+	Publisher   string `json:"publisher,omitempty"`
+}
+
+// AppInstallResponse describes an installed app.
+type AppInstallResponse struct {
+	AppID       string      `json:"app_id"`
+	Version     string      `json:"version"`
+	BlueprintID string      `json:"blueprint_id"`
+	Source      string      `json:"source"`
+	InstalledAt time.Time   `json:"installed_at"`
+	Listing     app.Listing `json:"listing"`
+	GuildCount  int64       `json:"guild_count"`
+	// Signer is nil for unsigned installs.
+	Signer *AppSigner `json:"signer,omitempty"`
+	// Latest is set on the organization's highest installed version of
+	// the app (with organization_id; without it, the highest overall).
+	Latest bool `json:"latest"`
+	// PendingCount counts chats with an update in flight to or from this
+	// version.
+	PendingCount int `json:"pending_count"`
+}
+
+func (s *Server) registerAppRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("POST /catalog/apps/inspect", sameSiteOnly(s.handleInspectApp()))
+	mux.HandleFunc("POST /catalog/apps", sameSiteOnly(s.handleInstallApp()))
+	mux.HandleFunc("GET /catalog/apps", s.handleListApps())
+	mux.HandleFunc("DELETE /catalog/apps/{app_id}/{version}", sameSiteOnly(s.handleUninstallApp()))
+	mux.HandleFunc("GET /catalog/blueprints/{id}/export", s.handleExportBlueprint())
+}
+
+// AllowedOriginsEnv lists extra browser origins (comma separated) that may
+// install, inspect and uninstall apps.
+const AllowedOriginsEnv = "FORGE_ALLOWED_ORIGINS"
+
+// sameSiteOnly refuses browser requests from other websites. The API allows
+// any origin for reading, and a multipart POST needs no CORS preflight, so
+// without this any page the user visits could install an app. Requests
+// without an Origin header (CLI, server to server) and from Studio (file://,
+// app://, a localhost dev server) or Forge's own host pass.
+func sameSiteOnly(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if origin := r.Header.Get("Origin"); origin != "" && !originAllowed(origin, r.Host) {
+			ReplyError(w, http.StatusForbidden, fmt.Sprintf("requests from %s may not change apps; add it to %s to allow it", origin, AllowedOriginsEnv))
+			return
+		}
+		next(w, r)
+	}
+}
+
+func originAllowed(origin, host string) bool {
+	if origin == "null" {
+		return true // file:// pages, such as packaged Studio
+	}
+	for _, allowed := range strings.Split(os.Getenv(AllowedOriginsEnv), ",") {
+		if allowed = strings.TrimSpace(allowed); allowed != "" && strings.EqualFold(strings.TrimRight(allowed, "/"), origin) {
+			return true
+		}
+	}
+	parsed, err := url.Parse(origin)
+	if err != nil {
+		return false
+	}
+	switch parsed.Scheme {
+	case "file", "app":
+		return true
+	case "http", "https":
+	default:
+		return false
+	}
+	if strings.EqualFold(parsed.Host, host) {
+		return true
+	}
+	switch strings.ToLower(parsed.Hostname()) {
+	case "localhost", "127.0.0.1", "::1":
+		return true
+	}
+	return false
+}
+
+// replyUploadError answers a package upload that couldn't be read: 413 when
+// it was too large, 422 otherwise.
+func replyUploadError(w http.ResponseWriter, err error) {
+	var tooLarge *http.MaxBytesError
+	if errors.As(err, &tooLarge) || errors.Is(err, app.ErrPackageTooLarge) {
+		ReplyError(w, http.StatusRequestEntityTooLarge, err.Error())
+		return
+	}
+	ReplyError(w, http.StatusUnprocessableEntity, err.Error())
+}
+
+// readAppUpload reads the "file" part of a multipart upload as a package.
+func readAppUpload(w http.ResponseWriter, r *http.Request) (*app.Package, error) {
+	r.Body = http.MaxBytesReader(w, r.Body, maxAppUploadBytes)
+	if err := r.ParseMultipartForm(8 << 20); err != nil {
+		return nil, fmt.Errorf("expected a multipart form with a package in the file field: %w", err)
+	}
+	file, _, err := r.FormFile("file")
+	if err != nil {
+		return nil, errors.New("file is required")
+	}
+	defer func() { _ = file.Close() }()
+	data, err := io.ReadAll(io.LimitReader(file, app.MaxPackageBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("read package: %w", err)
+	}
+	if int64(len(data)) > app.MaxPackageBytes {
+		return nil, fmt.Errorf("%w (the limit is %d MiB)", app.ErrPackageTooLarge, app.MaxPackageBytes>>20)
+	}
+	return app.Read(data)
+}
+
+// appHost is the configuration packages are checked against: the host
+// registry and the profiles from the dependency config and installed apps.
+// Registry entries come from a fresh load, so runtime injections don't make
+// an identical entry look different.
+//
+// The installed versions of upgradeOf (an app id) are left out: a new version
+// of an app replaces its own earlier definitions rather than conflicting with
+// them (the newest installed version's layer wins).
+func appHost(upgradeOf string) (*app.Host, []string) {
+	paths := []string{dependencyConfigPath()}
+	for _, file := range applayers.Files(applayers.ProfilesFile) {
+		if upgradeOf != "" && file.Layer.AppID == upgradeOf {
+			continue
+		}
+		paths = append(paths, file.Path)
+	}
+	host, warnings := app.LoadHost("", paths...)
+	reg, err := registry.Load("", nil)
+	if err != nil {
+		warnings = append(warnings, fmt.Sprintf("agent registry not loaded: %v", err))
+		return host, warnings
+	}
+	host.Registry = reg.Entries()
+	if upgradeOf != "" {
+		for className, entry := range host.Registry {
+			if strings.HasPrefix(entry.SourceApp, upgradeOf+"@") {
+				delete(host.Registry, className)
+			}
+		}
+	}
+	return host, warnings
+}
+
+// appProfilesOnly returns the profiles installed apps add, for export.
+func appProfilesOnly() map[string]app.Profile {
+	profiles := map[string]app.Profile{}
+	for _, file := range applayers.Files(applayers.ProfilesFile) {
+		data, err := os.ReadFile(file.Path)
+		if err != nil {
+			continue
+		}
+		parsed, err := app.ParseProfiles(data)
+		if err != nil {
+			continue
+		}
+		for key, profile := range parsed {
+			if _, exists := profiles[key]; !exists {
+				profiles[key] = profile
+			}
+		}
+	}
+	return profiles
+}
+
+// installIdentity picks the user and organization that own an installed
+// blueprint: the form's user_id and organization_id, else the local identity.
+func (s *Server) installIdentity(r *http.Request) (userID, orgID string) {
+	userID = strings.TrimSpace(r.FormValue("user_id"))
+	orgID = strings.TrimSpace(r.FormValue("organization_id"))
+	if s.localUI != nil {
+		if userID == "" {
+			userID = s.localUI.user.ID
+		}
+		if orgID == "" {
+			orgID = s.localUI.org.ID
+		}
+	}
+	return userID, orgID
+}
+
+// installedPin returns the signer pinned for appID: the pin table, else the
+// most recent signed install (installs recorded before the table existed).
+// An unsigned install never clears a pin.
+func (s *Server) installedPin(appID string) (*signing.Pin, error) {
+	if pin, err := s.store.GetAppSignerPin(appID); err == nil && pin.SignerIdentity != "" {
+		return &signing.Pin{Type: pin.SignerType, Identity: pin.SignerIdentity}, nil
+	} else if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return nil, err
+	}
+	installs, err := s.store.ListAppInstalls()
+	if err != nil {
+		return nil, err
+	}
+	var latest *store.AppInstall
+	for i := range installs {
+		if installs[i].AppID != appID || installs[i].SignerIdentity == "" {
+			continue
+		}
+		if latest == nil || installs[i].InstalledAt.After(latest.InstalledAt) {
+			latest = &installs[i]
+		}
+	}
+	if latest == nil {
+		return nil, nil
+	}
+	return &signing.Pin{Type: latest.SignerType, Identity: latest.SignerIdentity}, nil
+}
+
+// highestInstalledVersion is the highest version of appID ever installed
+// here, from the pin table or the current installs.
+func (s *Server) highestInstalledVersion(appID string) string {
+	highest := ""
+	if pin, err := s.store.GetAppSignerPin(appID); err == nil {
+		highest = pin.HighestVersion
+	}
+	if installs, err := s.store.ListAppInstalls(); err == nil {
+		for _, install := range installs {
+			if install.AppID == appID && (highest == "" || app.CompareVersions(install.Version, highest) > 0) {
+				highest = install.Version
+			}
+		}
+	}
+	return highest
+}
+
+// recordSignerPin remembers who signed this install and the highest
+// version, for later installs of the app id. Installing a package signed by
+// someone else is the user accepting the new signer.
+func (s *Server) recordSignerPin(pkg *app.Package, trust signing.TrustResult) {
+	pin, err := s.store.GetAppSignerPin(pkg.Manifest.ID)
+	if err != nil {
+		pin = &store.AppSignerPin{AppID: pkg.Manifest.ID}
+	}
+	if signer := trust.Signer; signer != nil {
+		pin.SignerType, pin.SignerIdentity, pin.SignerDisplay = signer.Type, signer.Identity, signer.Display
+	}
+	if pin.HighestVersion == "" || app.CompareVersions(pkg.Manifest.Version, pin.HighestVersion) > 0 {
+		pin.HighestVersion = pkg.Manifest.Version
+	}
+	if err := s.store.SaveAppSignerPin(pin); err != nil {
+		slog.Warn("record app signer pin", "app", pkg.Manifest.ID, "error", err)
+	}
+}
+
+// installedFor finds an installed app version and the blueprint orgID has
+// for it. blueprintID is empty when the version is installed only for other
+// organizations (or not at all, when install is nil).
+func (s *Server) installedFor(appID, appVersion, orgID string) (install *store.AppInstall, blueprintID string, err error) {
+	install, err = s.store.GetAppInstall(appID, appVersion)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil, "", nil
+	}
+	if err != nil {
+		return nil, "", err
+	}
+	// A caller that names no organization (single-tenant use) sees the
+	// install itself.
+	if orgID == "" || install.OrgID == "" || install.OrgID == orgID {
+		return install, install.BlueprintID, nil
+	}
+	rows, err := s.store.ListAppOrgBlueprints(appID, appVersion)
+	if err != nil {
+		return nil, "", err
+	}
+	for _, row := range rows {
+		if row.OrgID == orgID {
+			return install, row.BlueprintID, nil
+		}
+	}
+	return install, "", nil
+}
+
+// packageTrust verifies a package's signatures and decides trust.
+func (s *Server) packageTrust(ctx context.Context, pkg *app.Package) (signing.TrustResult, []string, error) {
+	var warnings []string
+	evaluator, err := signing.NewEvaluator()
+	if err != nil {
+		warnings = append(warnings, fmt.Sprintf("The trusted publishers file couldn't be read, so no publisher is trusted: %v", err))
+		evaluator = &signing.Evaluator{Store: &signing.TrustStore{}}
+	}
+	manifest, err := pkg.ManifestJSON()
+	if err != nil {
+		return signing.TrustResult{}, warnings, err
+	}
+	signatures := map[string][]byte{}
+	for _, name := range pkg.SignatureNames() {
+		signatures[name] = pkg.Signature(name)
+	}
+	pin, err := s.installedPin(pkg.Manifest.ID)
+	if err != nil {
+		return signing.TrustResult{}, warnings, err
+	}
+	result := evaluator.Evaluate(ctx, pkg.Manifest.ID, manifest, signatures, pin)
+	for _, checked := range result.Signatures {
+		if checked.Unknown {
+			warnings = append(warnings, fmt.Sprintf("%s has a signature type this Forge doesn't know (%s); it was ignored.", checked.File, checked.Type))
+		}
+	}
+	return result, warnings, nil
+}
+
+// inspectPackage reports what installing pkg for orgID would do. forInstall
+// skips the vulnerability lookup, which never decides whether an app may be
+// installed and was already shown when the package was inspected.
+func (s *Server) inspectPackage(ctx context.Context, pkg *app.Package, orgID, source string, forInstall bool) (AppInspectResponse, error) {
+	host, warnings := appHost(pkg.Manifest.ID)
+	report := app.Check(pkg, host)
+	resp := AppInspectResponse{
+		Manifest:     pkg.Manifest,
+		Icon:         pkg.Blueprint.Icon,
+		Engines:      []AppEngineCheck{},
+		Requirements: []LaunchRequirement{},
+		Agents:       []AppAgentInfo{},
+		Conflicts:    report.Conflicts,
+		Errors:       report.Errors,
+		Warnings:     append(warnings, report.Warnings...),
+	}
+
+	engines := make([]string, 0, len(pkg.Manifest.Engines))
+	for engine := range pkg.Manifest.Engines {
+		engines = append(engines, engine)
+	}
+	sort.Strings(engines)
+	compatible := true
+	for _, engine := range engines {
+		check := AppEngineCheck{Engine: engine, Required: pkg.Manifest.Engines[engine]}
+		if engine == app.EngineForge {
+			check.Checked = true
+			check.Running = version.Version
+			if err := pkg.Manifest.CheckEngine(engine, version.Version); err != nil {
+				check.Message = err.Error()
+				compatible = false
+			} else {
+				check.OK = true
+			}
+		}
+		resp.Engines = append(resp.Engines, check)
+	}
+
+	for _, secret := range report.Requirements.Secrets {
+		requirement := &LaunchRequirement{
+			ID: opaqueRequirementID("secret", secret.Key), Kind: "secret", Label: secret.Label,
+			Optional: isOptional(secret.Optional), Scopes: []string{}, Sources: []CredentialRequirementSource{}, secretKey: secret.Key,
+		}
+		if err := s.setRequirementStatus(requirement, orgID); err != nil {
+			return resp, err
+		}
+		resp.Requirements = append(resp.Requirements, *requirement)
+	}
+	for _, need := range report.Requirements.OAuth {
+		scopes := append([]string{}, need.Scopes...)
+		sort.Strings(scopes)
+		requirement := &LaunchRequirement{
+			ID: opaqueRequirementID("oauth", need.Provider), Kind: "oauth", Label: need.Label,
+			Optional: isOptional(need.Optional), Scopes: scopes, Sources: []CredentialRequirementSource{}, provider: need.Provider,
+		}
+		if err := s.setRequirementStatus(requirement, orgID); err != nil {
+			return resp, err
+		}
+		resp.Requirements = append(resp.Requirements, *requirement)
+	}
+
+	appEntries := map[string]registry.AgentRegistryEntry{}
+	if entries, err := pkg.RegistryEntries(); err == nil {
+		for _, entry := range entries {
+			appEntries[entry.ClassName] = entry
+		}
+	}
+	shared := map[string]bool{}
+	for _, className := range report.SharedAgents {
+		shared[className] = true
+	}
+	for _, className := range app.SpecAgentClasses(pkg.Blueprint.Spec) {
+		info := AppAgentInfo{ClassName: className, Network: []string{}, Filesystem: []registry.FilesystemPermission{}}
+		entry, fromApp := appEntries[className]
+		switch {
+		case fromApp && shared[className]:
+			info.Source = "shared"
+		case fromApp:
+			info.Source = "app"
+		default:
+			entry = host.Registry[className]
+			info.Source = "host"
+		}
+		info.Runtime = string(entry.Runtime)
+		info.Package = entry.Package
+		info.Image = entry.Image
+		info.Executable = entry.Executable
+		info.Args = entry.Args
+		info.WithDependencies = entry.WithDependencies
+		if entry.Network != nil {
+			info.Network = entry.Network
+		}
+		if entry.Filesystem != nil {
+			info.Filesystem = entry.Filesystem
+		}
+		resp.Agents = append(resp.Agents, info)
+	}
+
+	existing, blueprintID, err := s.installedFor(pkg.Manifest.ID, pkg.Manifest.Version, orgID)
+	if err != nil {
+		return resp, err
+	}
+	if blueprintID != "" {
+		resp.AlreadyInstalled = true
+		resp.InstalledBlueprintID = blueprintID
+	} else if existing != nil {
+		resp.Warnings = append(resp.Warnings, "This version is already installed for another organization. Installing adds a blueprint for yours; the installed files are shared.")
+	}
+	upgrade, err := s.appUpgradeInfo(pkg, orgID, host.Registry)
+	if err != nil {
+		return resp, err
+	}
+	if upgrade != nil {
+		resp.Upgrade = upgrade
+		resp.Warnings = append(resp.Warnings, fmt.Sprintf("Existing chats stay on %s until they are updated.", upgrade.FromVersion))
+	}
+	resp.Errors = append(resp.Errors, app.LockProblems(pkg)...)
+
+	trust, trustWarnings, err := s.packageTrust(ctx, pkg)
+	if err != nil {
+		return resp, err
+	}
+	resp.Trust = trust
+	resp.TrustMode = registry.AppTrustMode()
+	resp.Warnings = append(resp.Warnings, trustWarnings...)
+	trusted := true
+	if err := signing.CheckPolicy(resp.TrustMode, trust, source == "bundled"); err != nil {
+		resp.Errors = append(resp.Errors, err.Error())
+		trusted = false
+	} else if trust.PinChanged {
+		if trust.Status == signing.StatusUnsigned {
+			resp.Warnings = append(resp.Warnings, "The installed version was signed, but this one isn't.")
+		} else {
+			resp.Warnings = append(resp.Warnings, "This version is signed by someone else than the installed version.")
+		}
+	}
+	if highest := s.highestInstalledVersion(pkg.Manifest.ID); highest != "" && app.CompareVersions(pkg.Manifest.Version, highest) < 0 {
+		message := fmt.Sprintf("This is an older version than one installed here before (%s).", highest)
+		if resp.TrustMode == registry.AppTrustWarn {
+			resp.Warnings = append(resp.Warnings, message)
+		} else {
+			resp.Errors = append(resp.Errors, fmt.Sprintf("app trust mode %q refuses downgrades: %s", resp.TrustMode, message))
+			trusted = false
+		}
+	}
+
+	if bom, err := pkg.ReadSBOM(); err != nil {
+		resp.Warnings = append(resp.Warnings, fmt.Sprintf("The package's SBOM couldn't be read: %v", err))
+	} else if bom != nil {
+		resp.Software = app.SummarizeSBOM(bom)
+		switch {
+		case forInstall:
+		case app.OSVCheckEnabled():
+			resp.Vulnerabilities = app.NewOSVClient().Check(ctx, app.PackageURLs(bom))
+		default:
+			resp.Vulnerabilities = &app.VulnerabilityReport{Status: app.VulnStatusOff, Counts: map[string]int{}, Items: []app.Vulnerability{}}
+		}
+	}
+
+	if resp.Upgrade != nil {
+		resp.Upgrade.Software.NewVulnerabilities = newVulnerabilities(resp.Upgrade.Software, resp.Vulnerabilities)
+	}
+	resp.Installable = report.OK() && compatible && trusted && !resp.AlreadyInstalled
+	return resp, nil
+}
+
+func (s *Server) handleInspectApp() http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		pkg, err := readAppUpload(w, r)
+		if err != nil {
+			replyUploadError(w, err)
+			return
+		}
+		_, orgID := s.installIdentity(r)
+		resp, err := s.inspectPackage(r.Context(), pkg, orgID, strings.TrimSpace(r.FormValue("source")), false)
+		if err != nil {
+			ReplyError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		ReplyJSON(w, http.StatusOK, resp)
+	}
+}
+
+// installRollback undoes the steps of an install that already ran.
+type installRollback struct {
+	s              *Server
+	dir            string
+	createdAgents  []string
+	replacedAgents []store.CatalogAgentEntry
+	blueprintID    string
+}
+
+func (rb *installRollback) run() {
+	rb.s.restoreCatalogAgents(rb.replacedAgents)
+	if rb.blueprintID != "" {
+		if err := rb.s.store.DeleteBlueprint(rb.blueprintID); err != nil {
+			slog.Warn("app install rollback: delete blueprint", "blueprint_id", rb.blueprintID, "error", err)
+		}
+	}
+	for _, className := range rb.createdAgents {
+		if err := rb.s.store.DeleteCatalogAgent(className); err != nil {
+			slog.Warn("app install rollback: delete catalog agent", "class_name", className, "error", err)
+		}
+	}
+	if rb.dir != "" {
+		if err := os.RemoveAll(rb.dir); err != nil {
+			slog.Warn("app install rollback: remove app folder", "dir", rb.dir, "error", err)
+		}
+		// Remove the app's folder too when this was its only version;
+		// os.Remove leaves a folder that still holds other versions.
+		_ = os.Remove(filepath.Dir(rb.dir))
+		rb.s.reloadAppLayers()
+	}
+}
+
+func (s *Server) reloadAppLayers() {
+	if s.credentialRegistry == nil {
+		return
+	}
+	if err := s.credentialRegistry.Reload(); err != nil {
+		slog.Warn("reload agent registry after app change", "error", err)
+	}
+}
+
+func randomSuffix() string {
+	buf := make([]byte, 6)
+	_, _ = rand.Read(buf)
+	return hex.EncodeToString(buf)
+}
+
+// unpackApp writes a package into the apps folder, inactive: it unpacks
+// into a hidden folder and renames it into place without the installed.json
+// marker. activateApp adds the marker once the install is recorded, so an
+// install that dies half way never leaves an active app without a record.
+// The caller holds appInstallMu and has checked that no install row exists,
+// so anything already at the path is left from a failed install.
+func unpackApp(pkg *app.Package) (string, error) {
+	appDir := filepath.Join(applayers.Root(), pkg.Manifest.ID)
+	dir := filepath.Join(appDir, pkg.Manifest.Version)
+	if err := os.RemoveAll(dir); err != nil {
+		return "", err
+	}
+	tmp := filepath.Join(appDir, ".install-"+pkg.Manifest.Version+"-"+randomSuffix())
+	if err := pkg.WriteDir(tmp); err != nil {
+		_ = os.RemoveAll(tmp)
+		return "", err
+	}
+	if err := os.Rename(tmp, dir); err != nil {
+		_ = os.RemoveAll(tmp)
+		return "", err
+	}
+	return dir, nil
+}
+
+// activateApp writes the installed.json marker that makes an unpacked app
+// active (its registry and profiles become layers).
+func activateApp(dir string, pkg *app.Package, source string) error {
+	marker, _ := json.MarshalIndent(map[string]interface{}{
+		"app_id": pkg.Manifest.ID, "version": pkg.Manifest.Version,
+		"source": source, "installed_at": time.Now().UTC().Format(time.RFC3339),
+	}, "", "  ")
+	tmp := filepath.Join(dir, ".marker-"+randomSuffix())
+	if err := os.WriteFile(tmp, marker, 0o644); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, filepath.Join(dir, applayers.MarkerFile)); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return nil
+}
+
+// appInstallMu serialises installs and uninstalls, which check the store
+// and then change the apps folder and the store.
+var appInstallMu sync.Mutex
+
+// registerPackageAgents adds the package's catalog agent entries that the
+// catalog doesn't have yet, and returns the classes it added. Entries an
+// earlier version of the same app added are replaced with this version's;
+// the rows it replaced are returned so they can be put back.
+func (s *Server) registerPackageAgents(pkg *app.Package) (created []string, replaced []store.CatalogAgentEntry, err error) {
+	agents, err := pkg.CatalogAgents()
+	if err != nil {
+		return nil, nil, err
+	}
+	classes := make([]string, 0, len(agents))
+	for className := range agents {
+		classes = append(classes, className)
+	}
+	sort.Strings(classes)
+	owned := s.appOwnedAgentClasses(pkg.Manifest.ID, pkg.Manifest.Version)
+	for _, className := range classes {
+		existing, lookupErr := s.store.GetAgentByClassName(className)
+		replace := false
+		if lookupErr == nil {
+			if !owned[className] {
+				continue
+			}
+			replace = true
+		}
+		var req struct {
+			QualifiedClassName string                 `json:"qualified_class_name"`
+			AgentName          string                 `json:"agent_name"`
+			AgentDoc           *string                `json:"agent_doc"`
+			AgentPropsSchema   map[string]interface{} `json:"agent_props_schema"`
+			MessageHandlers    map[string]interface{} `json:"message_handlers"`
+			AgentDependencies  []AgentDependencyEntry `json:"agent_dependencies"`
+		}
+		if err := json.Unmarshal(agents[className], &req); err != nil {
+			return created, replaced, fmt.Errorf("agents.json %s: %w", className, err)
+		}
+		if req.QualifiedClassName == "" {
+			req.QualifiedClassName = className
+		}
+		if req.QualifiedClassName != className {
+			return created, replaced, fmt.Errorf("agents.json %s: qualified_class_name is %s", className, req.QualifiedClassName)
+		}
+		if req.AgentName == "" {
+			req.AgentName = className[strings.LastIndex(className, ".")+1:]
+		}
+		if req.AgentPropsSchema == nil {
+			req.AgentPropsSchema = map[string]interface{}{}
+		}
+		if req.MessageHandlers == nil {
+			req.MessageHandlers = map[string]interface{}{}
+		}
+		deps := map[string]interface{}{}
+		for _, dep := range req.AgentDependencies {
+			if dep.DependencyKey == "" {
+				return created, replaced, fmt.Errorf("agents.json %s: agent_dependencies[].dependency_key required", className)
+			}
+			deps[dep.DependencyKey] = dep
+		}
+		entry := &store.CatalogAgentEntry{
+			QualifiedClassName: className,
+			AgentName:          req.AgentName,
+			AgentDoc:           req.AgentDoc,
+			AgentPropsSchema:   req.AgentPropsSchema,
+			MessageHandlers:    req.MessageHandlers,
+			AgentDependencies:  deps,
+		}
+		if replace {
+			if err := s.store.ReplaceCatalogAgent(entry); err != nil {
+				return created, replaced, fmt.Errorf("replace catalog agent %s: %w", className, err)
+			}
+			old := *existing
+			old.Blueprints = nil
+			replaced = append(replaced, old)
+			continue
+		}
+		if err := s.store.RegisterAgent(entry); err != nil {
+			return created, replaced, fmt.Errorf("register catalog agent %s: %w", className, err)
+		}
+		created = append(created, className)
+	}
+	return created, replaced, nil
+}
+
+// appOwnedAgentClasses returns the catalog agent classes other installed
+// versions of an app added (or replaced).
+func (s *Server) appOwnedAgentClasses(appID, version string) map[string]bool {
+	owned := map[string]bool{}
+	installs, err := s.store.ListAppInstalls()
+	if err != nil {
+		return owned
+	}
+	for _, install := range installs {
+		if install.AppID != appID || install.Version == version {
+			continue
+		}
+		for _, className := range install.CreatedAgentClasses {
+			owned[className] = true
+		}
+	}
+	return owned
+}
+
+// restoreCatalogAgents puts back catalog agent rows an install replaced.
+func (s *Server) restoreCatalogAgents(rows []store.CatalogAgentEntry) {
+	for i := range rows {
+		if err := s.store.ReplaceCatalogAgent(&rows[i]); err != nil {
+			slog.Warn("restore catalog agent", "class_name", rows[i].QualifiedClassName, "error", err)
+		}
+	}
+}
+
+func replacedAgentEntries(raw store.RawJSON) []store.CatalogAgentEntry {
+	var rows []store.CatalogAgentEntry
+	if len(raw) > 0 {
+		_ = json.Unmarshal(raw, &rows)
+	}
+	return rows
+}
+
+// createPackageBlueprint creates the catalog blueprint for a package, the
+// same way POST /catalog/blueprints does, plus its agent icons.
+func (s *Server) createPackageBlueprint(pkg *app.Package, userID, orgID string) (string, error) {
+	doc := pkg.Blueprint
+	if err := validateBlueprintSpecForCreate(doc.Spec, s.store); err != nil {
+		return "", fmt.Errorf("blueprint: %w", err)
+	}
+	tags, err := s.store.CreateOrGetTags(doc.Tags)
+	if err != nil {
+		return "", fmt.Errorf("tags: %w", err)
+	}
+	var commands []store.BlueprintCommand
+	for _, command := range doc.Commands {
+		commands = append(commands, store.BlueprintCommand{Command: command})
+	}
+	var prompts []store.BlueprintStarterPrompt
+	for _, prompt := range doc.StarterPrompts {
+		prompts = append(prompts, store.BlueprintStarterPrompt{Prompt: prompt})
+	}
+	// The manifest's exposure is the one checked and shown before install
+	// (blueprint.json must match it).
+	exposure := store.BlueprintExposure(pkg.Manifest.Blueprint.Exposure)
+	if exposure == "" {
+		exposure = store.ExposurePrivate
+	}
+	var categoryID *string
+	if name := firstNonBlank(doc.CategoryName, pkg.Manifest.Listing.Category); name != "" {
+		categories, err := s.store.ListCategories()
+		if err != nil {
+			return "", fmt.Errorf("categories: %w", err)
+		}
+		for i := range categories {
+			if strings.EqualFold(categories[i].Name, name) {
+				categoryID = &categories[i].ID
+				break
+			}
+		}
+	}
+	var org *string
+	if orgID != "" {
+		org = &orgID
+	}
+	var icon, intro *string
+	if doc.Icon != "" {
+		icon = &doc.Icon
+	}
+	if doc.IntroMsg != "" {
+		intro = &doc.IntroMsg
+	}
+	bp := &store.Blueprint{
+		Name:           firstNonBlank(doc.Name, pkg.Manifest.Listing.Name),
+		Description:    firstNonBlank(doc.Description, pkg.Manifest.Listing.ShortDescription, pkg.Manifest.Listing.Tagline),
+		Exposure:       exposure,
+		AuthorID:       userID,
+		OrganizationID: org,
+		CategoryID:     categoryID,
+		Version:        pkg.Manifest.Version,
+		Icon:           icon,
+		IntroMsg:       intro,
+		Spec:           store.JSONB(doc.Spec),
+		Tags:           tags,
+		Commands:       commands,
+		StarterPrompts: prompts,
+	}
+	created, err := s.store.CreateBlueprint(bp)
+	if err != nil {
+		return "", fmt.Errorf("create blueprint: %w", err)
+	}
+	if len(doc.AgentIcons) > 0 {
+		names := make([]string, 0, len(doc.AgentIcons))
+		for name := range doc.AgentIcons {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		icons := make([]store.BlueprintAgentIcon, 0, len(names))
+		for _, name := range names {
+			icons = append(icons, store.BlueprintAgentIcon{AgentName: name, Icon: doc.AgentIcons[name]})
+		}
+		if err := s.store.UpsertBlueprintAgentIcons(created.ID, icons); err != nil {
+			return created.ID, fmt.Errorf("agent icons: %w", err)
+		}
+	}
+	return created.ID, nil
+}
+
+func firstNonBlank(values ...string) string {
+	for _, value := range values {
+		if strings.TrimSpace(value) != "" {
+			return value
+		}
+	}
+	return ""
+}
+
+func manifestJSONB(manifest app.Manifest) (store.JSONB, error) {
+	data, err := json.Marshal(manifest)
+	if err != nil {
+		return nil, err
+	}
+	var out store.JSONB
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (s *Server) handleInstallApp() http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		pkg, err := readAppUpload(w, r)
+		if err != nil {
+			replyUploadError(w, err)
+			return
+		}
+		userID, orgID := s.installIdentity(r)
+		if userID == "" {
+			ReplyError(w, http.StatusUnprocessableEntity, "user_id is required when Forge has no local identity")
+			return
+		}
+		source := strings.TrimSpace(r.FormValue("source"))
+		if source == "" {
+			source = "file"
+		}
+
+		appInstallMu.Lock()
+		defer appInstallMu.Unlock()
+
+		inspection, err := s.inspectPackage(r.Context(), pkg, orgID, source, true)
+		if err != nil {
+			ReplyError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		if inspection.AlreadyInstalled {
+			ReplyJSON(w, http.StatusConflict, map[string]interface{}{
+				"detail":       fmt.Sprintf("%s %s is already installed", pkg.Manifest.ID, pkg.Manifest.Version),
+				"blueprint_id": inspection.InstalledBlueprintID,
+			})
+			return
+		}
+		if !inspection.Installable {
+			ReplyJSON(w, http.StatusUnprocessableEntity, map[string]interface{}{
+				"detail":     "the app can't be installed",
+				"inspection": inspection,
+			})
+			return
+		}
+
+		existing, _, err := s.installedFor(pkg.Manifest.ID, pkg.Manifest.Version, orgID)
+		if err != nil {
+			ReplyError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		if existing != nil {
+			s.installForAnotherOrg(w, pkg, existing, userID, orgID)
+			return
+		}
+
+		manifest, err := manifestJSONB(pkg.Manifest)
+		if err != nil {
+			ReplyError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+
+		rollback := &installRollback{s: s}
+		fail := func(status int, err error) {
+			rollback.run()
+			ReplyError(w, status, err.Error())
+		}
+
+		dir, err := unpackApp(pkg)
+		if err != nil {
+			fail(http.StatusInternalServerError, fmt.Errorf("unpack app: %w", err))
+			return
+		}
+		rollback.dir = dir
+
+		created, replaced, err := s.registerPackageAgents(pkg)
+		rollback.createdAgents = created
+		rollback.replacedAgents = replaced
+		if err != nil {
+			fail(http.StatusUnprocessableEntity, err)
+			return
+		}
+
+		blueprintID, err := s.createPackageBlueprint(pkg, userID, orgID)
+		rollback.blueprintID = blueprintID
+		if err != nil {
+			fail(http.StatusUnprocessableEntity, err)
+			return
+		}
+
+		install := &store.AppInstall{
+			AppID:               pkg.Manifest.ID,
+			Version:             pkg.Manifest.Version,
+			BlueprintID:         blueprintID,
+			OrgID:               orgID,
+			Manifest:            manifest,
+			Source:              source,
+			CreatedAgentClasses: store.JSONBStringList(ownedClasses(created, replaced)),
+			TrustStatus:         inspection.Trust.Status,
+			Publisher:           inspection.Trust.Publisher,
+		}
+		if signer := inspection.Trust.Signer; signer != nil {
+			install.SignerType, install.SignerIdentity, install.SignerDisplay = signer.Type, signer.Identity, signer.Display
+		}
+		if len(replaced) > 0 {
+			data, err := json.Marshal(replaced)
+			if err != nil {
+				fail(http.StatusInternalServerError, err)
+				return
+			}
+			install.ReplacedAgentEntries = store.RawJSON(data)
+		}
+		// The marker goes on just before the row: if Forge dies between the
+		// two, the next install of this version finds no row and replaces
+		// the folder.
+		if err := activateApp(dir, pkg, source); err != nil {
+			fail(http.StatusInternalServerError, fmt.Errorf("activate app: %w", err))
+			return
+		}
+		s.reloadAppLayers()
+		if err := s.store.CreateAppInstall(install); err != nil {
+			fail(http.StatusInternalServerError, fmt.Errorf("record install: %w", err))
+			return
+		}
+		s.recordSignerPin(pkg, inspection.Trust)
+
+		ReplyJSON(w, http.StatusCreated, map[string]string{
+			"app_id":       install.AppID,
+			"version":      install.Version,
+			"blueprint_id": blueprintID,
+		})
+	}
+}
+
+// installForAnotherOrg gives orgID its own blueprint for an app version
+// another organization already installed. The uploaded package must be the
+// installed one.
+func (s *Server) installForAnotherOrg(w http.ResponseWriter, pkg *app.Package, existing *store.AppInstall, userID, orgID string) {
+	installed, err := app.ReadDir(filepath.Join(applayers.Root(), existing.AppID, existing.Version))
+	if err != nil {
+		ReplyError(w, http.StatusInternalServerError, fmt.Sprintf("read the installed %s %s: %v", existing.AppID, existing.Version, err))
+		return
+	}
+	uploaded, err := pkg.ManifestJSON()
+	if err != nil {
+		ReplyError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	current, err := installed.ManifestJSON()
+	if err != nil {
+		ReplyError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if !bytes.Equal(uploaded, current) {
+		ReplyError(w, http.StatusConflict, fmt.Sprintf("a different package is installed as %s %s; give this one a new version", existing.AppID, existing.Version))
+		return
+	}
+	blueprintID, err := s.createPackageBlueprint(pkg, userID, orgID)
+	if err != nil {
+		if blueprintID != "" {
+			_ = s.store.DeleteBlueprint(blueprintID)
+		}
+		ReplyError(w, http.StatusUnprocessableEntity, err.Error())
+		return
+	}
+	if err := s.store.CreateAppOrgBlueprint(&store.AppOrgBlueprint{AppID: existing.AppID, Version: existing.Version, OrgID: orgID, BlueprintID: blueprintID}); err != nil {
+		_ = s.store.DeleteBlueprint(blueprintID)
+		ReplyError(w, http.StatusInternalServerError, fmt.Sprintf("record install: %v", err))
+		return
+	}
+	ReplyJSON(w, http.StatusCreated, map[string]string{
+		"app_id":       existing.AppID,
+		"version":      existing.Version,
+		"blueprint_id": blueprintID,
+	})
+}
+
+// ownedClasses lists the catalog agent classes an install added or replaced.
+func ownedClasses(created []string, replaced []store.CatalogAgentEntry) []string {
+	classes := append([]string{}, created...)
+	for _, row := range replaced {
+		classes = append(classes, row.QualifiedClassName)
+	}
+	sort.Strings(classes)
+	return classes
+}
+
+func installSigner(install store.AppInstall) *AppSigner {
+	if install.SignerType == "" {
+		return nil
+	}
+	return &AppSigner{Type: install.SignerType, Display: install.SignerDisplay, TrustStatus: install.TrustStatus, Publisher: install.Publisher}
+}
+
+func listingFromManifest(manifest store.JSONB) app.Listing {
+	var listing app.Listing
+	raw, ok := manifest["listing"]
+	if !ok {
+		return listing
+	}
+	data, err := json.Marshal(raw)
+	if err == nil {
+		_ = json.Unmarshal(data, &listing)
+	}
+	return listing
+}
+
+func (s *Server) handleListApps() http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		installs, err := s.store.ListAppInstalls()
+		if err != nil {
+			ReplyError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		// With organization_id, list what that organization has: its own
+		// installs and its blueprints for versions other organizations
+		// installed. Without it, list every install.
+		if orgID := strings.TrimSpace(r.URL.Query().Get("organization_id")); orgID != "" {
+			rows, err := s.store.ListAppOrgBlueprintsForOrg(orgID)
+			if err != nil {
+				ReplyError(w, http.StatusInternalServerError, err.Error())
+				return
+			}
+			extra := map[string]string{}
+			for _, row := range rows {
+				extra[row.AppID+"@"+row.Version] = row.BlueprintID
+			}
+			var scoped []store.AppInstall
+			for _, install := range installs {
+				if install.OrgID == "" || install.OrgID == orgID {
+					scoped = append(scoped, install)
+				} else if blueprintID, ok := extra[install.AppID+"@"+install.Version]; ok {
+					install.BlueprintID = blueprintID
+					scoped = append(scoped, install)
+				}
+			}
+			installs = scoped
+		}
+		highest := map[string]string{}
+		for _, install := range installs {
+			if current, ok := highest[install.AppID]; !ok || app.CompareVersions(install.Version, current) > 0 {
+				highest[install.AppID] = install.Version
+			}
+		}
+		pending := map[string]int{}
+		if active, err := s.store.ListActiveAppGuildUpgrades(); err == nil {
+			for _, upgrade := range active {
+				pending[upgrade.AppID+"@"+upgrade.FromVersion]++
+				if upgrade.ToVersion != upgrade.FromVersion {
+					pending[upgrade.AppID+"@"+upgrade.ToVersion]++
+				}
+			}
+		}
+		resp := make([]AppInstallResponse, 0, len(installs))
+		for _, install := range installs {
+			count, err := s.store.CountGuildsForBlueprint(install.BlueprintID)
+			if err != nil {
+				ReplyError(w, http.StatusInternalServerError, err.Error())
+				return
+			}
+			resp = append(resp, AppInstallResponse{
+				AppID:        install.AppID,
+				Version:      install.Version,
+				BlueprintID:  install.BlueprintID,
+				Source:       install.Source,
+				InstalledAt:  install.InstalledAt,
+				Listing:      listingFromManifest(install.Manifest),
+				GuildCount:   count,
+				Signer:       installSigner(install),
+				Latest:       highest[install.AppID] == install.Version,
+				PendingCount: pending[install.AppID+"@"+install.Version],
+			})
+		}
+		ReplyJSON(w, http.StatusOK, resp)
+	}
+}
+
+func (s *Server) handleUninstallApp() http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		appID := r.PathValue("app_id")
+		appVersion := r.PathValue("version")
+		orgID := strings.TrimSpace(r.URL.Query().Get("organization_id"))
+		if orgID == "" && s.localUI != nil {
+			orgID = s.localUI.org.ID
+		}
+		appInstallMu.Lock()
+		defer appInstallMu.Unlock()
+		if err := s.removeAppVersionForOrg(appID, appVersion, orgID); err != nil {
+			if err.body != nil {
+				ReplyJSON(w, err.status, err.body)
+			} else {
+				ReplyError(w, err.status, err.message)
+			}
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}
+}
+
+// appRemovalError is why an app version couldn't be removed.
+type appRemovalError struct {
+	status  int
+	message string
+	body    map[string]interface{}
+}
+
+func removalError(status int, format string, args ...interface{}) *appRemovalError {
+	return &appRemovalError{status: status, message: fmt.Sprintf(format, args...)}
+}
+
+// removeAppVersionForOrg removes an organization's blueprint for an app
+// version, and the installed files once no organization holds the version.
+// It refuses while guilds use the blueprint or an update in flight refers to
+// the version. The caller holds appInstallMu.
+func (s *Server) removeAppVersionForOrg(appID, appVersion, orgID string) *appRemovalError {
+	install, err := s.store.GetAppInstall(appID, appVersion)
+	if errors.Is(err, store.ErrNotFound) {
+		return removalError(http.StatusNotFound, "%s %s is not installed", appID, appVersion)
+	}
+	if err != nil {
+		return removalError(http.StatusInternalServerError, "%v", err)
+	}
+	if busy, err := s.versionHasActiveUpgrade(appID, appVersion); err != nil {
+		return removalError(http.StatusInternalServerError, "%v", err)
+	} else if busy {
+		return &appRemovalError{status: http.StatusConflict, message: "a chat update uses this version", body: map[string]interface{}{
+			"detail": fmt.Sprintf("a chat is being updated to or from %s %s; try again when it's done", appID, appVersion),
+		}}
+	}
+	others, err := s.store.ListAppOrgBlueprints(install.AppID, install.Version)
+	if err != nil {
+		return removalError(http.StatusInternalServerError, "%v", err)
+	}
+	// An organization other than the owner removes only its blueprint.
+	if orgID != "" && install.OrgID != "" && install.OrgID != orgID {
+		for _, row := range others {
+			if row.OrgID == orgID {
+				return s.removeOrgBlueprint(row)
+			}
+		}
+		return removalError(http.StatusNotFound, "%s %s is not installed for this organization", appID, appVersion)
+	}
+
+	count, err := s.store.CountGuildsForBlueprint(install.BlueprintID)
+	if err != nil {
+		return removalError(http.StatusInternalServerError, "%v", err)
+	}
+	if count > 0 {
+		return &appRemovalError{status: http.StatusConflict, body: map[string]interface{}{
+			"detail":      fmt.Sprintf("%d guild(s) use this app; delete them first", count),
+			"guild_count": count,
+		}}
+	}
+	// Other organizations still use the files: hand the install to the
+	// first of them and keep the folder.
+	if len(others) > 0 {
+		next := others[0]
+		if err := s.store.DeleteBlueprint(install.BlueprintID); err != nil && !errors.Is(err, store.ErrNotFound) {
+			return removalError(http.StatusInternalServerError, "delete blueprint: %v", err)
+		}
+		if err := s.store.UpdateAppInstallOwner(install.AppID, install.Version, next.OrgID, next.BlueprintID); err != nil {
+			return removalError(http.StatusInternalServerError, "hand over install: %v", err)
+		}
+		if err := s.store.DeleteAppOrgBlueprint(next.AppID, next.Version, next.OrgID); err != nil && !errors.Is(err, store.ErrNotFound) {
+			slog.Warn("app uninstall: remove handed-over org blueprint row", "app", next.AppID, "error", err)
+		}
+		return nil
+	}
+
+	// Deactivate the folder first by moving it aside, so a failure below
+	// can put it back.
+	dir := filepath.Join(applayers.Root(), install.AppID, install.Version)
+	aside := filepath.Join(applayers.Root(), install.AppID, ".uninstall-"+install.Version+"-"+randomSuffix())
+	moved := false
+	if _, statErr := os.Stat(dir); statErr == nil {
+		if err := os.Rename(dir, aside); err != nil {
+			return removalError(http.StatusInternalServerError, "deactivate app folder: %v", err)
+		}
+		moved = true
+	}
+	restore := func() {
+		if moved {
+			if err := os.Rename(aside, dir); err != nil {
+				slog.Warn("app uninstall: restore app folder", "dir", dir, "error", err)
+			}
+		}
+	}
+
+	if err := s.store.DeleteBlueprint(install.BlueprintID); err != nil && !errors.Is(err, store.ErrNotFound) {
+		restore()
+		return removalError(http.StatusInternalServerError, "delete blueprint: %v", err)
+	}
+	if err := s.store.DeleteAppInstall(install.AppID, install.Version); err != nil && !errors.Is(err, store.ErrNotFound) {
+		restore()
+		return removalError(http.StatusInternalServerError, "delete install record: %v", err)
+	}
+	// Catalog agent rows this install replaced go back when another
+	// version of the app is still installed. Otherwise the rows it added go
+	// too, unless another blueprint still uses them.
+	remaining := s.appOwnedAgentClasses(install.AppID, install.Version)
+	var restoreRows []store.CatalogAgentEntry
+	for _, row := range replacedAgentEntries(install.ReplacedAgentEntries) {
+		if remaining[row.QualifiedClassName] {
+			restoreRows = append(restoreRows, row)
+		}
+	}
+	s.restoreCatalogAgents(restoreRows)
+	for _, className := range install.CreatedAgentClasses {
+		if remaining[className] {
+			continue
+		}
+		linked, err := s.store.CountBlueprintsForAgent(className)
+		if err != nil || linked > 0 {
+			continue
+		}
+		if err := s.store.DeleteCatalogAgent(className); err != nil {
+			slog.Warn("app uninstall: delete catalog agent", "class_name", className, "error", err)
+		}
+	}
+	if moved {
+		if err := os.RemoveAll(aside); err != nil {
+			slog.Warn("app uninstall: remove app folder", "dir", aside, "error", err)
+		}
+	}
+	_ = os.Remove(filepath.Join(applayers.Root(), install.AppID)) // only if empty
+	s.reloadAppLayers()
+	return nil
+}
+
+// removeOrgBlueprint removes one organization's blueprint for an app
+// version another organization installed. The files stay.
+func (s *Server) removeOrgBlueprint(row store.AppOrgBlueprint) *appRemovalError {
+	count, err := s.store.CountGuildsForBlueprint(row.BlueprintID)
+	if err != nil {
+		return removalError(http.StatusInternalServerError, "%v", err)
+	}
+	if count > 0 {
+		return &appRemovalError{status: http.StatusConflict, body: map[string]interface{}{
+			"detail":      fmt.Sprintf("%d guild(s) use this app; delete them first", count),
+			"guild_count": count,
+		}}
+	}
+	if err := s.store.DeleteBlueprint(row.BlueprintID); err != nil && !errors.Is(err, store.ErrNotFound) {
+		return removalError(http.StatusInternalServerError, "delete blueprint: %v", err)
+	}
+	if err := s.store.DeleteAppOrgBlueprint(row.AppID, row.Version, row.OrgID); err != nil && !errors.Is(err, store.ErrNotFound) {
+		return removalError(http.StatusInternalServerError, "delete install record: %v", err)
+	}
+	return nil
+}
+
+// versionHasActiveUpgrade reports whether an update in flight moves a chat
+// to or from an app version.
+func (s *Server) versionHasActiveUpgrade(appID, appVersion string) (bool, error) {
+	upgrades, err := s.store.ListActiveAppGuildUpgrades()
+	if err != nil {
+		return false, err
+	}
+	for _, upgrade := range upgrades {
+		if upgrade.AppID == appID && (upgrade.FromVersion == appVersion || upgrade.ToVersion == appVersion) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// catalogAgentDoc renders a catalog agent in the agents.json format.
+func catalogAgentDoc(entry *store.CatalogAgentEntry) (json.RawMessage, error) {
+	deps := make([]interface{}, 0, len(entry.AgentDependencies))
+	keys := make([]string, 0, len(entry.AgentDependencies))
+	for key := range entry.AgentDependencies {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	for _, key := range keys {
+		deps = append(deps, entry.AgentDependencies[key])
+	}
+	return json.Marshal(map[string]interface{}{
+		"qualified_class_name": entry.QualifiedClassName,
+		"agent_name":           entry.AgentName,
+		"agent_doc":            entry.AgentDoc,
+		"agent_props_schema":   entry.AgentPropsSchema,
+		"message_handlers":     entry.MessageHandlers,
+		"agent_dependencies":   deps,
+	})
+}
+
+var errInstalledPackageDamaged = errors.New("installed package damaged")
+
+func (s *Server) exportPackage(blueprintID string) (*app.Package, error) {
+	// A blueprint installed from a package exports that package unchanged.
+	if install, err := s.store.GetAppInstallForBlueprint(blueprintID); err == nil {
+		dir := filepath.Join(applayers.Root(), install.AppID, install.Version)
+		pkg, err := app.ReadDir(dir)
+		if err != nil {
+			// Rebuilding would give an unsigned package with another id, which
+			// isn't what was installed.
+			return nil, fmt.Errorf("%w: the installed files of %s %s don't match the package (%v); reinstall the app", errInstalledPackageDamaged, install.AppID, install.Version, err)
+		}
+		return pkg, nil
+	}
+
+	bp, err := s.store.GetBlueprint(blueprintID)
+	if err != nil {
+		return nil, err
+	}
+	doc := app.BlueprintDoc{
+		Name:        bp.Name,
+		Description: bp.Description,
+		Exposure:    string(bp.Exposure),
+		Spec:        map[string]interface{}(bp.Spec),
+	}
+	if bp.Version != "" {
+		doc.Version = bp.Version
+	}
+	if bp.Icon != nil {
+		doc.Icon = *bp.Icon
+	}
+	if bp.IntroMsg != nil {
+		doc.IntroMsg = *bp.IntroMsg
+	}
+	for _, tag := range bp.Tags {
+		doc.Tags = append(doc.Tags, tag.Tag)
+	}
+	for _, command := range bp.Commands {
+		doc.Commands = append(doc.Commands, command.Command)
+	}
+	for _, prompt := range bp.StarterPrompts {
+		doc.StarterPrompts = append(doc.StarterPrompts, prompt.Prompt)
+	}
+	if bp.CategoryID != nil {
+		if category, err := s.store.GetCategory(*bp.CategoryID); err == nil && category != nil {
+			doc.CategoryName = category.Name
+		}
+	}
+	if icons, err := s.store.GetBlueprintAgentIcons(blueprintID); err == nil && len(icons) > 0 {
+		doc.AgentIcons = map[string]string{}
+		for _, icon := range icons {
+			doc.AgentIcons[icon.AgentName] = icon.Icon
+		}
+	}
+
+	reg, err := registry.Load("", nil)
+	if err != nil {
+		return nil, fmt.Errorf("load agent registry: %w", err)
+	}
+	entries := reg.Entries()
+	catalogAgents := map[string]json.RawMessage{}
+	for _, className := range app.SpecAgentClasses(doc.Spec) {
+		if entry, ok := entries[className]; !ok || entry.SourceApp == "" {
+			continue
+		}
+		agent, err := s.store.GetAgentByClassName(className)
+		if err != nil {
+			continue
+		}
+		raw, err := catalogAgentDoc(agent)
+		if err != nil {
+			return nil, err
+		}
+		catalogAgents[className] = raw
+	}
+
+	return app.Export(app.ExportInput{
+		Version: bp.Version,
+		Listing: app.Listing{
+			Name:             bp.Name,
+			ShortDescription: bp.Description,
+			Category:         doc.CategoryName,
+			Tags:             doc.Tags,
+		},
+		Blueprint:     doc,
+		Registry:      entries,
+		AppProfiles:   appProfilesOnly(),
+		CatalogAgents: catalogAgents,
+	})
+}
+
+func (s *Server) handleExportBlueprint() http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		pkg, err := s.exportPackage(r.PathValue("id"))
+		if errors.Is(err, store.ErrNotFound) {
+			ReplyError(w, http.StatusNotFound, "blueprint not found")
+			return
+		}
+		if err != nil {
+			ReplyError(w, http.StatusUnprocessableEntity, err.Error())
+			return
+		}
+		data, err := pkg.Pack()
+		if err != nil {
+			ReplyError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		w.Header().Set("Content-Type", "application/zip")
+		w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", pkg.Manifest.PackageFileName()))
+		// Studio's page is on another origin, so the browser hides this
+		// header from it unless it is exposed.
+		w.Header().Set("Access-Control-Expose-Headers", "Content-Disposition")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(data)
+	}
+}

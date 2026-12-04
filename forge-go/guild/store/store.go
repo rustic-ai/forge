@@ -9,6 +9,8 @@ var (
 
 type Store interface {
 	CatalogStore
+	AppStore
+	AppUpgradeStore
 
 	CreateGuild(guild *GuildModel) error
 	CreateGuildWithAgents(guild *GuildModel, agents []AgentModel) error

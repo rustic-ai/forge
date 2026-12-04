@@ -70,6 +70,10 @@ func NewGormStore(driverName, dsn string) (Store, error) {
 		&BlueprintGuild{}, &UserGuild{}, &AgentIcon{}, &BlueprintAgentIcon{},
 		&Board{}, &BoardMessage{},
 		&SecretMetadataModel{},
+		&AppInstall{},
+		&AppOrgBlueprint{},
+		&AppSignerPin{},
+		&AppGuildUpgrade{},
 	); err != nil {
 		return nil, fmt.Errorf("failed to auto-migrate database schema: %w", err)
 	}
@@ -382,6 +386,7 @@ func (s *gormStore) PurgeGuild(guild *GuildModel) error {
 			{&UserGuild{}, "guild_id = ?"},
 			{&BlueprintGuild{}, "guild_id = ?"},
 			{&GuildRelaunchModel{}, "guild_id = ?"},
+			{&AppGuildUpgrade{}, "guild_id = ?"},
 			{&GuildRoutes{}, "guild_id = ?"},
 			{&AgentModel{}, "guild_id = ?"},
 		}

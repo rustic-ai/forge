@@ -122,40 +122,13 @@ func (s *Server) evaluateRequirements(spec *protocol.GuildSpec, dependencyProfil
 		if parts[0] == "secret" {
 			requirement = secretRequirements[parts[1]]
 			requirement.Optional = !secretMandatory[parts[1]]
-			if s.secretManager != nil && s.secretManager.Exists(orgID, requirement.secretKey) {
-				requirement.Status = "configured"
-				requirement.Action = &LaunchRequirementAction{Kind: "replace_secret", Method: http.MethodPost}
-			} else {
-				requirement.Status = "missing"
-				requirement.Action = &LaunchRequirementAction{Kind: "set_secret", Method: http.MethodPost}
-			}
 		} else {
 			requirement = oauthRequirements[parts[1]]
 			requirement.Optional = !oauthMandatory[parts[1]]
 			sort.Strings(requirement.Scopes)
-			if s.oauthManager == nil || !s.oauthManager.ProviderExists(requirement.provider) {
-				requirement.Status = "provider_unavailable"
-			} else {
-				ready, missing, err := s.oauthManager.ConnectionSatisfiesScopes(orgID, requirement.provider, requirement.Scopes)
-				if err != nil {
-					return LaunchPreflightResponse{}, err
-				}
-				if ready {
-					requirement.Status = "configured"
-					requirement.Action = &LaunchRequirementAction{Kind: "reconnect_oauth", Method: http.MethodPost, RequiresClientCredentials: s.oauthManager.RequiresClientCredentials(requirement.provider)}
-				} else {
-					requirement.MissingScopes = missing
-					connected, err := s.oauthManager.IsConnected(orgID, requirement.provider)
-					if err != nil {
-						return LaunchPreflightResponse{}, err
-					}
-					requirement.Status = "missing"
-					if connected {
-						requirement.Status = "insufficient_scope"
-					}
-					requirement.Action = &LaunchRequirementAction{Kind: "connect_oauth", Method: http.MethodPost, RequiresClientCredentials: s.oauthManager.RequiresClientCredentials(requirement.provider)}
-				}
-			}
+		}
+		if err := s.setRequirementStatus(requirement, orgID); err != nil {
+			return LaunchPreflightResponse{}, err
 		}
 		if !requirement.Optional && requirement.Status != "configured" {
 			response.Ready = false
@@ -165,6 +138,45 @@ func (s *Server) evaluateRequirements(spec *protocol.GuildSpec, dependencyProfil
 	}
 	response.Fingerprint = materializationFingerprint(spec, orgID)
 	return response, nil
+}
+
+// setRequirementStatus fills in a requirement's status and the action that
+// resolves it, from the organization's secrets and OAuth connections.
+func (s *Server) setRequirementStatus(requirement *LaunchRequirement, orgID string) error {
+	if requirement.Kind == "secret" {
+		if s.secretManager != nil && s.secretManager.Exists(orgID, requirement.secretKey) {
+			requirement.Status = "configured"
+			requirement.Action = &LaunchRequirementAction{Kind: "replace_secret", Method: http.MethodPost}
+		} else {
+			requirement.Status = "missing"
+			requirement.Action = &LaunchRequirementAction{Kind: "set_secret", Method: http.MethodPost}
+		}
+		return nil
+	}
+	if s.oauthManager == nil || !s.oauthManager.ProviderExists(requirement.provider) {
+		requirement.Status = "provider_unavailable"
+		return nil
+	}
+	ready, missing, err := s.oauthManager.ConnectionSatisfiesScopes(orgID, requirement.provider, requirement.Scopes)
+	if err != nil {
+		return err
+	}
+	if ready {
+		requirement.Status = "configured"
+		requirement.Action = &LaunchRequirementAction{Kind: "reconnect_oauth", Method: http.MethodPost, RequiresClientCredentials: s.oauthManager.RequiresClientCredentials(requirement.provider)}
+		return nil
+	}
+	requirement.MissingScopes = missing
+	connected, err := s.oauthManager.IsConnected(orgID, requirement.provider)
+	if err != nil {
+		return err
+	}
+	requirement.Status = "missing"
+	if connected {
+		requirement.Status = "insufficient_scope"
+	}
+	requirement.Action = &LaunchRequirementAction{Kind: "connect_oauth", Method: http.MethodPost, RequiresClientCredentials: s.oauthManager.RequiresClientCredentials(requirement.provider)}
+	return nil
 }
 
 func materializationFingerprint(spec *protocol.GuildSpec, orgID string) string {
@@ -199,6 +211,9 @@ func (s *Server) handlePreflightGuildFromBlueprint() http.HandlerFunc {
 			} else {
 				ReplyError(w, http.StatusInternalServerError, err.Error())
 			}
+			return
+		}
+		if replySupersededBlueprint(w, s.store, blueprint.ID) {
 			return
 		}
 		allowed, err := canLaunchBlueprint(s.store, blueprint, req.UserID, req.OrgID)

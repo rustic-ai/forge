@@ -1,0 +1,33 @@
+# App manifest. `forge app validate` checks it and `forge app pack` turns this
+# folder into a .rustic package. !code inlines a text file; !include pulls in
+# another YAML file. Paths are relative to the file that uses them and must
+# stay inside this folder.
+schema: 1
+id: __APP_ID__
+version: 0.1.0
+publisher: __PUBLISHER__
+license: Apache-2.0
+
+listing:
+  name: __APP_NAME__
+  tagline: A friendly assistant for everyday questions.
+  short_description: Chat with an AI model of your choice about anything.
+  description: !code listing/description.md
+  great_for:
+    - Everyday questions
+    - Drafting and rewriting
+    - Brainstorming
+  category: Productivity
+  tags: [chat, assistant]
+  icon: assets/icon.svg
+
+engines:
+  forge: ">=0.9.0"
+
+blueprint:
+  entry: blueprint/guild.yaml
+  exposure: private
+  intro: !code blueprint/intro.md
+  starter_prompts:
+    - Give me three ideas for a weekend project.
+    - Rewrite this to sound friendlier

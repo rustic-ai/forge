@@ -14,27 +14,240 @@ import (
 	openapi_types "github.com/oapi-codegen/runtime/types"
 )
 
+// Defines values for AppAgentInfoSource.
+const (
+	AppAgentInfoSourceApp    AppAgentInfoSource = "app"
+	AppAgentInfoSourceHost   AppAgentInfoSource = "host"
+	AppAgentInfoSourceShared AppAgentInfoSource = "shared"
+)
+
+// Valid indicates whether the value is a known member of the AppAgentInfoSource enum.
+func (e AppAgentInfoSource) Valid() bool {
+	switch e {
+	case AppAgentInfoSourceApp:
+		return true
+	case AppAgentInfoSourceHost:
+		return true
+	case AppAgentInfoSourceShared:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for AppConflictKind.
+const (
+	AppConflictKindAgent   AppConflictKind = "agent"
+	AppConflictKindProfile AppConflictKind = "profile"
+)
+
+// Valid indicates whether the value is a known member of the AppConflictKind enum.
+func (e AppConflictKind) Valid() bool {
+	switch e {
+	case AppConflictKindAgent:
+		return true
+	case AppConflictKindProfile:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for AppGuildUpgradeApply.
+const (
+	AppGuildUpgradeApplyNextRestart AppGuildUpgradeApply = "next_restart"
+	AppGuildUpgradeApplyRestartNow  AppGuildUpgradeApply = "restart_now"
+)
+
+// Valid indicates whether the value is a known member of the AppGuildUpgradeApply enum.
+func (e AppGuildUpgradeApply) Valid() bool {
+	switch e {
+	case AppGuildUpgradeApplyNextRestart:
+		return true
+	case AppGuildUpgradeApplyRestartNow:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for AppGuildUpgradeStatus.
+const (
+	AppGuildUpgradeStatusCancelled      AppGuildUpgradeStatus = "cancelled"
+	AppGuildUpgradeStatusDone           AppGuildUpgradeStatus = "done"
+	AppGuildUpgradeStatusFailed         AppGuildUpgradeStatus = "failed"
+	AppGuildUpgradeStatusNeedsAttention AppGuildUpgradeStatus = "needs_attention"
+	AppGuildUpgradeStatusPendingRestart AppGuildUpgradeStatus = "pending_restart"
+	AppGuildUpgradeStatusPreparing      AppGuildUpgradeStatus = "preparing"
+	AppGuildUpgradeStatusRolledBack     AppGuildUpgradeStatus = "rolled_back"
+	AppGuildUpgradeStatusStarting       AppGuildUpgradeStatus = "starting"
+	AppGuildUpgradeStatusSwitching      AppGuildUpgradeStatus = "switching"
+)
+
+// Valid indicates whether the value is a known member of the AppGuildUpgradeStatus enum.
+func (e AppGuildUpgradeStatus) Valid() bool {
+	switch e {
+	case AppGuildUpgradeStatusCancelled:
+		return true
+	case AppGuildUpgradeStatusDone:
+		return true
+	case AppGuildUpgradeStatusFailed:
+		return true
+	case AppGuildUpgradeStatusNeedsAttention:
+		return true
+	case AppGuildUpgradeStatusPendingRestart:
+		return true
+	case AppGuildUpgradeStatusPreparing:
+		return true
+	case AppGuildUpgradeStatusRolledBack:
+		return true
+	case AppGuildUpgradeStatusStarting:
+		return true
+	case AppGuildUpgradeStatusSwitching:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for AppInspectResponseTrustMode.
+const (
+	Signed  AppInspectResponseTrustMode = "signed"
+	Trusted AppInspectResponseTrustMode = "trusted"
+	Warn    AppInspectResponseTrustMode = "warn"
+)
+
+// Valid indicates whether the value is a known member of the AppInspectResponseTrustMode enum.
+func (e AppInspectResponseTrustMode) Valid() bool {
+	switch e {
+	case Signed:
+		return true
+	case Trusted:
+		return true
+	case Warn:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for AppTrustSource.
+const (
+	Domain     AppTrustSource = "domain"
+	Pin        AppTrustSource = "pin"
+	TrustStore AppTrustSource = "trust_store"
+)
+
+// Valid indicates whether the value is a known member of the AppTrustSource enum.
+func (e AppTrustSource) Valid() bool {
+	switch e {
+	case Domain:
+		return true
+	case Pin:
+		return true
+	case TrustStore:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for AppTrustStatus.
+const (
+	Invalid    AppTrustStatus = "invalid"
+	Unsigned   AppTrustStatus = "unsigned"
+	Unverified AppTrustStatus = "unverified"
+	Verified   AppTrustStatus = "verified"
+)
+
+// Valid indicates whether the value is a known member of the AppTrustStatus enum.
+func (e AppTrustStatus) Valid() bool {
+	switch e {
+	case Invalid:
+		return true
+	case Unsigned:
+		return true
+	case Unverified:
+		return true
+	case Verified:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for AppVulnerabilitiesStatus.
+const (
+	AppVulnerabilitiesStatusFound       AppVulnerabilitiesStatus = "found"
+	AppVulnerabilitiesStatusOff         AppVulnerabilitiesStatus = "off"
+	AppVulnerabilitiesStatusOk          AppVulnerabilitiesStatus = "ok"
+	AppVulnerabilitiesStatusUnavailable AppVulnerabilitiesStatus = "unavailable"
+)
+
+// Valid indicates whether the value is a known member of the AppVulnerabilitiesStatus enum.
+func (e AppVulnerabilitiesStatus) Valid() bool {
+	switch e {
+	case AppVulnerabilitiesStatusFound:
+		return true
+	case AppVulnerabilitiesStatusOff:
+		return true
+	case AppVulnerabilitiesStatusOk:
+		return true
+	case AppVulnerabilitiesStatusUnavailable:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for AppVulnerabilitySeverity.
+const (
+	AppVulnerabilitySeverityCritical AppVulnerabilitySeverity = "critical"
+	AppVulnerabilitySeverityHigh     AppVulnerabilitySeverity = "high"
+	AppVulnerabilitySeverityLow      AppVulnerabilitySeverity = "low"
+	AppVulnerabilitySeverityMedium   AppVulnerabilitySeverity = "medium"
+	AppVulnerabilitySeverityUnknown  AppVulnerabilitySeverity = "unknown"
+)
+
+// Valid indicates whether the value is a known member of the AppVulnerabilitySeverity enum.
+func (e AppVulnerabilitySeverity) Valid() bool {
+	switch e {
+	case AppVulnerabilitySeverityCritical:
+		return true
+	case AppVulnerabilitySeverityHigh:
+		return true
+	case AppVulnerabilitySeverityLow:
+		return true
+	case AppVulnerabilitySeverityMedium:
+		return true
+	case AppVulnerabilitySeverityUnknown:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for BlueprintExposure.
 const (
-	Organization            BlueprintExposure = "organization"
-	OrganizationAndChildren BlueprintExposure = "organization_and_children"
-	Private                 BlueprintExposure = "private"
-	Public                  BlueprintExposure = "public"
-	Shared                  BlueprintExposure = "shared"
+	BlueprintExposureOrganization            BlueprintExposure = "organization"
+	BlueprintExposureOrganizationAndChildren BlueprintExposure = "organization_and_children"
+	BlueprintExposurePrivate                 BlueprintExposure = "private"
+	BlueprintExposurePublic                  BlueprintExposure = "public"
+	BlueprintExposureShared                  BlueprintExposure = "shared"
 )
 
 // Valid indicates whether the value is a known member of the BlueprintExposure enum.
 func (e BlueprintExposure) Valid() bool {
 	switch e {
-	case Organization:
+	case BlueprintExposureOrganization:
 		return true
-	case OrganizationAndChildren:
+	case BlueprintExposureOrganizationAndChildren:
 		return true
-	case Private:
+	case BlueprintExposurePrivate:
 		return true
-	case Public:
+	case BlueprintExposurePublic:
 		return true
-	case Shared:
+	case BlueprintExposureShared:
 		return true
 	default:
 		return false
@@ -92,6 +305,63 @@ func (e FunctionalTransformerStyle) Valid() bool {
 	case FunctionalTransformerStyleContentBasedRouter:
 		return true
 	case FunctionalTransformerStyleSimple:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for GuildAppPendingApply.
+const (
+	GuildAppPendingApplyNextRestart GuildAppPendingApply = "next_restart"
+	GuildAppPendingApplyRestartNow  GuildAppPendingApply = "restart_now"
+)
+
+// Valid indicates whether the value is a known member of the GuildAppPendingApply enum.
+func (e GuildAppPendingApply) Valid() bool {
+	switch e {
+	case GuildAppPendingApplyNextRestart:
+		return true
+	case GuildAppPendingApplyRestartNow:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for GuildAppPendingStatus.
+const (
+	GuildAppPendingStatusCancelled      GuildAppPendingStatus = "cancelled"
+	GuildAppPendingStatusDone           GuildAppPendingStatus = "done"
+	GuildAppPendingStatusFailed         GuildAppPendingStatus = "failed"
+	GuildAppPendingStatusNeedsAttention GuildAppPendingStatus = "needs_attention"
+	GuildAppPendingStatusPendingRestart GuildAppPendingStatus = "pending_restart"
+	GuildAppPendingStatusPreparing      GuildAppPendingStatus = "preparing"
+	GuildAppPendingStatusRolledBack     GuildAppPendingStatus = "rolled_back"
+	GuildAppPendingStatusStarting       GuildAppPendingStatus = "starting"
+	GuildAppPendingStatusSwitching      GuildAppPendingStatus = "switching"
+)
+
+// Valid indicates whether the value is a known member of the GuildAppPendingStatus enum.
+func (e GuildAppPendingStatus) Valid() bool {
+	switch e {
+	case GuildAppPendingStatusCancelled:
+		return true
+	case GuildAppPendingStatusDone:
+		return true
+	case GuildAppPendingStatusFailed:
+		return true
+	case GuildAppPendingStatusNeedsAttention:
+		return true
+	case GuildAppPendingStatusPendingRestart:
+		return true
+	case GuildAppPendingStatusPreparing:
+		return true
+	case GuildAppPendingStatusRolledBack:
+		return true
+	case GuildAppPendingStatusStarting:
+		return true
+	case GuildAppPendingStatusSwitching:
 		return true
 	default:
 		return false
@@ -265,16 +535,16 @@ func (e LaunchRequirementStatus) Valid() bool {
 
 // Defines values for LaunchRequirementSourceOrigin.
 const (
-	Agent   LaunchRequirementSourceOrigin = "agent"
-	Profile LaunchRequirementSourceOrigin = "profile"
+	LaunchRequirementSourceOriginAgent   LaunchRequirementSourceOrigin = "agent"
+	LaunchRequirementSourceOriginProfile LaunchRequirementSourceOrigin = "profile"
 )
 
 // Valid indicates whether the value is a known member of the LaunchRequirementSourceOrigin enum.
 func (e LaunchRequirementSourceOrigin) Valid() bool {
 	switch e {
-	case Agent:
+	case LaunchRequirementSourceOriginAgent:
 		return true
-	case Profile:
+	case LaunchRequirementSourceOriginProfile:
 		return true
 	default:
 		return false
@@ -350,6 +620,24 @@ func (e ProcessStatus) Valid() bool {
 	case ProcessStatusError:
 		return true
 	case ProcessStatusRunning:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for StartUpgradeRequestApply.
+const (
+	StartUpgradeRequestApplyNextRestart StartUpgradeRequestApply = "next_restart"
+	StartUpgradeRequestApplyRestartNow  StartUpgradeRequestApply = "restart_now"
+)
+
+// Valid indicates whether the value is a known member of the StartUpgradeRequestApply enum.
+func (e StartUpgradeRequestApply) Valid() bool {
+	switch e {
+	case StartUpgradeRequestApplyNextRestart:
+		return true
+	case StartUpgradeRequestApplyRestartNow:
 		return true
 	default:
 		return false
@@ -597,6 +885,350 @@ type AgentTag struct {
 	Id   *string `json:"id,omitempty"`
 	Name *string `json:"name,omitempty"`
 }
+
+// AppAccessChanges Network and folder access the new version adds or drops.
+type AppAccessChanges struct {
+	FilesystemAdded   []string `json:"filesystem_added"`
+	FilesystemRemoved []string `json:"filesystem_removed"`
+	NetworkAdded      []string `json:"network_added"`
+	NetworkRemoved    []string `json:"network_removed"`
+}
+
+// AppAgentChange An agent present in both versions that runs differently.
+type AppAgentChange struct {
+	Changes []string `json:"changes"`
+	Name    string   `json:"name"`
+}
+
+// AppAgentChanges Blueprint agents compared by name.
+type AppAgentChanges struct {
+	Added   []string         `json:"added"`
+	Changed []AppAgentChange `json:"changed"`
+	Removed []string         `json:"removed"`
+}
+
+// AppAgentInfo defines model for AppAgentInfo.
+type AppAgentInfo struct {
+	// Args Arguments a binary agent runs with.
+	Args      *[]string `json:"args,omitempty"`
+	ClassName string    `json:"class_name"`
+
+	// Executable Program a binary agent runs.
+	Executable *string                   `json:"executable,omitempty"`
+	Filesystem []AppFilesystemPermission `json:"filesystem"`
+	Image      *string                   `json:"image,omitempty"`
+	Network    []string                  `json:"network"`
+	Package    *string                   `json:"package,omitempty"`
+	Runtime    *string                   `json:"runtime,omitempty"`
+	Source     AppAgentInfoSource        `json:"source"`
+
+	// WithDependencies Extra packages installed with the agent's package.
+	WithDependencies *[]string `json:"with_dependencies,omitempty"`
+}
+
+// AppAgentInfoSource defines model for AppAgentInfo.Source.
+type AppAgentInfoSource string
+
+// AppConflict defines model for AppConflict.
+type AppConflict struct {
+	Kind AppConflictKind `json:"kind"`
+	Name string          `json:"name"`
+	With string          `json:"with"`
+}
+
+// AppConflictKind defines model for AppConflict.Kind.
+type AppConflictKind string
+
+// AppEngineCheck defines model for AppEngineCheck.
+type AppEngineCheck struct {
+	Checked  bool    `json:"checked"`
+	Engine   string  `json:"engine"`
+	Message  *string `json:"message,omitempty"`
+	Ok       bool    `json:"ok"`
+	Required string  `json:"required"`
+	Running  *string `json:"running,omitempty"`
+}
+
+// AppFilesystemPermission defines model for AppFilesystemPermission.
+type AppFilesystemPermission struct {
+	Mode string `json:"mode"`
+	Path string `json:"path"`
+}
+
+// AppGuildUpgrade An update's status.
+type AppGuildUpgrade struct {
+	AppId       string                `json:"app_id"`
+	Apply       AppGuildUpgradeApply  `json:"apply"`
+	CreatedAt   time.Time             `json:"created_at"`
+	CreatedBy   string                `json:"created_by"`
+	FinishedAt  *time.Time            `json:"finished_at,omitempty"`
+	FromVersion string                `json:"from_version"`
+	GuildId     string                `json:"guild_id"`
+	Id          string                `json:"id"`
+	Problem     *string               `json:"problem,omitempty"`
+	Status      AppGuildUpgradeStatus `json:"status"`
+	Step        *string               `json:"step,omitempty"`
+	ToVersion   string                `json:"to_version"`
+	UpdatedAt   time.Time             `json:"updated_at"`
+}
+
+// AppGuildUpgradeApply defines model for AppGuildUpgrade.Apply.
+type AppGuildUpgradeApply string
+
+// AppGuildUpgradeStatus defines model for AppGuildUpgrade.Status.
+type AppGuildUpgradeStatus string
+
+// AppInspectResponse defines model for AppInspectResponse.
+type AppInspectResponse struct {
+	Agents           []AppAgentInfo   `json:"agents"`
+	AlreadyInstalled bool             `json:"already_installed"`
+	Conflicts        []AppConflict    `json:"conflicts"`
+	Engines          []AppEngineCheck `json:"engines"`
+	Errors           []string         `json:"errors"`
+
+	// Icon The app icon as a data URI.
+	Icon                 *string `json:"icon,omitempty"`
+	Installable          bool    `json:"installable"`
+	InstalledBlueprintId *string `json:"installed_blueprint_id,omitempty"`
+
+	// Manifest An app package manifest (manifest.json).
+	Manifest     AppManifest         `json:"manifest"`
+	Requirements []LaunchRequirement `json:"requirements"`
+
+	// Software A summary of the package's SBOM.
+	Software *AppSoftwareSummary `json:"software,omitempty"`
+	Trust    AppTrust            `json:"trust"`
+
+	// TrustMode The app trust policy the server applied.
+	TrustMode AppInspectResponseTrustMode `json:"trust_mode"`
+
+	// Upgrade What installing this version changes, compared with the organization's highest installed version below it.
+	Upgrade *AppUpgradeInfo `json:"upgrade,omitempty"`
+
+	// Vulnerabilities Known advisories for the SBOM's Python packages, from OSV. Informational only.
+	Vulnerabilities *AppVulnerabilities `json:"vulnerabilities,omitempty"`
+	Warnings        []string            `json:"warnings"`
+}
+
+// AppInspectResponseTrustMode The app trust policy the server applied.
+type AppInspectResponseTrustMode string
+
+// AppInstallResult defines model for AppInstallResult.
+type AppInstallResult struct {
+	AppId       string `json:"app_id"`
+	BlueprintId string `json:"blueprint_id"`
+	Version     string `json:"version"`
+}
+
+// AppInstallSigner Who signed an installed app, recorded at install.
+type AppInstallSigner struct {
+	Display     *string `json:"display,omitempty"`
+	Publisher   *string `json:"publisher,omitempty"`
+	TrustStatus *string `json:"trust_status,omitempty"`
+	Type        string  `json:"type"`
+}
+
+// AppListing defines model for AppListing.
+type AppListing struct {
+	Category    *string   `json:"category,omitempty"`
+	Description *string   `json:"description,omitempty"`
+	GreatFor    *[]string `json:"great_for,omitempty"`
+	Icon        *string   `json:"icon,omitempty"`
+	Name        string    `json:"name"`
+
+	// ReleaseNotes What changed in this version (Markdown).
+	ReleaseNotes     *string   `json:"release_notes,omitempty"`
+	Screenshots      *[]string `json:"screenshots,omitempty"`
+	ShortDescription *string   `json:"short_description,omitempty"`
+	Tagline          *string   `json:"tagline,omitempty"`
+	Tags             *[]string `json:"tags,omitempty"`
+}
+
+// AppManifest An app package manifest (manifest.json).
+type AppManifest struct {
+	Blueprint map[string]interface{} `json:"blueprint"`
+	BuiltWith *string                `json:"built_with,omitempty"`
+	Engines   *map[string]string     `json:"engines,omitempty"`
+	Files     *map[string]string     `json:"files,omitempty"`
+	Id        string                 `json:"id"`
+	License   *string                `json:"license,omitempty"`
+	Listing   AppListing             `json:"listing"`
+
+	// Locks Locked Python environments: python, platform, environments (agent class to lock file, for classes with one environment) and agents (agent name to lock file).
+	Locks        *map[string]interface{} `json:"locks,omitempty"`
+	Publisher    *string                 `json:"publisher,omitempty"`
+	Requirements *map[string]interface{} `json:"requirements,omitempty"`
+	Requires     *map[string]interface{} `json:"requires,omitempty"`
+
+	// Sbom Path of the package's CycloneDX SBOM.
+	Sbom                 *string                `json:"sbom,omitempty"`
+	Schema               int                    `json:"schema"`
+	Version              string                 `json:"version"`
+	AdditionalProperties map[string]interface{} `json:"-"`
+}
+
+// AppPackageChange defines model for AppPackageChange.
+type AppPackageChange struct {
+	From string `json:"from"`
+	Name string `json:"name"`
+	To   string `json:"to"`
+}
+
+// AppPackageUpload defines model for AppPackageUpload.
+type AppPackageUpload struct {
+	// File The .rustic package.
+	File openapi_types.File `json:"file"`
+
+	// OrganizationId Organization of the created blueprint. Defaults to the local identity.
+	OrganizationId *string `json:"organization_id,omitempty"`
+
+	// Source Where the package came from, such as file, bundled or cli. Install only.
+	Source *string `json:"source,omitempty"`
+
+	// UserId Owner of the created blueprint. Defaults to the local identity.
+	UserId *string `json:"user_id,omitempty"`
+}
+
+// AppPackageVersion defines model for AppPackageVersion.
+type AppPackageVersion struct {
+	Name    string `json:"name"`
+	Version string `json:"version"`
+}
+
+// AppSignatureCheck defines model for AppSignatureCheck.
+type AppSignatureCheck struct {
+	Error     *string    `json:"error,omitempty"`
+	File      string     `json:"file"`
+	Signer    *AppSigner `json:"signer,omitempty"`
+	Type      string     `json:"type"`
+	Unchecked *bool      `json:"unchecked,omitempty"`
+	Unknown   *bool      `json:"unknown,omitempty"`
+}
+
+// AppSigner defines model for AppSigner.
+type AppSigner struct {
+	Display string `json:"display"`
+
+	// Identity Key fingerprint, or issuer|subject (|source repository when present) for Sigstore.
+	Identity  string  `json:"identity"`
+	Issuer    *string `json:"issuer,omitempty"`
+	PublicKey *string `json:"public_key,omitempty"`
+
+	// SourceRef Sigstore: the git ref the signing workflow ran for.
+	SourceRef *string `json:"source_ref,omitempty"`
+
+	// SourceRepository Sigstore: the repository the signing workflow ran in.
+	SourceRepository *string `json:"source_repository,omitempty"`
+	Subject          *string `json:"subject,omitempty"`
+
+	// Type ed25519 or sigstore.
+	Type string `json:"type"`
+}
+
+// AppSoftwareAgent defines model for AppSoftwareAgent.
+type AppSoftwareAgent struct {
+	ClassName string               `json:"class_name"`
+	Packages  []AppSoftwarePackage `json:"packages"`
+}
+
+// AppSoftwareChanges The packages the two versions' SBOMs list.
+type AppSoftwareChanges struct {
+	Added              []AppPackageVersion `json:"added"`
+	Changed            []AppPackageChange  `json:"changed"`
+	NewVulnerabilities []AppVulnerability  `json:"new_vulnerabilities"`
+	Removed            []AppPackageVersion `json:"removed"`
+}
+
+// AppSoftwarePackage defines model for AppSoftwarePackage.
+type AppSoftwarePackage struct {
+	FromHost *bool   `json:"from_host,omitempty"`
+	License  *string `json:"license,omitempty"`
+	Name     string  `json:"name"`
+	Purl     string  `json:"purl"`
+	Version  string  `json:"version"`
+}
+
+// AppSoftwareSummary A summary of the package's SBOM.
+type AppSoftwareSummary struct {
+	Agents       []AppSoftwareAgent `json:"agents"`
+	HostProvided int                `json:"host_provided"`
+	Images       *[]string          `json:"images,omitempty"`
+	Packages     int                `json:"packages"`
+}
+
+// AppTrust defines model for AppTrust.
+type AppTrust struct {
+	PinChanged bool    `json:"pin_changed"`
+	Problem    *string `json:"problem,omitempty"`
+
+	// Publisher From the trust source, never from the manifest.
+	Publisher  *string              `json:"publisher,omitempty"`
+	Signatures *[]AppSignatureCheck `json:"signatures,omitempty"`
+	Signer     *AppSigner           `json:"signer,omitempty"`
+	Source     *AppTrustSource      `json:"source,omitempty"`
+	Status     AppTrustStatus       `json:"status"`
+}
+
+// AppTrustSource defines model for AppTrust.Source.
+type AppTrustSource string
+
+// AppTrustStatus defines model for AppTrust.Status.
+type AppTrustStatus string
+
+// AppUpgradeInfo What installing this version changes, compared with the organization's highest installed version below it.
+type AppUpgradeInfo struct {
+	// Access Network and folder access the new version adds or drops.
+	Access AppAccessChanges `json:"access"`
+
+	// Agents Blueprint agents compared by name.
+	Agents            AppAgentChanges `json:"agents"`
+	FromVersion       string          `json:"from_version"`
+	GuildCount        int             `json:"guild_count"`
+	ReleaseNotes      *string         `json:"release_notes,omitempty"`
+	RequirementsAdded []string        `json:"requirements_added"`
+
+	// Software The packages the two versions' SBOMs list.
+	Software AppSoftwareChanges `json:"software"`
+}
+
+// AppVulnerabilities Known advisories for the SBOM's Python packages, from OSV. Informational only.
+type AppVulnerabilities struct {
+	Checked int `json:"checked"`
+
+	// CheckedAt When the check ran. Absent when it did not.
+	CheckedAt *time.Time     `json:"checked_at,omitempty"`
+	Counts    map[string]int `json:"counts"`
+
+	// Incomplete Some packages could not be checked.
+	Incomplete *bool                    `json:"incomplete,omitempty"`
+	Items      []AppVulnerability       `json:"items"`
+	Problem    *string                  `json:"problem,omitempty"`
+	Status     AppVulnerabilitiesStatus `json:"status"`
+
+	// Total Advisories found, including any left out of items.
+	Total     int   `json:"total"`
+	Truncated *bool `json:"truncated,omitempty"`
+}
+
+// AppVulnerabilitiesStatus defines model for AppVulnerabilities.Status.
+type AppVulnerabilitiesStatus string
+
+// AppVulnerability defines model for AppVulnerability.
+type AppVulnerability struct {
+	Aliases *[]string `json:"aliases,omitempty"`
+
+	// DetailsMissing The advisory's details could not be fetched, so severity is unknown.
+	DetailsMissing *bool                    `json:"details_missing,omitempty"`
+	Id             string                   `json:"id"`
+	Package        string                   `json:"package"`
+	Severity       AppVulnerabilitySeverity `json:"severity"`
+	Summary        *string                  `json:"summary,omitempty"`
+	Url            string                   `json:"url"`
+	Version        string                   `json:"version"`
+}
+
+// AppVulnerabilitySeverity defines model for AppVulnerability.Severity.
+type AppVulnerabilitySeverity string
 
 // AuthorizeRequest OAuth authorize request. clientId/clientSecret are required for providers that use static credentials and must be omitted for providers using dynamic client registration.
 type AuthorizeRequest struct {
@@ -863,6 +1495,45 @@ type GatewayConfig struct {
 	ReturnedFormats *[]string `json:"returned_formats,omitempty"`
 }
 
+// GuildApp The app version a chat runs and the version it can move to.
+type GuildApp struct {
+	AppId       string  `json:"app_id"`
+	BlueprintId *string `json:"blueprint_id,omitempty"`
+
+	// CanUpdate Whether the caller may update it (the chat's creator).
+	CanUpdate            bool `json:"can_update"`
+	FixesVulnerabilities bool `json:"fixes_vulnerabilities"`
+
+	// LastUpgrade An update's status.
+	LastUpgrade       *AppGuildUpgrade `json:"last_upgrade,omitempty"`
+	LatestBlueprintId *string          `json:"latest_blueprint_id,omitempty"`
+	LatestVersion     *string          `json:"latest_version,omitempty"`
+	Name              *string          `json:"name,omitempty"`
+	Pending           *GuildAppPending `json:"pending"`
+
+	// Reason Why the chat can't be updated, when updatable is false.
+	Reason          *string `json:"reason,omitempty"`
+	ReleaseNotes    *string `json:"release_notes,omitempty"`
+	Updatable       bool    `json:"updatable"`
+	UpdateAvailable bool    `json:"update_available"`
+	Version         string  `json:"version"`
+}
+
+// GuildAppPending A chat's update in flight.
+type GuildAppPending struct {
+	Apply     GuildAppPendingApply  `json:"apply"`
+	Status    GuildAppPendingStatus `json:"status"`
+	Step      *string               `json:"step,omitempty"`
+	ToVersion string                `json:"to_version"`
+	UpgradeId string                `json:"upgrade_id"`
+}
+
+// GuildAppPendingApply defines model for GuildAppPending.Apply.
+type GuildAppPendingApply string
+
+// GuildAppPendingStatus defines model for GuildAppPending.Status.
+type GuildAppPendingStatus string
+
 // GuildSpec A specification for a guild that describes its name, description, and agents.
 //
 // Attributes:
@@ -957,6 +1628,26 @@ type HandlerEntry struct {
 // IdInfo defines model for IdInfo.
 type IdInfo struct {
 	Id string `json:"id"`
+}
+
+// InstalledApp defines model for InstalledApp.
+type InstalledApp struct {
+	AppId       string    `json:"app_id"`
+	BlueprintId string    `json:"blueprint_id"`
+	GuildCount  int       `json:"guild_count"`
+	InstalledAt time.Time `json:"installed_at"`
+
+	// Latest Whether this is the organization's latest installed version of the app.
+	Latest  *bool      `json:"latest,omitempty"`
+	Listing AppListing `json:"listing"`
+
+	// PendingCount Chats with an update in flight to or from this version.
+	PendingCount *int `json:"pending_count,omitempty"`
+
+	// Signer Who signed an installed app, recorded at install.
+	Signer  *AppInstallSigner `json:"signer,omitempty"`
+	Source  string            `json:"source"`
+	Version string            `json:"version"`
 }
 
 // JSONataPredicate defines model for JSONataPredicate.
@@ -1518,6 +2209,21 @@ type ShareWithOrgRequest struct {
 	OrganizationId string `json:"organization_id"`
 }
 
+// StartUpgradeRequest Starts an update from a plan.
+type StartUpgradeRequest struct {
+	Apply       StartUpgradeRequestApply `json:"apply"`
+	Fingerprint string                   `json:"fingerprint"`
+	PlanId      string                   `json:"plan_id"`
+}
+
+// StartUpgradeRequestApply defines model for StartUpgradeRequest.Apply.
+type StartUpgradeRequestApply string
+
+// StartUpgradeResponse defines model for StartUpgradeResponse.
+type StartUpgradeResponse struct {
+	UpgradeId string `json:"upgrade_id"`
+}
+
 // StateTransformer Represents a transformer to be applied to the state of an agent or guild.
 //
 // Attributes:
@@ -1564,6 +2270,69 @@ type TypeEqualsPredicatePredicateType string
 type UpdateSecretRequest struct {
 	// Value The secret value, base64-encoded (standard encoding).
 	Value string `json:"value"`
+}
+
+// UpgradeAgentChanges The chat's app agents an update keeps, adds and removes, by blueprint name.
+type UpgradeAgentChanges struct {
+	Added   []string         `json:"added"`
+	Changed []AppAgentChange `json:"changed"`
+	Kept    []string         `json:"kept"`
+	Removed []string         `json:"removed"`
+}
+
+// UpgradeConfiguration The launch configuration an update carries over.
+type UpgradeConfiguration struct {
+	CarriedOver []string `json:"carried_over"`
+	Dropped     []string `json:"dropped"`
+
+	// Needed Settings to ask for before the update can run.
+	Needed []string `json:"needed"`
+
+	// Schema The new version's configuration form.
+	Schema *map[string]interface{} `json:"schema,omitempty"`
+	Values map[string]interface{}  `json:"values"`
+}
+
+// UpgradePlanRequest Asks what updating a chat to another version does.
+type UpgradePlanRequest struct {
+	// Configuration Settings to use instead of the carried-over ones.
+	Configuration *map[string]interface{} `json:"configuration,omitempty"`
+
+	// ToVersion Defaults to the organization's latest version.
+	ToVersion *string `json:"to_version,omitempty"`
+}
+
+// UpgradePlanResponse What updating a chat to another version does.
+type UpgradePlanResponse struct {
+	// Access Network and folder access the new version adds or drops.
+	Access AppAccessChanges `json:"access"`
+
+	// Agents The chat's app agents an update keeps, adds and removes, by blueprint name.
+	Agents      UpgradeAgentChanges `json:"agents"`
+	AppId       string              `json:"app_id"`
+	BlueprintId string              `json:"blueprint_id"`
+
+	// Configuration The launch configuration an update carries over.
+	Configuration     UpgradeConfiguration `json:"configuration"`
+	Errors            []string             `json:"errors"`
+	ExpiresAt         time.Time            `json:"expires_at"`
+	Fingerprint       string               `json:"fingerprint"`
+	FromVersion       string               `json:"from_version"`
+	GuildId           string               `json:"guild_id"`
+	NeedsInput        bool                 `json:"needs_input"`
+	PlanId            string               `json:"plan_id"`
+	Ready             bool                 `json:"ready"`
+	ReleaseNotes      *string              `json:"release_notes,omitempty"`
+	Requirements      []LaunchRequirement  `json:"requirements"`
+	RequirementsAdded []string             `json:"requirements_added"`
+	Running           bool                 `json:"running"`
+
+	// Software The packages the two versions' SBOMs list.
+	Software  AppSoftwareChanges `json:"software"`
+	ToVersion string             `json:"to_version"`
+	Trust     AppTrust           `json:"trust"`
+	TrustMode string             `json:"trust_mode"`
+	Warnings  []string           `json:"warnings"`
 }
 
 // ValidationError defines model for ValidationError.
@@ -1643,6 +2412,15 @@ type GetFileForAgentParams struct {
 	Sqldb    *string `form:"sqldb,omitempty" json:"sqldb,omitempty"`
 }
 
+// GetGuildAppParams defines parameters for GetGuildApp.
+type GetGuildAppParams struct {
+	// UserId The caller; updating needs the chat's creator.
+	UserId string `form:"user_id" json:"user_id"`
+
+	// OrgId The chat's organization.
+	OrgId string `form:"org_id" json:"org_id"`
+}
+
 // ListFilesForGuildParams defines parameters for ListFilesForGuild.
 type ListFilesForGuildParams struct {
 	Sqldb *string `form:"sqldb,omitempty" json:"sqldb,omitempty"`
@@ -1667,6 +2445,60 @@ type GetFileForGuildParams struct {
 // RelaunchGuildParams defines parameters for RelaunchGuild.
 type RelaunchGuildParams struct {
 	Sqldb *string `form:"sqldb,omitempty" json:"sqldb,omitempty"`
+}
+
+// StartGuildUpgradeParams defines parameters for StartGuildUpgrade.
+type StartGuildUpgradeParams struct {
+	// UserId The caller; updating needs the chat's creator.
+	UserId string `form:"user_id" json:"user_id"`
+
+	// OrgId The chat's organization.
+	OrgId string `form:"org_id" json:"org_id"`
+}
+
+// PlanGuildUpgradeParams defines parameters for PlanGuildUpgrade.
+type PlanGuildUpgradeParams struct {
+	// UserId The caller; updating needs the chat's creator.
+	UserId string `form:"user_id" json:"user_id"`
+
+	// OrgId The chat's organization.
+	OrgId string `form:"org_id" json:"org_id"`
+}
+
+// ListGuildUpgradesParams defines parameters for ListGuildUpgrades.
+type ListGuildUpgradesParams struct {
+	// UserId The caller; updating needs the chat's creator.
+	UserId string `form:"user_id" json:"user_id"`
+
+	// OrgId The chat's organization.
+	OrgId string `form:"org_id" json:"org_id"`
+}
+
+// CancelGuildUpgradeParams defines parameters for CancelGuildUpgrade.
+type CancelGuildUpgradeParams struct {
+	// UserId The caller; updating needs the chat's creator.
+	UserId string `form:"user_id" json:"user_id"`
+
+	// OrgId The chat's organization.
+	OrgId string `form:"org_id" json:"org_id"`
+}
+
+// GetGuildUpgradeParams defines parameters for GetGuildUpgrade.
+type GetGuildUpgradeParams struct {
+	// UserId The caller; updating needs the chat's creator.
+	UserId string `form:"user_id" json:"user_id"`
+
+	// OrgId The chat's organization.
+	OrgId string `form:"org_id" json:"org_id"`
+}
+
+// ApplyGuildUpgradeParams defines parameters for ApplyGuildUpgrade.
+type ApplyGuildUpgradeParams struct {
+	// UserId The caller; updating needs the chat's creator.
+	UserId string `form:"user_id" json:"user_id"`
+
+	// OrgId The chat's organization.
+	OrgId string `form:"org_id" json:"org_id"`
 }
 
 // GetHistoricalUserMessagesParams defines parameters for GetHistoricalUserMessages.
@@ -1704,6 +2536,18 @@ type GetMessageSchemaByFormatParams struct {
 // GetAgentByClassNameParams defines parameters for GetAgentByClassName.
 type GetAgentByClassNameParams struct {
 	Sqldb *string `form:"sqldb,omitempty" json:"sqldb,omitempty"`
+}
+
+// ListAppsParams defines parameters for ListApps.
+type ListAppsParams struct {
+	// OrganizationId List what this organization has: its own installs and its blueprints for versions other organizations installed.
+	OrganizationId *string `form:"organization_id,omitempty" json:"organization_id,omitempty"`
+}
+
+// UninstallAppParams defines parameters for UninstallApp.
+type UninstallAppParams struct {
+	// OrganizationId Uninstall this organization's copy. Without it, the primary install.
+	OrganizationId *string `form:"organization_id,omitempty" json:"organization_id,omitempty"`
 }
 
 // ListBlueprintsParams defines parameters for ListBlueprints.
@@ -1905,8 +2749,20 @@ type UploadFileForAgentMultipartRequestBody = BodyUploadFileForAgent
 // UploadFileForGuildMultipartRequestBody defines body for UploadFileForGuild for multipart/form-data ContentType.
 type UploadFileForGuildMultipartRequestBody = BodyUploadFileForGuild
 
+// StartGuildUpgradeJSONRequestBody defines body for StartGuildUpgrade for application/json ContentType.
+type StartGuildUpgradeJSONRequestBody = StartUpgradeRequest
+
+// PlanGuildUpgradeJSONRequestBody defines body for PlanGuildUpgrade for application/json ContentType.
+type PlanGuildUpgradeJSONRequestBody = UpgradePlanRequest
+
 // RegisterAgentJSONRequestBody defines body for RegisterAgent for application/json ContentType.
 type RegisterAgentJSONRequestBody = AgentEntryInput
+
+// InstallAppMultipartRequestBody defines body for InstallApp for multipart/form-data ContentType.
+type InstallAppMultipartRequestBody = AppPackageUpload
+
+// InspectAppMultipartRequestBody defines body for InspectApp for multipart/form-data ContentType.
+type InspectAppMultipartRequestBody = AppPackageUpload
 
 // CreateBlueprintJSONRequestBody defines body for CreateBlueprint for application/json ContentType.
 type CreateBlueprintJSONRequestBody = BlueprintCreate
@@ -1955,6 +2811,261 @@ type CreateOrganizationSecretJSONRequestBody = CreateSecretRequest
 
 // UpdateOrganizationSecretJSONRequestBody defines body for UpdateOrganizationSecret for application/json ContentType.
 type UpdateOrganizationSecretJSONRequestBody = UpdateSecretRequest
+
+// Getter for additional properties for AppManifest. Returns the specified
+// element and whether it was found
+func (a AppManifest) Get(fieldName string) (value interface{}, found bool) {
+	if a.AdditionalProperties != nil {
+		value, found = a.AdditionalProperties[fieldName]
+	}
+	return
+}
+
+// Setter for additional properties for AppManifest
+func (a *AppManifest) Set(fieldName string, value interface{}) {
+	if a.AdditionalProperties == nil {
+		a.AdditionalProperties = make(map[string]interface{})
+	}
+	a.AdditionalProperties[fieldName] = value
+}
+
+// Override default JSON handling for AppManifest to handle AdditionalProperties
+func (a *AppManifest) UnmarshalJSON(b []byte) error {
+	object := make(map[string]json.RawMessage)
+	err := json.Unmarshal(b, &object)
+	if err != nil {
+		return err
+	}
+
+	if raw, found := object["blueprint"]; found {
+		err = json.Unmarshal(raw, &a.Blueprint)
+		if err != nil {
+			return fmt.Errorf("error reading 'blueprint': %w", err)
+		}
+		delete(object, "blueprint")
+	}
+
+	if raw, found := object["built_with"]; found {
+		err = json.Unmarshal(raw, &a.BuiltWith)
+		if err != nil {
+			return fmt.Errorf("error reading 'built_with': %w", err)
+		}
+		delete(object, "built_with")
+	}
+
+	if raw, found := object["engines"]; found {
+		err = json.Unmarshal(raw, &a.Engines)
+		if err != nil {
+			return fmt.Errorf("error reading 'engines': %w", err)
+		}
+		delete(object, "engines")
+	}
+
+	if raw, found := object["files"]; found {
+		err = json.Unmarshal(raw, &a.Files)
+		if err != nil {
+			return fmt.Errorf("error reading 'files': %w", err)
+		}
+		delete(object, "files")
+	}
+
+	if raw, found := object["id"]; found {
+		err = json.Unmarshal(raw, &a.Id)
+		if err != nil {
+			return fmt.Errorf("error reading 'id': %w", err)
+		}
+		delete(object, "id")
+	}
+
+	if raw, found := object["license"]; found {
+		err = json.Unmarshal(raw, &a.License)
+		if err != nil {
+			return fmt.Errorf("error reading 'license': %w", err)
+		}
+		delete(object, "license")
+	}
+
+	if raw, found := object["listing"]; found {
+		err = json.Unmarshal(raw, &a.Listing)
+		if err != nil {
+			return fmt.Errorf("error reading 'listing': %w", err)
+		}
+		delete(object, "listing")
+	}
+
+	if raw, found := object["locks"]; found {
+		err = json.Unmarshal(raw, &a.Locks)
+		if err != nil {
+			return fmt.Errorf("error reading 'locks': %w", err)
+		}
+		delete(object, "locks")
+	}
+
+	if raw, found := object["publisher"]; found {
+		err = json.Unmarshal(raw, &a.Publisher)
+		if err != nil {
+			return fmt.Errorf("error reading 'publisher': %w", err)
+		}
+		delete(object, "publisher")
+	}
+
+	if raw, found := object["requirements"]; found {
+		err = json.Unmarshal(raw, &a.Requirements)
+		if err != nil {
+			return fmt.Errorf("error reading 'requirements': %w", err)
+		}
+		delete(object, "requirements")
+	}
+
+	if raw, found := object["requires"]; found {
+		err = json.Unmarshal(raw, &a.Requires)
+		if err != nil {
+			return fmt.Errorf("error reading 'requires': %w", err)
+		}
+		delete(object, "requires")
+	}
+
+	if raw, found := object["sbom"]; found {
+		err = json.Unmarshal(raw, &a.Sbom)
+		if err != nil {
+			return fmt.Errorf("error reading 'sbom': %w", err)
+		}
+		delete(object, "sbom")
+	}
+
+	if raw, found := object["schema"]; found {
+		err = json.Unmarshal(raw, &a.Schema)
+		if err != nil {
+			return fmt.Errorf("error reading 'schema': %w", err)
+		}
+		delete(object, "schema")
+	}
+
+	if raw, found := object["version"]; found {
+		err = json.Unmarshal(raw, &a.Version)
+		if err != nil {
+			return fmt.Errorf("error reading 'version': %w", err)
+		}
+		delete(object, "version")
+	}
+
+	if len(object) != 0 {
+		a.AdditionalProperties = make(map[string]interface{})
+		for fieldName, fieldBuf := range object {
+			var fieldVal interface{}
+			err := json.Unmarshal(fieldBuf, &fieldVal)
+			if err != nil {
+				return fmt.Errorf("error unmarshaling field %s: %w", fieldName, err)
+			}
+			a.AdditionalProperties[fieldName] = fieldVal
+		}
+	}
+	return nil
+}
+
+// Override default JSON handling for AppManifest to handle AdditionalProperties
+func (a AppManifest) MarshalJSON() ([]byte, error) {
+	var err error
+	object := make(map[string]json.RawMessage)
+
+	if a.Blueprint != nil {
+		object["blueprint"], err = json.Marshal(a.Blueprint)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'blueprint': %w", err)
+		}
+	}
+
+	if a.BuiltWith != nil {
+		object["built_with"], err = json.Marshal(a.BuiltWith)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'built_with': %w", err)
+		}
+	}
+
+	if a.Engines != nil {
+		object["engines"], err = json.Marshal(a.Engines)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'engines': %w", err)
+		}
+	}
+
+	if a.Files != nil {
+		object["files"], err = json.Marshal(a.Files)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'files': %w", err)
+		}
+	}
+
+	object["id"], err = json.Marshal(a.Id)
+	if err != nil {
+		return nil, fmt.Errorf("error marshaling 'id': %w", err)
+	}
+
+	if a.License != nil {
+		object["license"], err = json.Marshal(a.License)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'license': %w", err)
+		}
+	}
+
+	object["listing"], err = json.Marshal(a.Listing)
+	if err != nil {
+		return nil, fmt.Errorf("error marshaling 'listing': %w", err)
+	}
+
+	if a.Locks != nil {
+		object["locks"], err = json.Marshal(a.Locks)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'locks': %w", err)
+		}
+	}
+
+	if a.Publisher != nil {
+		object["publisher"], err = json.Marshal(a.Publisher)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'publisher': %w", err)
+		}
+	}
+
+	if a.Requirements != nil {
+		object["requirements"], err = json.Marshal(a.Requirements)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'requirements': %w", err)
+		}
+	}
+
+	if a.Requires != nil {
+		object["requires"], err = json.Marshal(a.Requires)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'requires': %w", err)
+		}
+	}
+
+	if a.Sbom != nil {
+		object["sbom"], err = json.Marshal(a.Sbom)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'sbom': %w", err)
+		}
+	}
+
+	object["schema"], err = json.Marshal(a.Schema)
+	if err != nil {
+		return nil, fmt.Errorf("error marshaling 'schema': %w", err)
+	}
+
+	object["version"], err = json.Marshal(a.Version)
+	if err != nil {
+		return nil, fmt.Errorf("error marshaling 'version': %w", err)
+	}
+
+	for fieldName, field := range a.AdditionalProperties {
+		object[fieldName], err = json.Marshal(field)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling '%s': %w", fieldName, err)
+		}
+	}
+	return json.Marshal(object)
+}
 
 // AsJSONataPredicate returns the union data inside the AgentSpecInput_Predicates_AdditionalProperties as a JSONataPredicate
 func (t AgentSpecInput_Predicates_AdditionalProperties) AsJSONataPredicate() (JSONataPredicate, error) {
@@ -2669,6 +3780,9 @@ type ServerInterface interface {
 	// GetFileForAgent Get File For Agent
 	// (GET /api/guilds/{guild_id}/agents/{agent_id}/files/{filename})
 	GetFileForAgent(c *gin.Context, guildId string, agentId string, filename string, params GetFileForAgentParams)
+	// GetGuildApp Get Guild App Version
+	// (GET /api/guilds/{guild_id}/app)
+	GetGuildApp(c *gin.Context, guildId string, params GetGuildAppParams)
 	// ListFilesForGuild List Files For Guild
 	// (GET /api/guilds/{guild_id}/files/)
 	ListFilesForGuild(c *gin.Context, guildId string, params ListFilesForGuildParams)
@@ -2684,6 +3798,27 @@ type ServerInterface interface {
 	// RelaunchGuild Relaunch Guild
 	// (POST /api/guilds/{guild_id}/relaunch)
 	RelaunchGuild(c *gin.Context, guildId string, params RelaunchGuildParams)
+	// GetGuildSBOM Get Guild Runtime SBOM
+	// (GET /api/guilds/{guild_id}/sbom)
+	GetGuildSBOM(c *gin.Context, guildId string)
+	// StartGuildUpgrade Start Guild Upgrade
+	// (POST /api/guilds/{guild_id}/upgrade)
+	StartGuildUpgrade(c *gin.Context, guildId string, params StartGuildUpgradeParams)
+	// PlanGuildUpgrade Plan Guild Upgrade
+	// (POST /api/guilds/{guild_id}/upgrade/plan)
+	PlanGuildUpgrade(c *gin.Context, guildId string, params PlanGuildUpgradeParams)
+	// ListGuildUpgrades List Guild Upgrades
+	// (GET /api/guilds/{guild_id}/upgrades)
+	ListGuildUpgrades(c *gin.Context, guildId string, params ListGuildUpgradesParams)
+	// CancelGuildUpgrade Cancel Guild Upgrade
+	// (DELETE /api/guilds/{guild_id}/upgrades/{upgrade_id})
+	CancelGuildUpgrade(c *gin.Context, guildId string, upgradeId string, params CancelGuildUpgradeParams)
+	// GetGuildUpgrade Get Guild Upgrade
+	// (GET /api/guilds/{guild_id}/upgrades/{upgrade_id})
+	GetGuildUpgrade(c *gin.Context, guildId string, upgradeId string, params GetGuildUpgradeParams)
+	// ApplyGuildUpgrade Apply Guild Upgrade Now
+	// (POST /api/guilds/{guild_id}/upgrades/{upgrade_id}/apply)
+	ApplyGuildUpgrade(c *gin.Context, guildId string, upgradeId string, params ApplyGuildUpgradeParams)
 	// GetHistoricalUserMessages Get Historical User Notifications
 	// (GET /api/guilds/{guild_id}/{user_id}/messages)
 	GetHistoricalUserMessages(c *gin.Context, guildId string, userId string, params GetHistoricalUserMessagesParams)
@@ -2708,6 +3843,18 @@ type ServerInterface interface {
 	// GetAgentByClassName Get Agent
 	// (GET /catalog/agents/{class_name})
 	GetAgentByClassName(c *gin.Context, className string, params GetAgentByClassNameParams)
+	// ListApps List Installed Apps
+	// (GET /catalog/apps)
+	ListApps(c *gin.Context, params ListAppsParams)
+	// InstallApp Install App Package
+	// (POST /catalog/apps)
+	InstallApp(c *gin.Context)
+	// InspectApp Inspect App Package
+	// (POST /catalog/apps/inspect)
+	InspectApp(c *gin.Context)
+	// UninstallApp Uninstall App
+	// (DELETE /catalog/apps/{app_id}/{version})
+	UninstallApp(c *gin.Context, appId string, version string, params UninstallAppParams)
 	// ListBlueprints List Blueprints
 	// (GET /catalog/blueprints/)
 	ListBlueprints(c *gin.Context, params ListBlueprintsParams)
@@ -2717,6 +3864,9 @@ type ServerInterface interface {
 	// GetBlueprintById Get Blueprint
 	// (GET /catalog/blueprints/{blueprint_id})
 	GetBlueprintById(c *gin.Context, blueprintId string, params GetBlueprintByIdParams)
+	// ExportBlueprint Export Blueprint As App Package
+	// (GET /catalog/blueprints/{blueprint_id}/export)
+	ExportBlueprint(c *gin.Context, blueprintId string)
 	// LaunchGuildFromBlueprint Launch Guild From Blueprint
 	// (POST /catalog/blueprints/{blueprint_id}/guilds)
 	LaunchGuildFromBlueprint(c *gin.Context, blueprintId string, params LaunchGuildFromBlueprintParams)
@@ -3380,6 +4530,50 @@ func (siw *ServerInterfaceWrapper) GetFileForAgent(c *gin.Context) {
 	siw.Handler.GetFileForAgent(c, guildId, agentId, filename, params)
 }
 
+// GetGuildApp operation middleware
+func (siw *ServerInterfaceWrapper) GetGuildApp(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "guild_id" -------------
+	var guildId string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "guild_id", c.Param("guild_id"), &guildId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter guild_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params GetGuildAppParams
+
+	// ------------- Required query parameter "user_id" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, true, "user_id", c.Request.URL.Query(), &params.UserId, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter user_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// ------------- Required query parameter "org_id" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, true, "org_id", c.Request.URL.Query(), &params.OrgId, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter org_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.GetGuildApp(c, guildId, params)
+}
+
 // ListFilesForGuild operation middleware
 func (siw *ServerInterfaceWrapper) ListFilesForGuild(c *gin.Context) {
 
@@ -3584,6 +4778,322 @@ func (siw *ServerInterfaceWrapper) RelaunchGuild(c *gin.Context) {
 	}
 
 	siw.Handler.RelaunchGuild(c, guildId, params)
+}
+
+// GetGuildSBOM operation middleware
+func (siw *ServerInterfaceWrapper) GetGuildSBOM(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "guild_id" -------------
+	var guildId string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "guild_id", c.Param("guild_id"), &guildId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter guild_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.GetGuildSBOM(c, guildId)
+}
+
+// StartGuildUpgrade operation middleware
+func (siw *ServerInterfaceWrapper) StartGuildUpgrade(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "guild_id" -------------
+	var guildId string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "guild_id", c.Param("guild_id"), &guildId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter guild_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params StartGuildUpgradeParams
+
+	// ------------- Required query parameter "user_id" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, true, "user_id", c.Request.URL.Query(), &params.UserId, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter user_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// ------------- Required query parameter "org_id" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, true, "org_id", c.Request.URL.Query(), &params.OrgId, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter org_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.StartGuildUpgrade(c, guildId, params)
+}
+
+// PlanGuildUpgrade operation middleware
+func (siw *ServerInterfaceWrapper) PlanGuildUpgrade(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "guild_id" -------------
+	var guildId string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "guild_id", c.Param("guild_id"), &guildId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter guild_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params PlanGuildUpgradeParams
+
+	// ------------- Required query parameter "user_id" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, true, "user_id", c.Request.URL.Query(), &params.UserId, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter user_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// ------------- Required query parameter "org_id" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, true, "org_id", c.Request.URL.Query(), &params.OrgId, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter org_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.PlanGuildUpgrade(c, guildId, params)
+}
+
+// ListGuildUpgrades operation middleware
+func (siw *ServerInterfaceWrapper) ListGuildUpgrades(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "guild_id" -------------
+	var guildId string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "guild_id", c.Param("guild_id"), &guildId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter guild_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params ListGuildUpgradesParams
+
+	// ------------- Required query parameter "user_id" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, true, "user_id", c.Request.URL.Query(), &params.UserId, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter user_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// ------------- Required query parameter "org_id" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, true, "org_id", c.Request.URL.Query(), &params.OrgId, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter org_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.ListGuildUpgrades(c, guildId, params)
+}
+
+// CancelGuildUpgrade operation middleware
+func (siw *ServerInterfaceWrapper) CancelGuildUpgrade(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "guild_id" -------------
+	var guildId string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "guild_id", c.Param("guild_id"), &guildId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter guild_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// ------------- Path parameter "upgrade_id" -------------
+	var upgradeId string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "upgrade_id", c.Param("upgrade_id"), &upgradeId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter upgrade_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params CancelGuildUpgradeParams
+
+	// ------------- Required query parameter "user_id" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, true, "user_id", c.Request.URL.Query(), &params.UserId, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter user_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// ------------- Required query parameter "org_id" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, true, "org_id", c.Request.URL.Query(), &params.OrgId, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter org_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.CancelGuildUpgrade(c, guildId, upgradeId, params)
+}
+
+// GetGuildUpgrade operation middleware
+func (siw *ServerInterfaceWrapper) GetGuildUpgrade(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "guild_id" -------------
+	var guildId string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "guild_id", c.Param("guild_id"), &guildId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter guild_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// ------------- Path parameter "upgrade_id" -------------
+	var upgradeId string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "upgrade_id", c.Param("upgrade_id"), &upgradeId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter upgrade_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params GetGuildUpgradeParams
+
+	// ------------- Required query parameter "user_id" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, true, "user_id", c.Request.URL.Query(), &params.UserId, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter user_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// ------------- Required query parameter "org_id" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, true, "org_id", c.Request.URL.Query(), &params.OrgId, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter org_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.GetGuildUpgrade(c, guildId, upgradeId, params)
+}
+
+// ApplyGuildUpgrade operation middleware
+func (siw *ServerInterfaceWrapper) ApplyGuildUpgrade(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "guild_id" -------------
+	var guildId string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "guild_id", c.Param("guild_id"), &guildId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter guild_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// ------------- Path parameter "upgrade_id" -------------
+	var upgradeId string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "upgrade_id", c.Param("upgrade_id"), &upgradeId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter upgrade_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params ApplyGuildUpgradeParams
+
+	// ------------- Required query parameter "user_id" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, true, "user_id", c.Request.URL.Query(), &params.UserId, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter user_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// ------------- Required query parameter "org_id" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, true, "org_id", c.Request.URL.Query(), &params.OrgId, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter org_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.ApplyGuildUpgrade(c, guildId, upgradeId, params)
 }
 
 // GetHistoricalUserMessages operation middleware
@@ -3831,6 +5341,104 @@ func (siw *ServerInterfaceWrapper) GetAgentByClassName(c *gin.Context) {
 	siw.Handler.GetAgentByClassName(c, className, params)
 }
 
+// ListApps operation middleware
+func (siw *ServerInterfaceWrapper) ListApps(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params ListAppsParams
+
+	// ------------- Optional query parameter "organization_id" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "organization_id", c.Request.URL.Query(), &params.OrganizationId, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter organization_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.ListApps(c, params)
+}
+
+// InstallApp operation middleware
+func (siw *ServerInterfaceWrapper) InstallApp(c *gin.Context) {
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.InstallApp(c)
+}
+
+// InspectApp operation middleware
+func (siw *ServerInterfaceWrapper) InspectApp(c *gin.Context) {
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.InspectApp(c)
+}
+
+// UninstallApp operation middleware
+func (siw *ServerInterfaceWrapper) UninstallApp(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "app_id" -------------
+	var appId string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "app_id", c.Param("app_id"), &appId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter app_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// ------------- Path parameter "version" -------------
+	var version string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "version", c.Param("version"), &version, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter version: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params UninstallAppParams
+
+	// ------------- Optional query parameter "organization_id" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "organization_id", c.Request.URL.Query(), &params.OrganizationId, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter organization_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.UninstallApp(c, appId, version, params)
+}
+
 // ListBlueprints operation middleware
 func (siw *ServerInterfaceWrapper) ListBlueprints(c *gin.Context) {
 
@@ -3919,6 +5527,31 @@ func (siw *ServerInterfaceWrapper) GetBlueprintById(c *gin.Context) {
 	}
 
 	siw.Handler.GetBlueprintById(c, blueprintId, params)
+}
+
+// ExportBlueprint operation middleware
+func (siw *ServerInterfaceWrapper) ExportBlueprint(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "blueprint_id" -------------
+	var blueprintId string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "blueprint_id", c.Param("blueprint_id"), &blueprintId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter blueprint_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.ExportBlueprint(c, blueprintId)
 }
 
 // LaunchGuildFromBlueprint operation middleware
@@ -5607,11 +7240,19 @@ func RegisterHandlersWithOptions(router gin.IRouter, si ServerInterface, options
 	router.POST(options.BaseURL+"/api/guilds/:guild_id/agents/:agent_id/files/", wrapper.UploadFileForAgent)
 	router.DELETE(options.BaseURL+"/api/guilds/:guild_id/agents/:agent_id/files/:filename", wrapper.DeleteAgentFile)
 	router.GET(options.BaseURL+"/api/guilds/:guild_id/agents/:agent_id/files/:filename", wrapper.GetFileForAgent)
+	router.GET(options.BaseURL+"/api/guilds/:guild_id/app", wrapper.GetGuildApp)
 	router.GET(options.BaseURL+"/api/guilds/:guild_id/files/", wrapper.ListFilesForGuild)
 	router.POST(options.BaseURL+"/api/guilds/:guild_id/files/", wrapper.UploadFileForGuild)
 	router.DELETE(options.BaseURL+"/api/guilds/:guild_id/files/:filename", wrapper.DeleteGuildFile)
 	router.GET(options.BaseURL+"/api/guilds/:guild_id/files/:filename", wrapper.GetFileForGuild)
 	router.POST(options.BaseURL+"/api/guilds/:guild_id/relaunch", wrapper.RelaunchGuild)
+	router.GET(options.BaseURL+"/api/guilds/:guild_id/sbom", wrapper.GetGuildSBOM)
+	router.POST(options.BaseURL+"/api/guilds/:guild_id/upgrade", wrapper.StartGuildUpgrade)
+	router.POST(options.BaseURL+"/api/guilds/:guild_id/upgrade/plan", wrapper.PlanGuildUpgrade)
+	router.GET(options.BaseURL+"/api/guilds/:guild_id/upgrades", wrapper.ListGuildUpgrades)
+	router.DELETE(options.BaseURL+"/api/guilds/:guild_id/upgrades/:upgrade_id", wrapper.CancelGuildUpgrade)
+	router.GET(options.BaseURL+"/api/guilds/:guild_id/upgrades/:upgrade_id", wrapper.GetGuildUpgrade)
+	router.POST(options.BaseURL+"/api/guilds/:guild_id/upgrades/:upgrade_id/apply", wrapper.ApplyGuildUpgrade)
 	router.GET(options.BaseURL+"/api/guilds/:guild_id/:user_id/messages", wrapper.GetHistoricalUserMessages)
 	router.GET(options.BaseURL+"/api/registry/agents/", wrapper.GetAgentsByClass)
 	router.GET(options.BaseURL+"/api/registry/message_schema/", wrapper.GetMessageSchemaByClass)
@@ -5620,9 +7261,14 @@ func RegisterHandlersWithOptions(router gin.IRouter, si ServerInterface, options
 	router.POST(options.BaseURL+"/catalog/agents", wrapper.RegisterAgent)
 	router.GET(options.BaseURL+"/catalog/agents/message_schema/", wrapper.GetMessageSchemaByFormat)
 	router.GET(options.BaseURL+"/catalog/agents/:class_name", wrapper.GetAgentByClassName)
+	router.GET(options.BaseURL+"/catalog/apps", wrapper.ListApps)
+	router.POST(options.BaseURL+"/catalog/apps", wrapper.InstallApp)
+	router.POST(options.BaseURL+"/catalog/apps/inspect", wrapper.InspectApp)
+	router.DELETE(options.BaseURL+"/catalog/apps/:app_id/:version", wrapper.UninstallApp)
 	router.GET(options.BaseURL+"/catalog/blueprints/", wrapper.ListBlueprints)
 	router.POST(options.BaseURL+"/catalog/blueprints/", wrapper.CreateBlueprint)
 	router.GET(options.BaseURL+"/catalog/blueprints/:blueprint_id", wrapper.GetBlueprintById)
+	router.GET(options.BaseURL+"/catalog/blueprints/:blueprint_id/export", wrapper.ExportBlueprint)
 	router.POST(options.BaseURL+"/catalog/blueprints/:blueprint_id/guilds", wrapper.LaunchGuildFromBlueprint)
 	router.POST(options.BaseURL+"/catalog/blueprints/:blueprint_id/guilds/preflight", wrapper.PreflightGuildFromBlueprint)
 	router.POST(options.BaseURL+"/catalog/blueprints/:blueprint_id/guilds/preparations", wrapper.CreateLaunchPreparation)

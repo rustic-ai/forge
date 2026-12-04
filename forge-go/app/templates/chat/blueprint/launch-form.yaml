@@ -1,0 +1,41 @@
+# The form shown when the app is launched. Fields with x-rustic-profile pick a
+# dependency profile (a model, file storage) and bind it to an agent.
+type: object
+required: [assistant_llm, assistant_filesystem, system_prompt]
+properties:
+  assistant_llm:
+    type: string
+    title: Model
+    default: llm
+    x-rustic-profile:
+      selection: single
+      required_type: rustic_ai.core.guild.agent_ext.depends.llm.llm.LLM
+      filters:
+        capabilities: [chat]
+      target:
+        kind: agent_dependency
+        agent_id: assistant
+        dependency_key: llm
+  assistant_filesystem:
+    type: string
+    title: File storage
+    default: filesystem
+    x-rustic-profile:
+      selection: single
+      required_type: fsspec.implementations.dirfs.DirFileSystem
+      filters:
+        capabilities: [filesystem]
+      target:
+        kind: agent_dependency
+        agent_id: assistant
+        dependency_key: filesystem
+  system_prompt:
+    type: string
+    title: Instructions
+    description: How the assistant should behave.
+    default: !code ../prompts/system.md
+    minLength: 1
+    maxLength: 8000
+    x-rustic-field:
+      advanced: true
+      multiline: true

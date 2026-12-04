@@ -16,6 +16,7 @@ import (
 	"github.com/rustic-ai/forge/forge-go/control"
 	"github.com/rustic-ai/forge/forge-go/guild"
 	"github.com/rustic-ai/forge/forge-go/guild/store"
+	"github.com/rustic-ai/forge/forge-go/lockedenv"
 	"github.com/rustic-ai/forge/forge-go/protocol"
 	"github.com/rustic-ai/forge/forge-go/registry"
 	"github.com/rustic-ai/forge/forge-go/scheduler"
@@ -125,6 +126,9 @@ func (s *Server) handleCreateLaunchPreparation() http.HandlerFunc {
 			}
 			return
 		}
+		if replySupersededBlueprint(w, s.store, blueprint.ID) {
+			return
+		}
 		allowed, err := canLaunchBlueprint(s.store, blueprint, req.UserID, req.OrgID)
 		if err != nil || !allowed {
 			ReplyError(w, http.StatusForbidden, "Insufficient permissions to prepare launch")
@@ -202,7 +206,7 @@ func (s *Server) createPreparationRecord(blueprintID string, req LaunchGuildFrom
 			}
 			return nil, false, &launchPreparationSetupError{code: "prepared_node_unavailable", err: scheduleErr}
 		}
-		entry, lookupErr := reg.Lookup(agentSpec.ClassName)
+		entry, lookupErr := reg.LookupFor(agentSpec.ClassName, agentSpec.App())
 		if lookupErr != nil {
 			scheduler.GlobalNodeRegistry.DeallocateCapacity(nodeID, scheduler.RequestedCapacity(agentSpec))
 			for _, value := range agents {
@@ -211,7 +215,10 @@ func (s *Server) createPreparationRecord(blueprintID string, req LaunchGuildFrom
 			return nil, false, lookupErr
 		}
 		key := ""
-		if entry.Runtime == registry.RuntimeUVX {
+		if entry.Runtime == registry.RuntimeUVX && agentSpec.ForgeLock != nil {
+			// Locked agents share an environment per lock, not per requirement list.
+			key = nodeID + ":locked:" + lockedenv.Key(agentSpec.ForgeLock, registry.AgentRequirements(entry, agentSpec.ForgeExtraDeps)...)
+		} else if entry.Runtime == registry.RuntimeUVX {
 			requirements := registry.DependencyRequirements(entry, agentSpec.ForgeExtraDeps)
 			sort.Strings(requirements)
 			sum := sha256.Sum256([]byte(strings.Join(requirements, "\x00")))

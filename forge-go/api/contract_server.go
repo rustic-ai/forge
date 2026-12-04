@@ -395,3 +395,57 @@ func (s *Server) DisconnectOAuthProvider(c *gin.Context, orgID, providerID strin
 	}
 	s.dispatch(c, s.handleOAuthDisconnect(), map[string]string{"org_id": orgID, "provider_id": providerID})
 }
+
+func (s *Server) InspectApp(c *gin.Context) {
+	s.dispatch(c, sameSiteOnly(s.handleInspectApp()), nil)
+}
+
+func (s *Server) InstallApp(c *gin.Context) {
+	s.dispatch(c, sameSiteOnly(s.handleInstallApp()), nil)
+}
+
+// ListApps reads organization_id from the request itself.
+func (s *Server) ListApps(c *gin.Context, _ contract.ListAppsParams) {
+	s.dispatch(c, s.handleListApps(), nil)
+}
+
+// UninstallApp reads organization_id from the request itself.
+func (s *Server) UninstallApp(c *gin.Context, appID string, version string, _ contract.UninstallAppParams) {
+	s.dispatch(c, sameSiteOnly(s.handleUninstallApp()), map[string]string{"app_id": appID, "version": version})
+}
+
+func (s *Server) ExportBlueprint(c *gin.Context, blueprintID string) {
+	s.dispatch(c, s.handleExportBlueprint(), map[string]string{"id": blueprintID})
+}
+
+func (s *Server) GetGuildSBOM(c *gin.Context, guildID string) {
+	s.dispatch(c, s.HandleGuildSBOM, map[string]string{"id": guildID})
+}
+
+func (s *Server) GetGuildApp(c *gin.Context, guildID string, _ contract.GetGuildAppParams) {
+	s.dispatch(c, s.HandleGetGuildApp, map[string]string{"id": guildID})
+}
+
+func (s *Server) PlanGuildUpgrade(c *gin.Context, guildID string, _ contract.PlanGuildUpgradeParams) {
+	s.dispatch(c, sameSiteOnly(s.HandlePlanGuildUpgrade), map[string]string{"id": guildID})
+}
+
+func (s *Server) StartGuildUpgrade(c *gin.Context, guildID string, _ contract.StartGuildUpgradeParams) {
+	s.dispatch(c, sameSiteOnly(s.HandleStartGuildUpgrade), map[string]string{"id": guildID})
+}
+
+func (s *Server) ListGuildUpgrades(c *gin.Context, guildID string, _ contract.ListGuildUpgradesParams) {
+	s.dispatch(c, s.HandleListGuildUpgrades, map[string]string{"id": guildID})
+}
+
+func (s *Server) GetGuildUpgrade(c *gin.Context, guildID, upgradeID string, _ contract.GetGuildUpgradeParams) {
+	s.dispatch(c, s.HandleGetGuildUpgrade, map[string]string{"id": guildID, "upgrade_id": upgradeID})
+}
+
+func (s *Server) CancelGuildUpgrade(c *gin.Context, guildID, upgradeID string, _ contract.CancelGuildUpgradeParams) {
+	s.dispatch(c, sameSiteOnly(s.HandleCancelGuildUpgrade), map[string]string{"id": guildID, "upgrade_id": upgradeID})
+}
+
+func (s *Server) ApplyGuildUpgrade(c *gin.Context, guildID, upgradeID string, _ contract.ApplyGuildUpgradeParams) {
+	s.dispatch(c, sameSiteOnly(s.HandleApplyGuildUpgrade), map[string]string{"id": guildID, "upgrade_id": upgradeID})
+}
