@@ -282,3 +282,25 @@ func (c *Client) FetchImage(ctx context.Context, imageURL string) ([]byte, strin
 	}
 	return data, contentType, nil
 }
+
+// Get fetches a URL of at most limit bytes (redirects to any https host, at
+// most 5), for store exports: release listings and packages whose digest
+// isn't known yet.
+func (c *Client) Get(ctx context.Context, rawURL string, header http.Header, limit int64) ([]byte, error) {
+	resp, err := c.get(ctx, c.httpClient(packageTimeout, packageRedirect, false), rawURL, header)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("%s answered %s", resp.Request.URL.Host, resp.Status)
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > limit {
+		return nil, fmt.Errorf("%s is larger than %d bytes", resp.Request.URL.Redacted(), limit)
+	}
+	return data, nil
+}
