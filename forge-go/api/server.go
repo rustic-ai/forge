@@ -48,7 +48,9 @@ type Server struct {
 	// upgradeOwner names this server when it claims a chat update.
 	upgradeOwner string
 	// upgradeTimings overrides defaultUpgradeTimings in tests.
-	upgradeTimings     *upgradeTimings
+	upgradeTimings *upgradeTimings
+	// appStoreService is created on first use (see appStores).
+	appStoreService    *appStoreService
 	configurationError error
 	dataDir            string
 	maxFileUploadBytes int64
@@ -237,6 +239,7 @@ func (s *Server) Start(ctx context.Context) error {
 	// Settle chat updates a stopped server left half done.
 	if s.store != nil {
 		s.StartAppUpgradeRecovery(ctx)
+		s.StartAppStoreRefresh(ctx)
 	}
 
 	errChan := make(chan error, 1)

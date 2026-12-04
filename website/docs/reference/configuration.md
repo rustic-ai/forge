@@ -190,6 +190,14 @@ Full detail on the secret chain, OAuth PKCE flow, and keychain bridging is in [S
 | `FORGE_STATIC_AGENTS_JSON` | — | Static agent list JSON, used in constrained/manager-driven deployments. |
 | `FORGE_STATIC_GUILD_ID` | — | Pins operations to a single static guild ID. |
 
+### App stores
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `FORGE_DEFAULT_STORES` | — | Comma-separated store URLs every organization starts with. Forge adds each one the first time it lists an organization's stores; a store an organization removes stays removed. |
+| `FORGE_APP_STORE_REFRESH` | `6h` | How often Forge refreshes store catalogs (a Go duration). `0` refreshes only when asked. |
+| `FORGE_APP_STORE_ALLOW_LOCAL` | — | Set to `1` to allow stores, packages and icons on loopback, private and link-local addresses, and plain `http` to them: for a store on an internal network, and for tests. Without it they are refused, after DNS resolution. |
+
 ### Devx / runtime
 
 | Variable | Default | Purpose |

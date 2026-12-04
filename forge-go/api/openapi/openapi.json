@@ -1,6 +1,325 @@
 {
   "components": {
     "schemas": {
+      "AppStoreRef": {
+        "type": "object",
+        "title": "AppStoreRef",
+        "required": [
+          "id",
+          "name",
+          "url"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          }
+        }
+      },
+      "AppStore": {
+        "type": "object",
+        "title": "AppStore",
+        "required": [
+          "id",
+          "url",
+          "name",
+          "default",
+          "added_at",
+          "app_count",
+          "warnings"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string",
+            "description": "The catalog's URL."
+          },
+          "name": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "homepage": {
+            "type": "string"
+          },
+          "default": {
+            "type": "boolean",
+            "description": "Added from FORGE_DEFAULT_STORES."
+          },
+          "added_by": {
+            "type": "string"
+          },
+          "added_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "fetched_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "The last successful fetch."
+          },
+          "checked_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "The last attempt."
+          },
+          "last_error": {
+            "type": "string",
+            "description": "Why the last attempt failed; the last good catalog is kept."
+          },
+          "app_count": {
+            "type": "integer"
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Catalog entries Forge skipped."
+          }
+        }
+      },
+      "AppStoreRequires": {
+        "type": "object",
+        "title": "AppStoreRequires",
+        "required": [
+          "secrets",
+          "oauth"
+        ],
+        "properties": {
+          "secrets": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "oauth": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "AppStoreSigner": {
+        "type": "object",
+        "title": "AppStoreSigner",
+        "description": "A signature as the store's exporter saw it. Informational: Forge checks the package's signatures itself.",
+        "required": [
+          "type"
+        ],
+        "properties": {
+          "type": {
+            "type": "string"
+          },
+          "display": {
+            "type": "string"
+          },
+          "issuer": {
+            "type": "string"
+          },
+          "subject": {
+            "type": "string"
+          },
+          "source_repository": {
+            "type": "string"
+          },
+          "source_ref": {
+            "type": "string"
+          },
+          "key_id": {
+            "type": "string"
+          },
+          "publisher": {
+            "type": "string"
+          }
+        }
+      },
+      "AppStoreVersion": {
+        "type": "object",
+        "title": "AppStoreVersion",
+        "required": [
+          "version",
+          "size",
+          "signed_by",
+          "compatible"
+        ],
+        "properties": {
+          "version": {
+            "type": "string"
+          },
+          "size": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "released_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "release_notes": {
+            "type": "string"
+          },
+          "requires": {
+            "$ref": "#/components/schemas/AppStoreRequires"
+          },
+          "signed_by": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AppStoreSigner"
+            }
+          },
+          "yanked": {
+            "type": "string",
+            "description": "Why the store withdrew this version."
+          },
+          "compatible": {
+            "type": "boolean",
+            "description": "False when the version needs another Forge."
+          }
+        }
+      },
+      "AppStoreListing": {
+        "type": "object",
+        "title": "AppStoreListing",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "tagline": {
+            "type": "string"
+          },
+          "short_description": {
+            "type": "string"
+          },
+          "category": {
+            "type": "string"
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "icon": {
+            "type": "string",
+            "description": "A Forge path that proxies the store's icon."
+          }
+        }
+      },
+      "AppStoreOffer": {
+        "type": "object",
+        "title": "AppStoreOffer",
+        "required": [
+          "store",
+          "versions"
+        ],
+        "properties": {
+          "store": {
+            "$ref": "#/components/schemas/AppStoreRef"
+          },
+          "publisher": {
+            "type": "string"
+          },
+          "page": {
+            "type": "string",
+            "description": "The app's page on the store's website."
+          },
+          "versions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AppStoreVersion"
+            }
+          },
+          "newest": {
+            "type": "string",
+            "description": "The newest version this Forge can install."
+          }
+        }
+      },
+      "AppStoreApp": {
+        "type": "object",
+        "title": "AppStoreApp",
+        "required": [
+          "app_id",
+          "listing",
+          "stores",
+          "update_available"
+        ],
+        "properties": {
+          "app_id": {
+            "type": "string"
+          },
+          "listing": {
+            "$ref": "#/components/schemas/AppStoreListing"
+          },
+          "stores": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AppStoreOffer"
+            }
+          },
+          "newest": {
+            "type": "string"
+          },
+          "newest_store": {
+            "type": "string",
+            "description": "The id of the store offering the newest version."
+          },
+          "installed_version": {
+            "type": "string",
+            "description": "The organization's highest installed version."
+          },
+          "update_available": {
+            "type": "boolean"
+          },
+          "installed_yanked": {
+            "type": "string",
+            "description": "Why a store withdrew the installed version."
+          }
+        }
+      },
+      "AddAppStoreRequest": {
+        "type": "object",
+        "title": "AddAppStoreRequest",
+        "required": [
+          "url"
+        ],
+        "properties": {
+          "url": {
+            "type": "string",
+            "description": "The store's site or catalog URL. rustic-store.json is added when the URL doesn't end in .json."
+          },
+          "user_id": {
+            "type": "string"
+          },
+          "organization_id": {
+            "type": "string"
+          }
+        }
+      },
+      "AppStoreInstallRequest": {
+        "type": "object",
+        "title": "AppStoreInstallRequest",
+        "properties": {
+          "user_id": {
+            "type": "string"
+          },
+          "organization_id": {
+            "type": "string"
+          }
+        }
+      },
       "AppListing": {
         "type": "object",
         "title": "AppListing",
@@ -434,6 +753,17 @@
           "pending_count": {
             "type": "integer",
             "description": "Chats with an update in flight to or from this version."
+          },
+          "store": {
+            "$ref": "#/components/schemas/AppStoreRef"
+          },
+          "available_version": {
+            "type": "string",
+            "description": "On the latest row: a newer version one of the organization's stores offers."
+          },
+          "yanked": {
+            "type": "string",
+            "description": "Why a store withdrew this version."
           }
         }
       },
@@ -4756,6 +5086,605 @@
         "tags": [
           "apps"
         ]
+      }
+    },
+    "/catalog/app-stores": {
+      "get": {
+        "operationId": "listAppStores",
+        "summary": "List App Stores",
+        "tags": [
+          "apps"
+        ],
+        "parameters": [
+          {
+            "name": "organization_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The organization whose stores these are. Defaults to Forge's local organization."
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/AppStore"
+                  }
+                }
+              }
+            },
+            "description": "The organization's stores"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "description": "No organization"
+          }
+        }
+      },
+      "post": {
+        "operationId": "addAppStore",
+        "summary": "Add App Store",
+        "description": "Fetches the store's catalog and adds the store.",
+        "tags": [
+          "apps"
+        ],
+        "parameters": [
+          {
+            "name": "organization_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The organization whose stores these are. Defaults to Forge's local organization."
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AddAppStoreRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppStore"
+                }
+              }
+            },
+            "description": "Store added"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "description": "The store is already added"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "description": "The URL isn't a store, or it couldn't be reached"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "description": "Request from another site"
+          }
+        }
+      }
+    },
+    "/catalog/app-stores/apps": {
+      "get": {
+        "operationId": "listAppStoreApps",
+        "summary": "List Apps In App Stores",
+        "description": "Apps from all the organization's stores, merged by app id, with installed versions and updates.",
+        "tags": [
+          "apps"
+        ],
+        "parameters": [
+          {
+            "name": "organization_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The organization whose stores these are. Defaults to Forge's local organization."
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/AppStoreApp"
+                  }
+                }
+              }
+            },
+            "description": "Apps"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "description": "No organization"
+          }
+        }
+      }
+    },
+    "/catalog/app-stores/{store_id}": {
+      "delete": {
+        "operationId": "removeAppStore",
+        "summary": "Remove App Store",
+        "tags": [
+          "apps"
+        ],
+        "parameters": [
+          {
+            "in": "path",
+            "name": "store_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "organization_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The organization whose stores these are. Defaults to Forge's local organization."
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Store removed"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "description": "No such store"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "description": "Request from another site"
+          }
+        }
+      }
+    },
+    "/catalog/app-stores/{store_id}/refresh": {
+      "post": {
+        "operationId": "refreshAppStore",
+        "summary": "Refresh App Store",
+        "description": "Fetches the store's catalog now. A failure is reported in last_error.",
+        "tags": [
+          "apps"
+        ],
+        "parameters": [
+          {
+            "in": "path",
+            "name": "store_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "organization_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The organization whose stores these are. Defaults to Forge's local organization."
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppStore"
+                }
+              }
+            },
+            "description": "Store refreshed"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "description": "No such store"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "description": "Request from another site"
+          }
+        }
+      }
+    },
+    "/catalog/app-stores/{store_id}/apps/{app_id}/icon": {
+      "get": {
+        "operationId": "getAppStoreAppIcon",
+        "summary": "Get App Icon From Store",
+        "tags": [
+          "apps"
+        ],
+        "parameters": [
+          {
+            "in": "path",
+            "name": "store_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "app_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "organization_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The organization whose stores these are. Defaults to Forge's local organization."
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "image/*": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            },
+            "description": "The icon"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "description": "No icon"
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "description": "The store's icon couldn't be fetched"
+          }
+        }
+      }
+    },
+    "/catalog/app-stores/{store_id}/apps/{app_id}/{version}/inspect": {
+      "post": {
+        "operationId": "inspectAppStoreApp",
+        "summary": "Inspect App From Store",
+        "description": "Downloads the version, checks it against the catalog, and reports what installing it would do.",
+        "tags": [
+          "apps"
+        ],
+        "parameters": [
+          {
+            "in": "path",
+            "name": "store_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "app_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "version",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "organization_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The organization whose stores these are. Defaults to Forge's local organization."
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AppStoreInstallRequest"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppInspectResponse"
+                }
+              }
+            },
+            "description": "Package inspected"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "description": "No such store or version"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "description": "The download doesn't match the catalog"
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "description": "The download failed"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "description": "Request from another site"
+          }
+        }
+      }
+    },
+    "/catalog/app-stores/{store_id}/apps/{app_id}/{version}/install": {
+      "post": {
+        "operationId": "installAppStoreApp",
+        "summary": "Install App From Store",
+        "tags": [
+          "apps"
+        ],
+        "parameters": [
+          {
+            "in": "path",
+            "name": "store_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "app_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "version",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "organization_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The organization whose stores these are. Defaults to Forge's local organization."
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AppStoreInstallRequest"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppInstallResult"
+                }
+              }
+            },
+            "description": "App installed"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "description": "No such store or version"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "description": "This version is already installed"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "description": "The package can't be installed"
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "description": "The download failed"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "description": "Request from another site"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "description": "Install failed"
+          }
+        }
       }
     },
     "/catalog/apps": {

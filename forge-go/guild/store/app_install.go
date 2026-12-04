@@ -39,6 +39,12 @@ type AppInstall struct {
 	// TrustStatus and Publisher are the trust result at install time.
 	TrustStatus string `json:"trust_status,omitempty"`
 	Publisher   string `json:"publisher,omitempty"`
+
+	// StoreID and StoreURL name the app store the package came from, when it
+	// was installed from one; PackageSHA256 is the package's digest.
+	StoreID       string `json:"store_id,omitempty"`
+	StoreURL      string `json:"store_url,omitempty"`
+	PackageSHA256 string `json:"package_sha256,omitempty"`
 }
 
 func (AppInstall) TableName() string {
@@ -53,6 +59,10 @@ type AppOrgBlueprint struct {
 	OrgID       string    `gorm:"primaryKey" json:"org_id"`
 	BlueprintID string    `gorm:"index" json:"blueprint_id"`
 	CreatedAt   time.Time `gorm:"autoCreateTime" json:"created_at"`
+	// StoreID and StoreURL name the app store this organization installed
+	// the version from, when it came from one.
+	StoreID  string `json:"store_id,omitempty"`
+	StoreURL string `json:"store_url,omitempty"`
 }
 
 func (AppOrgBlueprint) TableName() string {

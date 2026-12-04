@@ -44,21 +44,7 @@ type AppEngineCheck struct {
 }
 
 // AppAgentInfo is an agent class an app launches and what it may reach.
-type AppAgentInfo struct {
-	ClassName string `json:"class_name"`
-	Source    string `json:"source"` // "app", "host" or "shared"
-	Runtime   string `json:"runtime,omitempty"`
-	Package   string `json:"package,omitempty"`
-	Image     string `json:"image,omitempty"`
-	// Executable and Args are what a binary agent runs.
-	Executable string   `json:"executable,omitempty"`
-	Args       []string `json:"args,omitempty"`
-	// WithDependencies are extra packages a uvx agent installs (they can be
-	// URLs or paths).
-	WithDependencies []string                        `json:"with_dependencies,omitempty"`
-	Network          []string                        `json:"network"`
-	Filesystem       []registry.FilesystemPermission `json:"filesystem"`
-}
+type AppAgentInfo = app.AgentAccess
 
 // AppInspectResponse is what installing a package would do, without doing it.
 type AppInspectResponse struct {
@@ -113,6 +99,13 @@ type AppInstallResponse struct {
 	// PendingCount counts chats with an update in flight to or from this
 	// version.
 	PendingCount int `json:"pending_count"`
+	// Store is the app store this version was installed from, if any.
+	Store *AppStoreRef `json:"store,omitempty"`
+	// AvailableVersion is set on the latest row (with organization_id) when
+	// one of the organization's stores offers a newer installable version.
+	AvailableVersion string `json:"available_version,omitempty"`
+	// Yanked is why a store withdrew this version, if it did.
+	Yanked *string `json:"yanked,omitempty"`
 }
 
 func (s *Server) registerAppRoutes(mux *http.ServeMux) {
@@ -456,42 +449,7 @@ func (s *Server) inspectPackage(ctx context.Context, pkg *app.Package, orgID, so
 		resp.Requirements = append(resp.Requirements, *requirement)
 	}
 
-	appEntries := map[string]registry.AgentRegistryEntry{}
-	if entries, err := pkg.RegistryEntries(); err == nil {
-		for _, entry := range entries {
-			appEntries[entry.ClassName] = entry
-		}
-	}
-	shared := map[string]bool{}
-	for _, className := range report.SharedAgents {
-		shared[className] = true
-	}
-	for _, className := range app.SpecAgentClasses(pkg.Blueprint.Spec) {
-		info := AppAgentInfo{ClassName: className, Network: []string{}, Filesystem: []registry.FilesystemPermission{}}
-		entry, fromApp := appEntries[className]
-		switch {
-		case fromApp && shared[className]:
-			info.Source = "shared"
-		case fromApp:
-			info.Source = "app"
-		default:
-			entry = host.Registry[className]
-			info.Source = "host"
-		}
-		info.Runtime = string(entry.Runtime)
-		info.Package = entry.Package
-		info.Image = entry.Image
-		info.Executable = entry.Executable
-		info.Args = entry.Args
-		info.WithDependencies = entry.WithDependencies
-		if entry.Network != nil {
-			info.Network = entry.Network
-		}
-		if entry.Filesystem != nil {
-			info.Filesystem = entry.Filesystem
-		}
-		resp.Agents = append(resp.Agents, info)
-	}
+	resp.Agents = app.AgentAccesses(pkg, host, report.SharedAgents)
 
 	existing, blueprintID, err := s.installedFor(pkg.Manifest.ID, pkg.Manifest.Version, orgID)
 	if err != nil {
@@ -903,167 +861,184 @@ func (s *Server) handleInstallApp() http.HandlerFunc {
 			return
 		}
 		userID, orgID := s.installIdentity(r)
-		if userID == "" {
-			ReplyError(w, http.StatusUnprocessableEntity, "user_id is required when Forge has no local identity")
-			return
-		}
 		source := strings.TrimSpace(r.FormValue("source"))
-		if source == "" {
+		if source == "" || source == appSourceStore {
+			// "store" is set only by Forge, for packages it downloaded.
 			source = "file"
 		}
+		status, body := s.installPackage(r.Context(), pkg, installRequest{userID: userID, orgID: orgID, source: source})
+		ReplyJSON(w, status, body)
+	}
+}
 
-		appInstallMu.Lock()
-		defer appInstallMu.Unlock()
+// appSourceStore is the install source of a package installed from an app
+// store.
+const appSourceStore = "store"
 
-		inspection, err := s.inspectPackage(r.Context(), pkg, orgID, source, true)
+// installRequest is who installs a package and where it came from.
+type installRequest struct {
+	userID, orgID, source string
+	// origin is set for a package downloaded from an app store.
+	origin *storeOrigin
+}
+
+// storeOrigin is the app store a package was downloaded from.
+type storeOrigin struct {
+	StoreID, StoreURL, SHA256 string
+}
+
+func detail(format string, args ...interface{}) map[string]string {
+	return map[string]string{"detail": fmt.Sprintf(format, args...)}
+}
+
+// installPackage installs pkg for req's organization and returns the status
+// and body to answer with.
+func (s *Server) installPackage(ctx context.Context, pkg *app.Package, req installRequest) (int, interface{}) {
+	userID, orgID, source := req.userID, req.orgID, req.source
+	if userID == "" {
+		return http.StatusUnprocessableEntity, detail("user_id is required when Forge has no local identity")
+	}
+
+	appInstallMu.Lock()
+	defer appInstallMu.Unlock()
+
+	inspection, err := s.inspectPackage(ctx, pkg, orgID, source, true)
+	if err != nil {
+		return http.StatusInternalServerError, detail("%s", err.Error())
+	}
+	if inspection.AlreadyInstalled {
+		return http.StatusConflict, map[string]interface{}{
+			"detail":       fmt.Sprintf("%s %s is already installed", pkg.Manifest.ID, pkg.Manifest.Version),
+			"blueprint_id": inspection.InstalledBlueprintID,
+		}
+	}
+	if !inspection.Installable {
+		return http.StatusUnprocessableEntity, map[string]interface{}{
+			"detail":     "the app can't be installed",
+			"inspection": inspection,
+		}
+	}
+
+	existing, _, err := s.installedFor(pkg.Manifest.ID, pkg.Manifest.Version, orgID)
+	if err != nil {
+		return http.StatusInternalServerError, detail("%s", err.Error())
+	}
+	if existing != nil {
+		return s.installForAnotherOrg(pkg, existing, userID, orgID, req.origin)
+	}
+
+	manifest, err := manifestJSONB(pkg.Manifest)
+	if err != nil {
+		return http.StatusInternalServerError, detail("%s", err.Error())
+	}
+
+	rollback := &installRollback{s: s}
+	fail := func(status int, err error) (int, interface{}) {
+		rollback.run()
+		return status, detail("%s", err.Error())
+	}
+
+	dir, err := unpackApp(pkg)
+	if err != nil {
+		return fail(http.StatusInternalServerError, fmt.Errorf("unpack app: %w", err))
+	}
+	rollback.dir = dir
+
+	created, replaced, err := s.registerPackageAgents(pkg)
+	rollback.createdAgents = created
+	rollback.replacedAgents = replaced
+	if err != nil {
+		return fail(http.StatusUnprocessableEntity, err)
+	}
+
+	blueprintID, err := s.createPackageBlueprint(pkg, userID, orgID)
+	rollback.blueprintID = blueprintID
+	if err != nil {
+		return fail(http.StatusUnprocessableEntity, err)
+	}
+
+	install := &store.AppInstall{
+		AppID:               pkg.Manifest.ID,
+		Version:             pkg.Manifest.Version,
+		BlueprintID:         blueprintID,
+		OrgID:               orgID,
+		Manifest:            manifest,
+		Source:              source,
+		CreatedAgentClasses: store.JSONBStringList(ownedClasses(created, replaced)),
+		TrustStatus:         inspection.Trust.Status,
+		Publisher:           inspection.Trust.Publisher,
+	}
+	if origin := req.origin; origin != nil {
+		install.StoreID, install.StoreURL, install.PackageSHA256 = origin.StoreID, origin.StoreURL, origin.SHA256
+	}
+	if signer := inspection.Trust.Signer; signer != nil {
+		install.SignerType, install.SignerIdentity, install.SignerDisplay = signer.Type, signer.Identity, signer.Display
+	}
+	if len(replaced) > 0 {
+		data, err := json.Marshal(replaced)
 		if err != nil {
-			ReplyError(w, http.StatusInternalServerError, err.Error())
-			return
+			return fail(http.StatusInternalServerError, err)
 		}
-		if inspection.AlreadyInstalled {
-			ReplyJSON(w, http.StatusConflict, map[string]interface{}{
-				"detail":       fmt.Sprintf("%s %s is already installed", pkg.Manifest.ID, pkg.Manifest.Version),
-				"blueprint_id": inspection.InstalledBlueprintID,
-			})
-			return
-		}
-		if !inspection.Installable {
-			ReplyJSON(w, http.StatusUnprocessableEntity, map[string]interface{}{
-				"detail":     "the app can't be installed",
-				"inspection": inspection,
-			})
-			return
-		}
+		install.ReplacedAgentEntries = store.RawJSON(data)
+	}
+	// The marker goes on just before the row: if Forge dies between the
+	// two, the next install of this version finds no row and replaces
+	// the folder.
+	if err := activateApp(dir, pkg, source); err != nil {
+		return fail(http.StatusInternalServerError, fmt.Errorf("activate app: %w", err))
+	}
+	s.reloadAppLayers()
+	if err := s.store.CreateAppInstall(install); err != nil {
+		return fail(http.StatusInternalServerError, fmt.Errorf("record install: %w", err))
+	}
+	s.recordSignerPin(pkg, inspection.Trust)
 
-		existing, _, err := s.installedFor(pkg.Manifest.ID, pkg.Manifest.Version, orgID)
-		if err != nil {
-			ReplyError(w, http.StatusInternalServerError, err.Error())
-			return
-		}
-		if existing != nil {
-			s.installForAnotherOrg(w, pkg, existing, userID, orgID)
-			return
-		}
-
-		manifest, err := manifestJSONB(pkg.Manifest)
-		if err != nil {
-			ReplyError(w, http.StatusInternalServerError, err.Error())
-			return
-		}
-
-		rollback := &installRollback{s: s}
-		fail := func(status int, err error) {
-			rollback.run()
-			ReplyError(w, status, err.Error())
-		}
-
-		dir, err := unpackApp(pkg)
-		if err != nil {
-			fail(http.StatusInternalServerError, fmt.Errorf("unpack app: %w", err))
-			return
-		}
-		rollback.dir = dir
-
-		created, replaced, err := s.registerPackageAgents(pkg)
-		rollback.createdAgents = created
-		rollback.replacedAgents = replaced
-		if err != nil {
-			fail(http.StatusUnprocessableEntity, err)
-			return
-		}
-
-		blueprintID, err := s.createPackageBlueprint(pkg, userID, orgID)
-		rollback.blueprintID = blueprintID
-		if err != nil {
-			fail(http.StatusUnprocessableEntity, err)
-			return
-		}
-
-		install := &store.AppInstall{
-			AppID:               pkg.Manifest.ID,
-			Version:             pkg.Manifest.Version,
-			BlueprintID:         blueprintID,
-			OrgID:               orgID,
-			Manifest:            manifest,
-			Source:              source,
-			CreatedAgentClasses: store.JSONBStringList(ownedClasses(created, replaced)),
-			TrustStatus:         inspection.Trust.Status,
-			Publisher:           inspection.Trust.Publisher,
-		}
-		if signer := inspection.Trust.Signer; signer != nil {
-			install.SignerType, install.SignerIdentity, install.SignerDisplay = signer.Type, signer.Identity, signer.Display
-		}
-		if len(replaced) > 0 {
-			data, err := json.Marshal(replaced)
-			if err != nil {
-				fail(http.StatusInternalServerError, err)
-				return
-			}
-			install.ReplacedAgentEntries = store.RawJSON(data)
-		}
-		// The marker goes on just before the row: if Forge dies between the
-		// two, the next install of this version finds no row and replaces
-		// the folder.
-		if err := activateApp(dir, pkg, source); err != nil {
-			fail(http.StatusInternalServerError, fmt.Errorf("activate app: %w", err))
-			return
-		}
-		s.reloadAppLayers()
-		if err := s.store.CreateAppInstall(install); err != nil {
-			fail(http.StatusInternalServerError, fmt.Errorf("record install: %w", err))
-			return
-		}
-		s.recordSignerPin(pkg, inspection.Trust)
-
-		ReplyJSON(w, http.StatusCreated, map[string]string{
-			"app_id":       install.AppID,
-			"version":      install.Version,
-			"blueprint_id": blueprintID,
-		})
+	return http.StatusCreated, map[string]string{
+		"app_id":       install.AppID,
+		"version":      install.Version,
+		"blueprint_id": blueprintID,
 	}
 }
 
 // installForAnotherOrg gives orgID its own blueprint for an app version
-// another organization already installed. The uploaded package must be the
-// installed one.
-func (s *Server) installForAnotherOrg(w http.ResponseWriter, pkg *app.Package, existing *store.AppInstall, userID, orgID string) {
+// another organization already installed. The package must be the installed
+// one.
+func (s *Server) installForAnotherOrg(pkg *app.Package, existing *store.AppInstall, userID, orgID string, origin *storeOrigin) (int, interface{}) {
 	installed, err := app.ReadDir(filepath.Join(applayers.Root(), existing.AppID, existing.Version))
 	if err != nil {
-		ReplyError(w, http.StatusInternalServerError, fmt.Sprintf("read the installed %s %s: %v", existing.AppID, existing.Version, err))
-		return
+		return http.StatusInternalServerError, detail("read the installed %s %s: %v", existing.AppID, existing.Version, err)
 	}
 	uploaded, err := pkg.ManifestJSON()
 	if err != nil {
-		ReplyError(w, http.StatusInternalServerError, err.Error())
-		return
+		return http.StatusInternalServerError, detail("%s", err.Error())
 	}
 	current, err := installed.ManifestJSON()
 	if err != nil {
-		ReplyError(w, http.StatusInternalServerError, err.Error())
-		return
+		return http.StatusInternalServerError, detail("%s", err.Error())
 	}
 	if !bytes.Equal(uploaded, current) {
-		ReplyError(w, http.StatusConflict, fmt.Sprintf("a different package is installed as %s %s; give this one a new version", existing.AppID, existing.Version))
-		return
+		return http.StatusConflict, detail("a different package is installed as %s %s; give this one a new version", existing.AppID, existing.Version)
 	}
 	blueprintID, err := s.createPackageBlueprint(pkg, userID, orgID)
 	if err != nil {
 		if blueprintID != "" {
 			_ = s.store.DeleteBlueprint(blueprintID)
 		}
-		ReplyError(w, http.StatusUnprocessableEntity, err.Error())
-		return
+		return http.StatusUnprocessableEntity, detail("%s", err.Error())
 	}
-	if err := s.store.CreateAppOrgBlueprint(&store.AppOrgBlueprint{AppID: existing.AppID, Version: existing.Version, OrgID: orgID, BlueprintID: blueprintID}); err != nil {
+	row := &store.AppOrgBlueprint{AppID: existing.AppID, Version: existing.Version, OrgID: orgID, BlueprintID: blueprintID}
+	if origin != nil {
+		row.StoreID, row.StoreURL = origin.StoreID, origin.StoreURL
+	}
+	if err := s.store.CreateAppOrgBlueprint(row); err != nil {
 		_ = s.store.DeleteBlueprint(blueprintID)
-		ReplyError(w, http.StatusInternalServerError, fmt.Sprintf("record install: %v", err))
-		return
+		return http.StatusInternalServerError, detail("record install: %v", err)
 	}
-	ReplyJSON(w, http.StatusCreated, map[string]string{
+	return http.StatusCreated, map[string]string{
 		"app_id":       existing.AppID,
 		"version":      existing.Version,
 		"blueprint_id": blueprintID,
-	})
+	}
 }
 
 // ownedClasses lists the catalog agent classes an install added or replaced.
@@ -1106,26 +1081,34 @@ func (s *Server) handleListApps() http.HandlerFunc {
 		// With organization_id, list what that organization has: its own
 		// installs and its blueprints for versions other organizations
 		// installed. Without it, list every install.
-		if orgID := strings.TrimSpace(r.URL.Query().Get("organization_id")); orgID != "" {
+		orgID := strings.TrimSpace(r.URL.Query().Get("organization_id"))
+		var stores []parsedStore
+		if orgID != "" {
 			rows, err := s.store.ListAppOrgBlueprintsForOrg(orgID)
 			if err != nil {
 				ReplyError(w, http.StatusInternalServerError, err.Error())
 				return
 			}
-			extra := map[string]string{}
+			extra := map[string]store.AppOrgBlueprint{}
 			for _, row := range rows {
-				extra[row.AppID+"@"+row.Version] = row.BlueprintID
+				extra[row.AppID+"@"+row.Version] = row
 			}
 			var scoped []store.AppInstall
 			for _, install := range installs {
 				if install.OrgID == "" || install.OrgID == orgID {
 					scoped = append(scoped, install)
-				} else if blueprintID, ok := extra[install.AppID+"@"+install.Version]; ok {
-					install.BlueprintID = blueprintID
+				} else if row, ok := extra[install.AppID+"@"+install.Version]; ok {
+					// This organization's blueprint, and the store it
+					// installed the version from.
+					install.BlueprintID = row.BlueprintID
+					install.StoreID, install.StoreURL = row.StoreID, row.StoreURL
 					scoped = append(scoped, install)
 				}
 			}
 			installs = scoped
+			if stores, err = s.orgStores(orgID); err != nil {
+				slog.Warn("list app stores", "org", orgID, "error", err)
+			}
 		}
 		highest := map[string]string{}
 		for _, install := range installs {
@@ -1149,7 +1132,7 @@ func (s *Server) handleListApps() http.HandlerFunc {
 				ReplyError(w, http.StatusInternalServerError, err.Error())
 				return
 			}
-			resp = append(resp, AppInstallResponse{
+			item := AppInstallResponse{
 				AppID:        install.AppID,
 				Version:      install.Version,
 				BlueprintID:  install.BlueprintID,
@@ -1160,7 +1143,9 @@ func (s *Server) handleListApps() http.HandlerFunc {
 				Signer:       installSigner(install),
 				Latest:       highest[install.AppID] == install.Version,
 				PendingCount: pending[install.AppID+"@"+install.Version],
-			})
+			}
+			applyStoreInfo(&item, install, stores)
+			resp = append(resp, item)
 		}
 		ReplyJSON(w, http.StatusOK, resp)
 	}

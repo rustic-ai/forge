@@ -11,6 +11,7 @@ type Store interface {
 	CatalogStore
 	AppStore
 	AppUpgradeStore
+	AppStoreSourceStore
 
 	CreateGuild(guild *GuildModel) error
 	CreateGuildWithAgents(guild *GuildModel, agents []AgentModel) error

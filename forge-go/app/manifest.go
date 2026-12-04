@@ -49,6 +49,10 @@ const (
 
 var appIDPattern = regexp.MustCompile(`^[a-z0-9]+(\.[a-z0-9][a-z0-9-]*)+$`)
 
+// ValidAppID reports whether id is a reverse-DNS app id such as
+// "ai.rustic.chat".
+func ValidAppID(id string) bool { return appIDPattern.MatchString(id) }
+
 // Manifest describes an app. In a source folder it is rustic-app.yaml; in a
 // package it is manifest.json, with Requirements, Files and BuiltWith filled in.
 type Manifest struct {
@@ -223,14 +227,7 @@ func (m *Manifest) PackageFileName() string {
 // can't be compared (a "dev" build), passes.
 func (m *Manifest) CheckEngine(engine, running string) error {
 	constraint := strings.TrimSpace(m.Engines[engine])
-	if constraint == "" {
-		return nil
-	}
-	version, ok := runningVersion(running)
-	if !ok {
-		return nil
-	}
-	satisfied, err := checkRange(version, constraint)
+	satisfied, err := EngineSatisfied(constraint, running)
 	if err != nil {
 		return err
 	}

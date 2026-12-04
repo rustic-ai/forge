@@ -677,6 +677,15 @@ func (e TypeEqualsPredicatePredicateType) Valid() bool {
 	}
 }
 
+// AddAppStoreRequest defines model for AddAppStoreRequest.
+type AddAppStoreRequest struct {
+	OrganizationId *string `json:"organization_id,omitempty"`
+
+	// Url The store's site or catalog URL. rustic-store.json is added when the URL doesn't end in .json.
+	Url    string  `json:"url"`
+	UserId *string `json:"user_id,omitempty"`
+}
+
 // AddMessageToBoardRequest defines model for AddMessageToBoardRequest.
 type AddMessageToBoardRequest struct {
 	MessageId string `json:"message_id"`
@@ -1156,6 +1165,123 @@ type AppSoftwareSummary struct {
 	Packages     int                `json:"packages"`
 }
 
+// AppStore defines model for AppStore.
+type AppStore struct {
+	AddedAt  time.Time `json:"added_at"`
+	AddedBy  *string   `json:"added_by,omitempty"`
+	AppCount int       `json:"app_count"`
+
+	// CheckedAt The last attempt.
+	CheckedAt *time.Time `json:"checked_at,omitempty"`
+
+	// Default Added from FORGE_DEFAULT_STORES.
+	Default     bool    `json:"default"`
+	Description *string `json:"description,omitempty"`
+
+	// FetchedAt The last successful fetch.
+	FetchedAt *time.Time `json:"fetched_at,omitempty"`
+	Homepage  *string    `json:"homepage,omitempty"`
+	Id        string     `json:"id"`
+
+	// LastError Why the last attempt failed; the last good catalog is kept.
+	LastError *string `json:"last_error,omitempty"`
+	Name      string  `json:"name"`
+
+	// Url The catalog's URL.
+	Url string `json:"url"`
+
+	// Warnings Catalog entries Forge skipped.
+	Warnings []string `json:"warnings"`
+}
+
+// AppStoreApp defines model for AppStoreApp.
+type AppStoreApp struct {
+	AppId string `json:"app_id"`
+
+	// InstalledVersion The organization's highest installed version.
+	InstalledVersion *string `json:"installed_version,omitempty"`
+
+	// InstalledYanked Why a store withdrew the installed version.
+	InstalledYanked *string         `json:"installed_yanked,omitempty"`
+	Listing         AppStoreListing `json:"listing"`
+	Newest          *string         `json:"newest,omitempty"`
+
+	// NewestStore The id of the store offering the newest version.
+	NewestStore     *string         `json:"newest_store,omitempty"`
+	Stores          []AppStoreOffer `json:"stores"`
+	UpdateAvailable bool            `json:"update_available"`
+}
+
+// AppStoreInstallRequest defines model for AppStoreInstallRequest.
+type AppStoreInstallRequest struct {
+	OrganizationId *string `json:"organization_id,omitempty"`
+	UserId         *string `json:"user_id,omitempty"`
+}
+
+// AppStoreListing defines model for AppStoreListing.
+type AppStoreListing struct {
+	Category *string `json:"category,omitempty"`
+
+	// Icon A Forge path that proxies the store's icon.
+	Icon             *string   `json:"icon,omitempty"`
+	Name             string    `json:"name"`
+	ShortDescription *string   `json:"short_description,omitempty"`
+	Tagline          *string   `json:"tagline,omitempty"`
+	Tags             *[]string `json:"tags,omitempty"`
+}
+
+// AppStoreOffer defines model for AppStoreOffer.
+type AppStoreOffer struct {
+	// Newest The newest version this Forge can install.
+	Newest *string `json:"newest,omitempty"`
+
+	// Page The app's page on the store's website.
+	Page      *string           `json:"page,omitempty"`
+	Publisher *string           `json:"publisher,omitempty"`
+	Store     AppStoreRef       `json:"store"`
+	Versions  []AppStoreVersion `json:"versions"`
+}
+
+// AppStoreRef defines model for AppStoreRef.
+type AppStoreRef struct {
+	Id   string `json:"id"`
+	Name string `json:"name"`
+	Url  string `json:"url"`
+}
+
+// AppStoreRequires defines model for AppStoreRequires.
+type AppStoreRequires struct {
+	Oauth   []string `json:"oauth"`
+	Secrets []string `json:"secrets"`
+}
+
+// AppStoreSigner A signature as the store's exporter saw it. Informational: Forge checks the package's signatures itself.
+type AppStoreSigner struct {
+	Display          *string `json:"display,omitempty"`
+	Issuer           *string `json:"issuer,omitempty"`
+	KeyId            *string `json:"key_id,omitempty"`
+	Publisher        *string `json:"publisher,omitempty"`
+	SourceRef        *string `json:"source_ref,omitempty"`
+	SourceRepository *string `json:"source_repository,omitempty"`
+	Subject          *string `json:"subject,omitempty"`
+	Type             string  `json:"type"`
+}
+
+// AppStoreVersion defines model for AppStoreVersion.
+type AppStoreVersion struct {
+	// Compatible False when the version needs another Forge.
+	Compatible   bool              `json:"compatible"`
+	ReleaseNotes *string           `json:"release_notes,omitempty"`
+	ReleasedAt   *time.Time        `json:"released_at,omitempty"`
+	Requires     *AppStoreRequires `json:"requires,omitempty"`
+	SignedBy     []AppStoreSigner  `json:"signed_by"`
+	Size         int64             `json:"size"`
+	Version      string            `json:"version"`
+
+	// Yanked Why the store withdrew this version.
+	Yanked *string `json:"yanked,omitempty"`
+}
+
 // AppTrust defines model for AppTrust.
 type AppTrust struct {
 	PinChanged bool    `json:"pin_changed"`
@@ -1632,10 +1758,13 @@ type IdInfo struct {
 
 // InstalledApp defines model for InstalledApp.
 type InstalledApp struct {
-	AppId       string    `json:"app_id"`
-	BlueprintId string    `json:"blueprint_id"`
-	GuildCount  int       `json:"guild_count"`
-	InstalledAt time.Time `json:"installed_at"`
+	AppId string `json:"app_id"`
+
+	// AvailableVersion On the latest row: a newer version one of the organization's stores offers.
+	AvailableVersion *string   `json:"available_version,omitempty"`
+	BlueprintId      string    `json:"blueprint_id"`
+	GuildCount       int       `json:"guild_count"`
+	InstalledAt      time.Time `json:"installed_at"`
 
 	// Latest Whether this is the organization's latest installed version of the app.
 	Latest  *bool      `json:"latest,omitempty"`
@@ -1647,7 +1776,11 @@ type InstalledApp struct {
 	// Signer Who signed an installed app, recorded at install.
 	Signer  *AppInstallSigner `json:"signer,omitempty"`
 	Source  string            `json:"source"`
+	Store   *AppStoreRef      `json:"store,omitempty"`
 	Version string            `json:"version"`
+
+	// Yanked Why a store withdrew this version.
+	Yanked *string `json:"yanked,omitempty"`
 }
 
 // JSONataPredicate defines model for JSONataPredicate.
@@ -2538,6 +2671,54 @@ type GetAgentByClassNameParams struct {
 	Sqldb *string `form:"sqldb,omitempty" json:"sqldb,omitempty"`
 }
 
+// ListAppStoresParams defines parameters for ListAppStores.
+type ListAppStoresParams struct {
+	// OrganizationId The organization whose stores these are. Defaults to Forge's local organization.
+	OrganizationId *string `form:"organization_id,omitempty" json:"organization_id,omitempty"`
+}
+
+// AddAppStoreParams defines parameters for AddAppStore.
+type AddAppStoreParams struct {
+	// OrganizationId The organization whose stores these are. Defaults to Forge's local organization.
+	OrganizationId *string `form:"organization_id,omitempty" json:"organization_id,omitempty"`
+}
+
+// ListAppStoreAppsParams defines parameters for ListAppStoreApps.
+type ListAppStoreAppsParams struct {
+	// OrganizationId The organization whose stores these are. Defaults to Forge's local organization.
+	OrganizationId *string `form:"organization_id,omitempty" json:"organization_id,omitempty"`
+}
+
+// RemoveAppStoreParams defines parameters for RemoveAppStore.
+type RemoveAppStoreParams struct {
+	// OrganizationId The organization whose stores these are. Defaults to Forge's local organization.
+	OrganizationId *string `form:"organization_id,omitempty" json:"organization_id,omitempty"`
+}
+
+// GetAppStoreAppIconParams defines parameters for GetAppStoreAppIcon.
+type GetAppStoreAppIconParams struct {
+	// OrganizationId The organization whose stores these are. Defaults to Forge's local organization.
+	OrganizationId *string `form:"organization_id,omitempty" json:"organization_id,omitempty"`
+}
+
+// InspectAppStoreAppParams defines parameters for InspectAppStoreApp.
+type InspectAppStoreAppParams struct {
+	// OrganizationId The organization whose stores these are. Defaults to Forge's local organization.
+	OrganizationId *string `form:"organization_id,omitempty" json:"organization_id,omitempty"`
+}
+
+// InstallAppStoreAppParams defines parameters for InstallAppStoreApp.
+type InstallAppStoreAppParams struct {
+	// OrganizationId The organization whose stores these are. Defaults to Forge's local organization.
+	OrganizationId *string `form:"organization_id,omitempty" json:"organization_id,omitempty"`
+}
+
+// RefreshAppStoreParams defines parameters for RefreshAppStore.
+type RefreshAppStoreParams struct {
+	// OrganizationId The organization whose stores these are. Defaults to Forge's local organization.
+	OrganizationId *string `form:"organization_id,omitempty" json:"organization_id,omitempty"`
+}
+
 // ListAppsParams defines parameters for ListApps.
 type ListAppsParams struct {
 	// OrganizationId List what this organization has: its own installs and its blueprints for versions other organizations installed.
@@ -2757,6 +2938,15 @@ type PlanGuildUpgradeJSONRequestBody = UpgradePlanRequest
 
 // RegisterAgentJSONRequestBody defines body for RegisterAgent for application/json ContentType.
 type RegisterAgentJSONRequestBody = AgentEntryInput
+
+// AddAppStoreJSONRequestBody defines body for AddAppStore for application/json ContentType.
+type AddAppStoreJSONRequestBody = AddAppStoreRequest
+
+// InspectAppStoreAppJSONRequestBody defines body for InspectAppStoreApp for application/json ContentType.
+type InspectAppStoreAppJSONRequestBody = AppStoreInstallRequest
+
+// InstallAppStoreAppJSONRequestBody defines body for InstallAppStoreApp for application/json ContentType.
+type InstallAppStoreAppJSONRequestBody = AppStoreInstallRequest
 
 // InstallAppMultipartRequestBody defines body for InstallApp for multipart/form-data ContentType.
 type InstallAppMultipartRequestBody = AppPackageUpload
@@ -3843,6 +4033,30 @@ type ServerInterface interface {
 	// GetAgentByClassName Get Agent
 	// (GET /catalog/agents/{class_name})
 	GetAgentByClassName(c *gin.Context, className string, params GetAgentByClassNameParams)
+	// ListAppStores List App Stores
+	// (GET /catalog/app-stores)
+	ListAppStores(c *gin.Context, params ListAppStoresParams)
+	// AddAppStore Add App Store
+	// (POST /catalog/app-stores)
+	AddAppStore(c *gin.Context, params AddAppStoreParams)
+	// ListAppStoreApps List Apps In App Stores
+	// (GET /catalog/app-stores/apps)
+	ListAppStoreApps(c *gin.Context, params ListAppStoreAppsParams)
+	// RemoveAppStore Remove App Store
+	// (DELETE /catalog/app-stores/{store_id})
+	RemoveAppStore(c *gin.Context, storeId string, params RemoveAppStoreParams)
+	// GetAppStoreAppIcon Get App Icon From Store
+	// (GET /catalog/app-stores/{store_id}/apps/{app_id}/icon)
+	GetAppStoreAppIcon(c *gin.Context, storeId string, appId string, params GetAppStoreAppIconParams)
+	// InspectAppStoreApp Inspect App From Store
+	// (POST /catalog/app-stores/{store_id}/apps/{app_id}/{version}/inspect)
+	InspectAppStoreApp(c *gin.Context, storeId string, appId string, version string, params InspectAppStoreAppParams)
+	// InstallAppStoreApp Install App From Store
+	// (POST /catalog/app-stores/{store_id}/apps/{app_id}/{version}/install)
+	InstallAppStoreApp(c *gin.Context, storeId string, appId string, version string, params InstallAppStoreAppParams)
+	// RefreshAppStore Refresh App Store
+	// (POST /catalog/app-stores/{store_id}/refresh)
+	RefreshAppStore(c *gin.Context, storeId string, params RefreshAppStoreParams)
 	// ListApps List Installed Apps
 	// (GET /catalog/apps)
 	ListApps(c *gin.Context, params ListAppsParams)
@@ -5339,6 +5553,312 @@ func (siw *ServerInterfaceWrapper) GetAgentByClassName(c *gin.Context) {
 	}
 
 	siw.Handler.GetAgentByClassName(c, className, params)
+}
+
+// ListAppStores operation middleware
+func (siw *ServerInterfaceWrapper) ListAppStores(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params ListAppStoresParams
+
+	// ------------- Optional query parameter "organization_id" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "organization_id", c.Request.URL.Query(), &params.OrganizationId, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter organization_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.ListAppStores(c, params)
+}
+
+// AddAppStore operation middleware
+func (siw *ServerInterfaceWrapper) AddAppStore(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params AddAppStoreParams
+
+	// ------------- Optional query parameter "organization_id" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "organization_id", c.Request.URL.Query(), &params.OrganizationId, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter organization_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.AddAppStore(c, params)
+}
+
+// ListAppStoreApps operation middleware
+func (siw *ServerInterfaceWrapper) ListAppStoreApps(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params ListAppStoreAppsParams
+
+	// ------------- Optional query parameter "organization_id" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "organization_id", c.Request.URL.Query(), &params.OrganizationId, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter organization_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.ListAppStoreApps(c, params)
+}
+
+// RemoveAppStore operation middleware
+func (siw *ServerInterfaceWrapper) RemoveAppStore(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "store_id" -------------
+	var storeId string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "store_id", c.Param("store_id"), &storeId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter store_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params RemoveAppStoreParams
+
+	// ------------- Optional query parameter "organization_id" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "organization_id", c.Request.URL.Query(), &params.OrganizationId, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter organization_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.RemoveAppStore(c, storeId, params)
+}
+
+// GetAppStoreAppIcon operation middleware
+func (siw *ServerInterfaceWrapper) GetAppStoreAppIcon(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "store_id" -------------
+	var storeId string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "store_id", c.Param("store_id"), &storeId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter store_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// ------------- Path parameter "app_id" -------------
+	var appId string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "app_id", c.Param("app_id"), &appId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter app_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params GetAppStoreAppIconParams
+
+	// ------------- Optional query parameter "organization_id" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "organization_id", c.Request.URL.Query(), &params.OrganizationId, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter organization_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.GetAppStoreAppIcon(c, storeId, appId, params)
+}
+
+// InspectAppStoreApp operation middleware
+func (siw *ServerInterfaceWrapper) InspectAppStoreApp(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "store_id" -------------
+	var storeId string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "store_id", c.Param("store_id"), &storeId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter store_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// ------------- Path parameter "app_id" -------------
+	var appId string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "app_id", c.Param("app_id"), &appId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter app_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// ------------- Path parameter "version" -------------
+	var version string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "version", c.Param("version"), &version, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter version: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params InspectAppStoreAppParams
+
+	// ------------- Optional query parameter "organization_id" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "organization_id", c.Request.URL.Query(), &params.OrganizationId, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter organization_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.InspectAppStoreApp(c, storeId, appId, version, params)
+}
+
+// InstallAppStoreApp operation middleware
+func (siw *ServerInterfaceWrapper) InstallAppStoreApp(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "store_id" -------------
+	var storeId string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "store_id", c.Param("store_id"), &storeId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter store_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// ------------- Path parameter "app_id" -------------
+	var appId string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "app_id", c.Param("app_id"), &appId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter app_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// ------------- Path parameter "version" -------------
+	var version string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "version", c.Param("version"), &version, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter version: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params InstallAppStoreAppParams
+
+	// ------------- Optional query parameter "organization_id" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "organization_id", c.Request.URL.Query(), &params.OrganizationId, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter organization_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.InstallAppStoreApp(c, storeId, appId, version, params)
+}
+
+// RefreshAppStore operation middleware
+func (siw *ServerInterfaceWrapper) RefreshAppStore(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "store_id" -------------
+	var storeId string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "store_id", c.Param("store_id"), &storeId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter store_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params RefreshAppStoreParams
+
+	// ------------- Optional query parameter "organization_id" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "organization_id", c.Request.URL.Query(), &params.OrganizationId, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter organization_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.RefreshAppStore(c, storeId, params)
 }
 
 // ListApps operation middleware
@@ -7261,6 +7781,14 @@ func RegisterHandlersWithOptions(router gin.IRouter, si ServerInterface, options
 	router.POST(options.BaseURL+"/catalog/agents", wrapper.RegisterAgent)
 	router.GET(options.BaseURL+"/catalog/agents/message_schema/", wrapper.GetMessageSchemaByFormat)
 	router.GET(options.BaseURL+"/catalog/agents/:class_name", wrapper.GetAgentByClassName)
+	router.GET(options.BaseURL+"/catalog/app-stores", wrapper.ListAppStores)
+	router.POST(options.BaseURL+"/catalog/app-stores", wrapper.AddAppStore)
+	router.GET(options.BaseURL+"/catalog/app-stores/apps", wrapper.ListAppStoreApps)
+	router.DELETE(options.BaseURL+"/catalog/app-stores/:store_id", wrapper.RemoveAppStore)
+	router.GET(options.BaseURL+"/catalog/app-stores/:store_id/apps/:app_id/icon", wrapper.GetAppStoreAppIcon)
+	router.POST(options.BaseURL+"/catalog/app-stores/:store_id/apps/:app_id/:version/inspect", wrapper.InspectAppStoreApp)
+	router.POST(options.BaseURL+"/catalog/app-stores/:store_id/apps/:app_id/:version/install", wrapper.InstallAppStoreApp)
+	router.POST(options.BaseURL+"/catalog/app-stores/:store_id/refresh", wrapper.RefreshAppStore)
 	router.GET(options.BaseURL+"/catalog/apps", wrapper.ListApps)
 	router.POST(options.BaseURL+"/catalog/apps", wrapper.InstallApp)
 	router.POST(options.BaseURL+"/catalog/apps/inspect", wrapper.InspectApp)
