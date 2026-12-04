@@ -339,9 +339,7 @@
             "$ref": "#/components/schemas/AppVulnerabilities"
           },
           "upgrade": {
-            "type": "object",
-            "additionalProperties": true,
-            "description": "Set when the organization has an older version installed: from_version, guild_count, release_notes, and the agents, software, access and requirements that change."
+            "$ref": "#/components/schemas/AppUpgradeInfo"
           }
         }
       },
@@ -694,6 +692,632 @@
           "details_missing": {
             "type": "boolean",
             "description": "The advisory's details could not be fetched, so severity is unknown."
+          }
+        }
+      },
+      "AppAgentChange": {
+        "type": "object",
+        "title": "AppAgentChange",
+        "description": "An agent present in both versions that runs differently.",
+        "required": [
+          "name",
+          "changes"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "changes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "AppAgentChanges": {
+        "type": "object",
+        "title": "AppAgentChanges",
+        "description": "Blueprint agents compared by name.",
+        "required": [
+          "added",
+          "removed",
+          "changed"
+        ],
+        "properties": {
+          "added": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "removed": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "changed": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AppAgentChange"
+            }
+          }
+        }
+      },
+      "AppPackageVersion": {
+        "type": "object",
+        "title": "AppPackageVersion",
+        "required": [
+          "name",
+          "version"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          }
+        }
+      },
+      "AppPackageChange": {
+        "type": "object",
+        "title": "AppPackageChange",
+        "required": [
+          "name",
+          "from",
+          "to"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "from": {
+            "type": "string"
+          },
+          "to": {
+            "type": "string"
+          }
+        }
+      },
+      "AppSoftwareChanges": {
+        "type": "object",
+        "title": "AppSoftwareChanges",
+        "description": "The packages the two versions' SBOMs list.",
+        "required": [
+          "added",
+          "removed",
+          "changed",
+          "new_vulnerabilities"
+        ],
+        "properties": {
+          "added": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AppPackageVersion"
+            }
+          },
+          "removed": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AppPackageVersion"
+            }
+          },
+          "changed": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AppPackageChange"
+            }
+          },
+          "new_vulnerabilities": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AppVulnerability"
+            }
+          }
+        }
+      },
+      "AppAccessChanges": {
+        "type": "object",
+        "title": "AppAccessChanges",
+        "description": "Network and folder access the new version adds or drops.",
+        "required": [
+          "network_added",
+          "network_removed",
+          "filesystem_added",
+          "filesystem_removed"
+        ],
+        "properties": {
+          "network_added": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "network_removed": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "filesystem_added": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "filesystem_removed": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "AppUpgradeInfo": {
+        "type": "object",
+        "title": "AppUpgradeInfo",
+        "description": "What installing this version changes, compared with the organization's highest installed version below it.",
+        "required": [
+          "from_version",
+          "guild_count",
+          "agents",
+          "software",
+          "access",
+          "requirements_added"
+        ],
+        "properties": {
+          "from_version": {
+            "type": "string"
+          },
+          "guild_count": {
+            "type": "integer"
+          },
+          "release_notes": {
+            "type": "string"
+          },
+          "agents": {
+            "$ref": "#/components/schemas/AppAgentChanges"
+          },
+          "software": {
+            "$ref": "#/components/schemas/AppSoftwareChanges"
+          },
+          "access": {
+            "$ref": "#/components/schemas/AppAccessChanges"
+          },
+          "requirements_added": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "UpgradeAgentChanges": {
+        "type": "object",
+        "title": "UpgradeAgentChanges",
+        "description": "The chat's app agents an update keeps, adds and removes, by blueprint name.",
+        "required": [
+          "kept",
+          "added",
+          "removed",
+          "changed"
+        ],
+        "properties": {
+          "kept": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "added": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "removed": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "changed": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AppAgentChange"
+            }
+          }
+        }
+      },
+      "UpgradeConfiguration": {
+        "type": "object",
+        "title": "UpgradeConfiguration",
+        "description": "The launch configuration an update carries over.",
+        "required": [
+          "values",
+          "carried_over",
+          "dropped",
+          "needed"
+        ],
+        "properties": {
+          "values": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "carried_over": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "dropped": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "needed": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Settings to ask for before the update can run."
+          },
+          "schema": {
+            "type": "object",
+            "additionalProperties": true,
+            "description": "The new version's configuration form."
+          }
+        }
+      },
+      "UpgradePlanRequest": {
+        "type": "object",
+        "title": "UpgradePlanRequest",
+        "description": "Asks what updating a chat to another version does.",
+        "required": [],
+        "properties": {
+          "to_version": {
+            "type": "string",
+            "description": "Defaults to the organization's latest version."
+          },
+          "configuration": {
+            "type": "object",
+            "additionalProperties": true,
+            "description": "Settings to use instead of the carried-over ones."
+          }
+        }
+      },
+      "UpgradePlanResponse": {
+        "type": "object",
+        "title": "UpgradePlanResponse",
+        "description": "What updating a chat to another version does.",
+        "required": [
+          "plan_id",
+          "fingerprint",
+          "expires_at",
+          "guild_id",
+          "app_id",
+          "from_version",
+          "to_version",
+          "blueprint_id",
+          "running",
+          "needs_input",
+          "ready",
+          "agents",
+          "software",
+          "access",
+          "configuration",
+          "requirements",
+          "requirements_added",
+          "trust",
+          "trust_mode",
+          "errors",
+          "warnings"
+        ],
+        "properties": {
+          "plan_id": {
+            "type": "string"
+          },
+          "fingerprint": {
+            "type": "string"
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "guild_id": {
+            "type": "string"
+          },
+          "app_id": {
+            "type": "string"
+          },
+          "from_version": {
+            "type": "string"
+          },
+          "to_version": {
+            "type": "string"
+          },
+          "blueprint_id": {
+            "type": "string"
+          },
+          "release_notes": {
+            "type": "string"
+          },
+          "running": {
+            "type": "boolean"
+          },
+          "needs_input": {
+            "type": "boolean"
+          },
+          "ready": {
+            "type": "boolean"
+          },
+          "agents": {
+            "$ref": "#/components/schemas/UpgradeAgentChanges"
+          },
+          "software": {
+            "$ref": "#/components/schemas/AppSoftwareChanges"
+          },
+          "access": {
+            "$ref": "#/components/schemas/AppAccessChanges"
+          },
+          "configuration": {
+            "$ref": "#/components/schemas/UpgradeConfiguration"
+          },
+          "requirements": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LaunchRequirement"
+            }
+          },
+          "requirements_added": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "trust": {
+            "$ref": "#/components/schemas/AppTrust"
+          },
+          "trust_mode": {
+            "type": "string"
+          },
+          "errors": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "StartUpgradeRequest": {
+        "type": "object",
+        "title": "StartUpgradeRequest",
+        "description": "Starts an update from a plan.",
+        "required": [
+          "plan_id",
+          "fingerprint",
+          "apply"
+        ],
+        "properties": {
+          "plan_id": {
+            "type": "string"
+          },
+          "fingerprint": {
+            "type": "string"
+          },
+          "apply": {
+            "type": "string",
+            "enum": [
+              "restart_now",
+              "next_restart"
+            ]
+          }
+        }
+      },
+      "StartUpgradeResponse": {
+        "type": "object",
+        "title": "StartUpgradeResponse",
+        "required": [
+          "upgrade_id"
+        ],
+        "properties": {
+          "upgrade_id": {
+            "type": "string"
+          }
+        }
+      },
+      "AppGuildUpgrade": {
+        "type": "object",
+        "title": "AppGuildUpgrade",
+        "description": "An update's status.",
+        "required": [
+          "id",
+          "guild_id",
+          "app_id",
+          "from_version",
+          "to_version",
+          "status",
+          "apply",
+          "created_by",
+          "created_at",
+          "updated_at"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "guild_id": {
+            "type": "string"
+          },
+          "app_id": {
+            "type": "string"
+          },
+          "from_version": {
+            "type": "string"
+          },
+          "to_version": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "preparing",
+              "pending_restart",
+              "switching",
+              "starting",
+              "done",
+              "failed",
+              "rolled_back",
+              "cancelled",
+              "needs_attention"
+            ]
+          },
+          "apply": {
+            "type": "string",
+            "enum": [
+              "restart_now",
+              "next_restart"
+            ]
+          },
+          "step": {
+            "type": "string"
+          },
+          "problem": {
+            "type": "string"
+          },
+          "created_by": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "finished_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "GuildAppPending": {
+        "type": "object",
+        "title": "GuildAppPending",
+        "description": "A chat's update in flight.",
+        "required": [
+          "upgrade_id",
+          "to_version",
+          "status",
+          "apply"
+        ],
+        "properties": {
+          "upgrade_id": {
+            "type": "string"
+          },
+          "to_version": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "preparing",
+              "pending_restart",
+              "switching",
+              "starting",
+              "done",
+              "failed",
+              "rolled_back",
+              "cancelled",
+              "needs_attention"
+            ]
+          },
+          "apply": {
+            "type": "string",
+            "enum": [
+              "restart_now",
+              "next_restart"
+            ]
+          },
+          "step": {
+            "type": "string"
+          }
+        }
+      },
+      "GuildApp": {
+        "type": "object",
+        "title": "GuildApp",
+        "description": "The app version a chat runs and the version it can move to.",
+        "required": [
+          "app_id",
+          "version",
+          "update_available",
+          "fixes_vulnerabilities",
+          "updatable",
+          "can_update",
+          "pending"
+        ],
+        "properties": {
+          "app_id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          },
+          "blueprint_id": {
+            "type": "string"
+          },
+          "latest_version": {
+            "type": "string"
+          },
+          "latest_blueprint_id": {
+            "type": "string"
+          },
+          "update_available": {
+            "type": "boolean"
+          },
+          "release_notes": {
+            "type": "string"
+          },
+          "fixes_vulnerabilities": {
+            "type": "boolean"
+          },
+          "updatable": {
+            "type": "boolean"
+          },
+          "reason": {
+            "type": "string",
+            "description": "Why the chat can't be updated, when updatable is false."
+          },
+          "can_update": {
+            "type": "boolean",
+            "description": "Whether the caller may update it (the chat's creator)."
+          },
+          "pending": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/GuildAppPending"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "last_upgrade": {
+            "$ref": "#/components/schemas/AppGuildUpgrade"
           }
         }
       },
@@ -5660,8 +6284,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object",
-                  "additionalProperties": true
+                  "$ref": "#/components/schemas/GuildApp"
                 }
               }
             },
@@ -5719,8 +6342,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object",
-                "additionalProperties": true
+                "$ref": "#/components/schemas/UpgradePlanRequest"
               }
             }
           }
@@ -5730,8 +6352,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object",
-                  "additionalProperties": true
+                  "$ref": "#/components/schemas/UpgradePlanResponse"
                 }
               }
             },
@@ -5811,8 +6432,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object",
-                "additionalProperties": true
+                "$ref": "#/components/schemas/StartUpgradeRequest"
               }
             }
           },
@@ -5823,8 +6443,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object",
-                  "additionalProperties": true
+                  "$ref": "#/components/schemas/StartUpgradeResponse"
                 }
               }
             },
@@ -5906,8 +6525,7 @@
                 "schema": {
                   "type": "array",
                   "items": {
-                    "type": "object",
-                    "additionalProperties": true
+                    "$ref": "#/components/schemas/AppGuildUpgrade"
                   }
                 }
               }
@@ -5963,8 +6581,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object",
-                  "additionalProperties": true
+                  "$ref": "#/components/schemas/AppGuildUpgrade"
                 }
               }
             },
@@ -6098,8 +6715,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object",
-                  "additionalProperties": true
+                  "$ref": "#/components/schemas/StartUpgradeResponse"
                 }
               }
             },

@@ -53,6 +53,63 @@ func (e AppConflictKind) Valid() bool {
 	}
 }
 
+// Defines values for AppGuildUpgradeApply.
+const (
+	AppGuildUpgradeApplyNextRestart AppGuildUpgradeApply = "next_restart"
+	AppGuildUpgradeApplyRestartNow  AppGuildUpgradeApply = "restart_now"
+)
+
+// Valid indicates whether the value is a known member of the AppGuildUpgradeApply enum.
+func (e AppGuildUpgradeApply) Valid() bool {
+	switch e {
+	case AppGuildUpgradeApplyNextRestart:
+		return true
+	case AppGuildUpgradeApplyRestartNow:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for AppGuildUpgradeStatus.
+const (
+	AppGuildUpgradeStatusCancelled      AppGuildUpgradeStatus = "cancelled"
+	AppGuildUpgradeStatusDone           AppGuildUpgradeStatus = "done"
+	AppGuildUpgradeStatusFailed         AppGuildUpgradeStatus = "failed"
+	AppGuildUpgradeStatusNeedsAttention AppGuildUpgradeStatus = "needs_attention"
+	AppGuildUpgradeStatusPendingRestart AppGuildUpgradeStatus = "pending_restart"
+	AppGuildUpgradeStatusPreparing      AppGuildUpgradeStatus = "preparing"
+	AppGuildUpgradeStatusRolledBack     AppGuildUpgradeStatus = "rolled_back"
+	AppGuildUpgradeStatusStarting       AppGuildUpgradeStatus = "starting"
+	AppGuildUpgradeStatusSwitching      AppGuildUpgradeStatus = "switching"
+)
+
+// Valid indicates whether the value is a known member of the AppGuildUpgradeStatus enum.
+func (e AppGuildUpgradeStatus) Valid() bool {
+	switch e {
+	case AppGuildUpgradeStatusCancelled:
+		return true
+	case AppGuildUpgradeStatusDone:
+		return true
+	case AppGuildUpgradeStatusFailed:
+		return true
+	case AppGuildUpgradeStatusNeedsAttention:
+		return true
+	case AppGuildUpgradeStatusPendingRestart:
+		return true
+	case AppGuildUpgradeStatusPreparing:
+		return true
+	case AppGuildUpgradeStatusRolledBack:
+		return true
+	case AppGuildUpgradeStatusStarting:
+		return true
+	case AppGuildUpgradeStatusSwitching:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for AppInspectResponseTrustMode.
 const (
 	Signed  AppInspectResponseTrustMode = "signed"
@@ -248,6 +305,63 @@ func (e FunctionalTransformerStyle) Valid() bool {
 	case FunctionalTransformerStyleContentBasedRouter:
 		return true
 	case FunctionalTransformerStyleSimple:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for GuildAppPendingApply.
+const (
+	GuildAppPendingApplyNextRestart GuildAppPendingApply = "next_restart"
+	GuildAppPendingApplyRestartNow  GuildAppPendingApply = "restart_now"
+)
+
+// Valid indicates whether the value is a known member of the GuildAppPendingApply enum.
+func (e GuildAppPendingApply) Valid() bool {
+	switch e {
+	case GuildAppPendingApplyNextRestart:
+		return true
+	case GuildAppPendingApplyRestartNow:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for GuildAppPendingStatus.
+const (
+	GuildAppPendingStatusCancelled      GuildAppPendingStatus = "cancelled"
+	GuildAppPendingStatusDone           GuildAppPendingStatus = "done"
+	GuildAppPendingStatusFailed         GuildAppPendingStatus = "failed"
+	GuildAppPendingStatusNeedsAttention GuildAppPendingStatus = "needs_attention"
+	GuildAppPendingStatusPendingRestart GuildAppPendingStatus = "pending_restart"
+	GuildAppPendingStatusPreparing      GuildAppPendingStatus = "preparing"
+	GuildAppPendingStatusRolledBack     GuildAppPendingStatus = "rolled_back"
+	GuildAppPendingStatusStarting       GuildAppPendingStatus = "starting"
+	GuildAppPendingStatusSwitching      GuildAppPendingStatus = "switching"
+)
+
+// Valid indicates whether the value is a known member of the GuildAppPendingStatus enum.
+func (e GuildAppPendingStatus) Valid() bool {
+	switch e {
+	case GuildAppPendingStatusCancelled:
+		return true
+	case GuildAppPendingStatusDone:
+		return true
+	case GuildAppPendingStatusFailed:
+		return true
+	case GuildAppPendingStatusNeedsAttention:
+		return true
+	case GuildAppPendingStatusPendingRestart:
+		return true
+	case GuildAppPendingStatusPreparing:
+		return true
+	case GuildAppPendingStatusRolledBack:
+		return true
+	case GuildAppPendingStatusStarting:
+		return true
+	case GuildAppPendingStatusSwitching:
 		return true
 	default:
 		return false
@@ -512,6 +626,24 @@ func (e ProcessStatus) Valid() bool {
 	}
 }
 
+// Defines values for StartUpgradeRequestApply.
+const (
+	StartUpgradeRequestApplyNextRestart StartUpgradeRequestApply = "next_restart"
+	StartUpgradeRequestApplyRestartNow  StartUpgradeRequestApply = "restart_now"
+)
+
+// Valid indicates whether the value is a known member of the StartUpgradeRequestApply enum.
+func (e StartUpgradeRequestApply) Valid() bool {
+	switch e {
+	case StartUpgradeRequestApplyNextRestart:
+		return true
+	case StartUpgradeRequestApplyRestartNow:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for StateUpdateFormat.
 const (
 	JsonMergePatch StateUpdateFormat = "json-merge-patch"
@@ -754,6 +886,27 @@ type AgentTag struct {
 	Name *string `json:"name,omitempty"`
 }
 
+// AppAccessChanges Network and folder access the new version adds or drops.
+type AppAccessChanges struct {
+	FilesystemAdded   []string `json:"filesystem_added"`
+	FilesystemRemoved []string `json:"filesystem_removed"`
+	NetworkAdded      []string `json:"network_added"`
+	NetworkRemoved    []string `json:"network_removed"`
+}
+
+// AppAgentChange An agent present in both versions that runs differently.
+type AppAgentChange struct {
+	Changes []string `json:"changes"`
+	Name    string   `json:"name"`
+}
+
+// AppAgentChanges Blueprint agents compared by name.
+type AppAgentChanges struct {
+	Added   []string         `json:"added"`
+	Changed []AppAgentChange `json:"changed"`
+	Removed []string         `json:"removed"`
+}
+
 // AppAgentInfo defines model for AppAgentInfo.
 type AppAgentInfo struct {
 	// Args Arguments a binary agent runs with.
@@ -802,6 +955,29 @@ type AppFilesystemPermission struct {
 	Path string `json:"path"`
 }
 
+// AppGuildUpgrade An update's status.
+type AppGuildUpgrade struct {
+	AppId       string                `json:"app_id"`
+	Apply       AppGuildUpgradeApply  `json:"apply"`
+	CreatedAt   time.Time             `json:"created_at"`
+	CreatedBy   string                `json:"created_by"`
+	FinishedAt  *time.Time            `json:"finished_at,omitempty"`
+	FromVersion string                `json:"from_version"`
+	GuildId     string                `json:"guild_id"`
+	Id          string                `json:"id"`
+	Problem     *string               `json:"problem,omitempty"`
+	Status      AppGuildUpgradeStatus `json:"status"`
+	Step        *string               `json:"step,omitempty"`
+	ToVersion   string                `json:"to_version"`
+	UpdatedAt   time.Time             `json:"updated_at"`
+}
+
+// AppGuildUpgradeApply defines model for AppGuildUpgrade.Apply.
+type AppGuildUpgradeApply string
+
+// AppGuildUpgradeStatus defines model for AppGuildUpgrade.Status.
+type AppGuildUpgradeStatus string
+
 // AppInspectResponse defines model for AppInspectResponse.
 type AppInspectResponse struct {
 	Agents           []AppAgentInfo   `json:"agents"`
@@ -826,8 +1002,8 @@ type AppInspectResponse struct {
 	// TrustMode The app trust policy the server applied.
 	TrustMode AppInspectResponseTrustMode `json:"trust_mode"`
 
-	// Upgrade Set when the organization has an older version installed: from_version, guild_count, release_notes, and the agents, software, access and requirements that change.
-	Upgrade *map[string]interface{} `json:"upgrade,omitempty"`
+	// Upgrade What installing this version changes, compared with the organization's highest installed version below it.
+	Upgrade *AppUpgradeInfo `json:"upgrade,omitempty"`
 
 	// Vulnerabilities Known advisories for the SBOM's Python packages, from OSV. Informational only.
 	Vulnerabilities *AppVulnerabilities `json:"vulnerabilities,omitempty"`
@@ -891,6 +1067,13 @@ type AppManifest struct {
 	AdditionalProperties map[string]interface{} `json:"-"`
 }
 
+// AppPackageChange defines model for AppPackageChange.
+type AppPackageChange struct {
+	From string `json:"from"`
+	Name string `json:"name"`
+	To   string `json:"to"`
+}
+
 // AppPackageUpload defines model for AppPackageUpload.
 type AppPackageUpload struct {
 	// File The .rustic package.
@@ -904,6 +1087,12 @@ type AppPackageUpload struct {
 
 	// UserId Owner of the created blueprint. Defaults to the local identity.
 	UserId *string `json:"user_id,omitempty"`
+}
+
+// AppPackageVersion defines model for AppPackageVersion.
+type AppPackageVersion struct {
+	Name    string `json:"name"`
+	Version string `json:"version"`
 }
 
 // AppSignatureCheck defines model for AppSignatureCheck.
@@ -942,6 +1131,14 @@ type AppSoftwareAgent struct {
 	Packages  []AppSoftwarePackage `json:"packages"`
 }
 
+// AppSoftwareChanges The packages the two versions' SBOMs list.
+type AppSoftwareChanges struct {
+	Added              []AppPackageVersion `json:"added"`
+	Changed            []AppPackageChange  `json:"changed"`
+	NewVulnerabilities []AppVulnerability  `json:"new_vulnerabilities"`
+	Removed            []AppPackageVersion `json:"removed"`
+}
+
 // AppSoftwarePackage defines model for AppSoftwarePackage.
 type AppSoftwarePackage struct {
 	FromHost *bool   `json:"from_host,omitempty"`
@@ -977,6 +1174,22 @@ type AppTrustSource string
 
 // AppTrustStatus defines model for AppTrust.Status.
 type AppTrustStatus string
+
+// AppUpgradeInfo What installing this version changes, compared with the organization's highest installed version below it.
+type AppUpgradeInfo struct {
+	// Access Network and folder access the new version adds or drops.
+	Access AppAccessChanges `json:"access"`
+
+	// Agents Blueprint agents compared by name.
+	Agents            AppAgentChanges `json:"agents"`
+	FromVersion       string          `json:"from_version"`
+	GuildCount        int             `json:"guild_count"`
+	ReleaseNotes      *string         `json:"release_notes,omitempty"`
+	RequirementsAdded []string        `json:"requirements_added"`
+
+	// Software The packages the two versions' SBOMs list.
+	Software AppSoftwareChanges `json:"software"`
+}
 
 // AppVulnerabilities Known advisories for the SBOM's Python packages, from OSV. Informational only.
 type AppVulnerabilities struct {
@@ -1281,6 +1494,45 @@ type GatewayConfig struct {
 	OutputFormats   []string  `json:"output_formats"`
 	ReturnedFormats *[]string `json:"returned_formats,omitempty"`
 }
+
+// GuildApp The app version a chat runs and the version it can move to.
+type GuildApp struct {
+	AppId       string  `json:"app_id"`
+	BlueprintId *string `json:"blueprint_id,omitempty"`
+
+	// CanUpdate Whether the caller may update it (the chat's creator).
+	CanUpdate            bool `json:"can_update"`
+	FixesVulnerabilities bool `json:"fixes_vulnerabilities"`
+
+	// LastUpgrade An update's status.
+	LastUpgrade       *AppGuildUpgrade `json:"last_upgrade,omitempty"`
+	LatestBlueprintId *string          `json:"latest_blueprint_id,omitempty"`
+	LatestVersion     *string          `json:"latest_version,omitempty"`
+	Name              *string          `json:"name,omitempty"`
+	Pending           *GuildAppPending `json:"pending"`
+
+	// Reason Why the chat can't be updated, when updatable is false.
+	Reason          *string `json:"reason,omitempty"`
+	ReleaseNotes    *string `json:"release_notes,omitempty"`
+	Updatable       bool    `json:"updatable"`
+	UpdateAvailable bool    `json:"update_available"`
+	Version         string  `json:"version"`
+}
+
+// GuildAppPending A chat's update in flight.
+type GuildAppPending struct {
+	Apply     GuildAppPendingApply  `json:"apply"`
+	Status    GuildAppPendingStatus `json:"status"`
+	Step      *string               `json:"step,omitempty"`
+	ToVersion string                `json:"to_version"`
+	UpgradeId string                `json:"upgrade_id"`
+}
+
+// GuildAppPendingApply defines model for GuildAppPending.Apply.
+type GuildAppPendingApply string
+
+// GuildAppPendingStatus defines model for GuildAppPending.Status.
+type GuildAppPendingStatus string
 
 // GuildSpec A specification for a guild that describes its name, description, and agents.
 //
@@ -1957,6 +2209,21 @@ type ShareWithOrgRequest struct {
 	OrganizationId string `json:"organization_id"`
 }
 
+// StartUpgradeRequest Starts an update from a plan.
+type StartUpgradeRequest struct {
+	Apply       StartUpgradeRequestApply `json:"apply"`
+	Fingerprint string                   `json:"fingerprint"`
+	PlanId      string                   `json:"plan_id"`
+}
+
+// StartUpgradeRequestApply defines model for StartUpgradeRequest.Apply.
+type StartUpgradeRequestApply string
+
+// StartUpgradeResponse defines model for StartUpgradeResponse.
+type StartUpgradeResponse struct {
+	UpgradeId string `json:"upgrade_id"`
+}
+
 // StateTransformer Represents a transformer to be applied to the state of an agent or guild.
 //
 // Attributes:
@@ -2003,6 +2270,69 @@ type TypeEqualsPredicatePredicateType string
 type UpdateSecretRequest struct {
 	// Value The secret value, base64-encoded (standard encoding).
 	Value string `json:"value"`
+}
+
+// UpgradeAgentChanges The chat's app agents an update keeps, adds and removes, by blueprint name.
+type UpgradeAgentChanges struct {
+	Added   []string         `json:"added"`
+	Changed []AppAgentChange `json:"changed"`
+	Kept    []string         `json:"kept"`
+	Removed []string         `json:"removed"`
+}
+
+// UpgradeConfiguration The launch configuration an update carries over.
+type UpgradeConfiguration struct {
+	CarriedOver []string `json:"carried_over"`
+	Dropped     []string `json:"dropped"`
+
+	// Needed Settings to ask for before the update can run.
+	Needed []string `json:"needed"`
+
+	// Schema The new version's configuration form.
+	Schema *map[string]interface{} `json:"schema,omitempty"`
+	Values map[string]interface{}  `json:"values"`
+}
+
+// UpgradePlanRequest Asks what updating a chat to another version does.
+type UpgradePlanRequest struct {
+	// Configuration Settings to use instead of the carried-over ones.
+	Configuration *map[string]interface{} `json:"configuration,omitempty"`
+
+	// ToVersion Defaults to the organization's latest version.
+	ToVersion *string `json:"to_version,omitempty"`
+}
+
+// UpgradePlanResponse What updating a chat to another version does.
+type UpgradePlanResponse struct {
+	// Access Network and folder access the new version adds or drops.
+	Access AppAccessChanges `json:"access"`
+
+	// Agents The chat's app agents an update keeps, adds and removes, by blueprint name.
+	Agents      UpgradeAgentChanges `json:"agents"`
+	AppId       string              `json:"app_id"`
+	BlueprintId string              `json:"blueprint_id"`
+
+	// Configuration The launch configuration an update carries over.
+	Configuration     UpgradeConfiguration `json:"configuration"`
+	Errors            []string             `json:"errors"`
+	ExpiresAt         time.Time            `json:"expires_at"`
+	Fingerprint       string               `json:"fingerprint"`
+	FromVersion       string               `json:"from_version"`
+	GuildId           string               `json:"guild_id"`
+	NeedsInput        bool                 `json:"needs_input"`
+	PlanId            string               `json:"plan_id"`
+	Ready             bool                 `json:"ready"`
+	ReleaseNotes      *string              `json:"release_notes,omitempty"`
+	Requirements      []LaunchRequirement  `json:"requirements"`
+	RequirementsAdded []string             `json:"requirements_added"`
+	Running           bool                 `json:"running"`
+
+	// Software The packages the two versions' SBOMs list.
+	Software  AppSoftwareChanges `json:"software"`
+	ToVersion string             `json:"to_version"`
+	Trust     AppTrust           `json:"trust"`
+	TrustMode string             `json:"trust_mode"`
+	Warnings  []string           `json:"warnings"`
 }
 
 // ValidationError defines model for ValidationError.
@@ -2117,9 +2447,6 @@ type RelaunchGuildParams struct {
 	Sqldb *string `form:"sqldb,omitempty" json:"sqldb,omitempty"`
 }
 
-// StartGuildUpgradeJSONBody defines parameters for StartGuildUpgrade.
-type StartGuildUpgradeJSONBody map[string]interface{}
-
 // StartGuildUpgradeParams defines parameters for StartGuildUpgrade.
 type StartGuildUpgradeParams struct {
 	// UserId The caller; updating needs the chat's creator.
@@ -2128,9 +2455,6 @@ type StartGuildUpgradeParams struct {
 	// OrgId The chat's organization.
 	OrgId string `form:"org_id" json:"org_id"`
 }
-
-// PlanGuildUpgradeJSONBody defines parameters for PlanGuildUpgrade.
-type PlanGuildUpgradeJSONBody map[string]interface{}
 
 // PlanGuildUpgradeParams defines parameters for PlanGuildUpgrade.
 type PlanGuildUpgradeParams struct {
@@ -2426,10 +2750,10 @@ type UploadFileForAgentMultipartRequestBody = BodyUploadFileForAgent
 type UploadFileForGuildMultipartRequestBody = BodyUploadFileForGuild
 
 // StartGuildUpgradeJSONRequestBody defines body for StartGuildUpgrade for application/json ContentType.
-type StartGuildUpgradeJSONRequestBody StartGuildUpgradeJSONBody
+type StartGuildUpgradeJSONRequestBody = StartUpgradeRequest
 
 // PlanGuildUpgradeJSONRequestBody defines body for PlanGuildUpgrade for application/json ContentType.
-type PlanGuildUpgradeJSONRequestBody PlanGuildUpgradeJSONBody
+type PlanGuildUpgradeJSONRequestBody = UpgradePlanRequest
 
 // RegisterAgentJSONRequestBody defines body for RegisterAgent for application/json ContentType.
 type RegisterAgentJSONRequestBody = AgentEntryInput
