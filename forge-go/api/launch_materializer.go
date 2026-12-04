@@ -16,6 +16,8 @@ import (
 type materializedBlueprintLaunch struct {
 	Spec               *protocol.GuildSpec
 	DependencyProfiles map[string][]string
+	// App is the installed app version the blueprint came from, or nil.
+	App *protocol.AppRef
 }
 
 // materializeBlueprintLaunch is the only interpretation of a launch request.
@@ -25,6 +27,24 @@ func materializeBlueprintLaunch(
 	blueprint *store.Blueprint,
 	req LaunchGuildFromBlueprintRequest,
 ) (*materializedBlueprintLaunch, error) {
+	return materializeBlueprintLaunchWith(s, blueprint, req, nil)
+}
+
+// materializeBlueprintLaunchWith is materializeBlueprintLaunch for a chat
+// moving to a new app version: keepIDs maps blueprint agent names (as the
+// blueprint writes them, before templates) to the ids the chat's agents
+// already have, so kept agents keep their ids, history and state.
+func materializeBlueprintLaunchWith(
+	s store.Store,
+	blueprint *store.Blueprint,
+	req LaunchGuildFromBlueprintRequest,
+	keepIDs map[string]string,
+) (*materializedBlueprintLaunch, error) {
+	install := appInstallForBlueprint(s, blueprint.ID)
+	var appRef *protocol.AppRef
+	if install != nil {
+		appRef = &protocol.AppRef{ID: install.AppID, Version: install.Version}
+	}
 	specMap := map[string]interface{}{}
 	data, err := json.Marshal(blueprint.Spec)
 	if err != nil {
@@ -34,6 +54,7 @@ func materializeBlueprintLaunch(
 		return nil, fmt.Errorf("copy blueprint spec: %w", err)
 	}
 	assignStableBlueprintAgentIDs(blueprint, specMap)
+	rawNames := blueprintAgentNames(specMap)
 
 	if rawSchema, exists := specMap["configuration_schema"]; exists {
 		schema, ok := rawSchema.(map[string]interface{})
@@ -66,7 +87,7 @@ func materializeBlueprintLaunch(
 	}
 	// Templates see the selected profiles with their names; the guild keeps the keys.
 	configuration := guildSpec.Configuration
-	guildSpec.Configuration = profileSelectionTemplateValues(blueprint, configuration, dependencyConfigPath())
+	guildSpec.Configuration = profileSelectionTemplateValuesFor(blueprint, configuration, dependencyConfigPath(), appRef)
 	rendered, err := guild.RenderConfiguration(&guildSpec)
 	if err != nil {
 		return nil, fmt.Errorf("invalid guild spec: %w", err)
@@ -83,29 +104,45 @@ func materializeBlueprintLaunch(
 	if req.Description != nil {
 		guildSpec.Description = *req.Description
 	}
-	dependencyProfiles, err := materializeBlueprintDependencySelections(
-		s, blueprint, &guildSpec, guildSpec.Configuration, dependencyConfigPath(),
+	dependencyProfiles, err := materializeBlueprintDependencySelectionsFor(
+		s, blueprint, &guildSpec, guildSpec.Configuration, dependencyConfigPath(), appRef,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("invalid dependency selection: %w", err)
 	}
 	guildSpec.Normalize()
 	attachAppLocks(s, blueprint.ID, &guildSpec)
+	if appRef != nil {
+		if err := pinGuildToApp(&guildSpec, appRef, rawNames, keepIDs, dependencyProfiles); err != nil {
+			return nil, err
+		}
+	}
 	return &materializedBlueprintLaunch{
 		Spec:               &guildSpec,
 		DependencyProfiles: dependencyProfiles,
+		App:                appRef,
 	}, nil
+}
+
+// appInstallForBlueprint returns the installed app version a blueprint came
+// from, or nil.
+func appInstallForBlueprint(s store.Store, blueprintID string) *store.AppInstall {
+	if s == nil || blueprintID == "" {
+		return nil
+	}
+	install, err := s.GetAppInstallForBlueprint(blueprintID)
+	if err != nil {
+		return nil
+	}
+	return install
 }
 
 // attachAppLocks points each agent of a guild launched from an installed app
 // package at its lock file, so Forge builds the agent's environment from the
 // lock. Blueprints that didn't come from a locked package are left as they are.
 func attachAppLocks(s store.Store, blueprintID string, spec *protocol.GuildSpec) {
-	if s == nil || blueprintID == "" {
-		return
-	}
-	install, err := s.GetAppInstallForBlueprint(blueprintID)
-	if err != nil || install == nil {
+	install := appInstallForBlueprint(s, blueprintID)
+	if install == nil {
 		return
 	}
 	data, err := json.Marshal(install.Manifest)

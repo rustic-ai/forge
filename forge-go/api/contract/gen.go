@@ -826,6 +826,9 @@ type AppInspectResponse struct {
 	// TrustMode The app trust policy the server applied.
 	TrustMode AppInspectResponseTrustMode `json:"trust_mode"`
 
+	// Upgrade Set when the organization has an older version installed: from_version, guild_count, release_notes, and the agents, software, access and requirements that change.
+	Upgrade *map[string]interface{} `json:"upgrade,omitempty"`
+
 	// Vulnerabilities Known advisories for the SBOM's Python packages, from OSV. Informational only.
 	Vulnerabilities *AppVulnerabilities `json:"vulnerabilities,omitempty"`
 	Warnings        []string            `json:"warnings"`
@@ -851,11 +854,14 @@ type AppInstallSigner struct {
 
 // AppListing defines model for AppListing.
 type AppListing struct {
-	Category         *string   `json:"category,omitempty"`
-	Description      *string   `json:"description,omitempty"`
-	GreatFor         *[]string `json:"great_for,omitempty"`
-	Icon             *string   `json:"icon,omitempty"`
-	Name             string    `json:"name"`
+	Category    *string   `json:"category,omitempty"`
+	Description *string   `json:"description,omitempty"`
+	GreatFor    *[]string `json:"great_for,omitempty"`
+	Icon        *string   `json:"icon,omitempty"`
+	Name        string    `json:"name"`
+
+	// ReleaseNotes What changed in this version (Markdown).
+	ReleaseNotes     *string   `json:"release_notes,omitempty"`
 	Screenshots      *[]string `json:"screenshots,omitempty"`
 	ShortDescription *string   `json:"short_description,omitempty"`
 	Tagline          *string   `json:"tagline,omitempty"`
@@ -1374,11 +1380,17 @@ type IdInfo struct {
 
 // InstalledApp defines model for InstalledApp.
 type InstalledApp struct {
-	AppId       string     `json:"app_id"`
-	BlueprintId string     `json:"blueprint_id"`
-	GuildCount  int        `json:"guild_count"`
-	InstalledAt time.Time  `json:"installed_at"`
-	Listing     AppListing `json:"listing"`
+	AppId       string    `json:"app_id"`
+	BlueprintId string    `json:"blueprint_id"`
+	GuildCount  int       `json:"guild_count"`
+	InstalledAt time.Time `json:"installed_at"`
+
+	// Latest Whether this is the organization's latest installed version of the app.
+	Latest  *bool      `json:"latest,omitempty"`
+	Listing AppListing `json:"listing"`
+
+	// PendingCount Chats with an update in flight to or from this version.
+	PendingCount *int `json:"pending_count,omitempty"`
 
 	// Signer Who signed an installed app, recorded at install.
 	Signer  *AppInstallSigner `json:"signer,omitempty"`
@@ -2070,6 +2082,15 @@ type GetFileForAgentParams struct {
 	Sqldb    *string `form:"sqldb,omitempty" json:"sqldb,omitempty"`
 }
 
+// GetGuildAppParams defines parameters for GetGuildApp.
+type GetGuildAppParams struct {
+	// UserId The caller; updating needs the chat's creator.
+	UserId string `form:"user_id" json:"user_id"`
+
+	// OrgId The chat's organization.
+	OrgId string `form:"org_id" json:"org_id"`
+}
+
 // ListFilesForGuildParams defines parameters for ListFilesForGuild.
 type ListFilesForGuildParams struct {
 	Sqldb *string `form:"sqldb,omitempty" json:"sqldb,omitempty"`
@@ -2094,6 +2115,66 @@ type GetFileForGuildParams struct {
 // RelaunchGuildParams defines parameters for RelaunchGuild.
 type RelaunchGuildParams struct {
 	Sqldb *string `form:"sqldb,omitempty" json:"sqldb,omitempty"`
+}
+
+// StartGuildUpgradeJSONBody defines parameters for StartGuildUpgrade.
+type StartGuildUpgradeJSONBody map[string]interface{}
+
+// StartGuildUpgradeParams defines parameters for StartGuildUpgrade.
+type StartGuildUpgradeParams struct {
+	// UserId The caller; updating needs the chat's creator.
+	UserId string `form:"user_id" json:"user_id"`
+
+	// OrgId The chat's organization.
+	OrgId string `form:"org_id" json:"org_id"`
+}
+
+// PlanGuildUpgradeJSONBody defines parameters for PlanGuildUpgrade.
+type PlanGuildUpgradeJSONBody map[string]interface{}
+
+// PlanGuildUpgradeParams defines parameters for PlanGuildUpgrade.
+type PlanGuildUpgradeParams struct {
+	// UserId The caller; updating needs the chat's creator.
+	UserId string `form:"user_id" json:"user_id"`
+
+	// OrgId The chat's organization.
+	OrgId string `form:"org_id" json:"org_id"`
+}
+
+// ListGuildUpgradesParams defines parameters for ListGuildUpgrades.
+type ListGuildUpgradesParams struct {
+	// UserId The caller; updating needs the chat's creator.
+	UserId string `form:"user_id" json:"user_id"`
+
+	// OrgId The chat's organization.
+	OrgId string `form:"org_id" json:"org_id"`
+}
+
+// CancelGuildUpgradeParams defines parameters for CancelGuildUpgrade.
+type CancelGuildUpgradeParams struct {
+	// UserId The caller; updating needs the chat's creator.
+	UserId string `form:"user_id" json:"user_id"`
+
+	// OrgId The chat's organization.
+	OrgId string `form:"org_id" json:"org_id"`
+}
+
+// GetGuildUpgradeParams defines parameters for GetGuildUpgrade.
+type GetGuildUpgradeParams struct {
+	// UserId The caller; updating needs the chat's creator.
+	UserId string `form:"user_id" json:"user_id"`
+
+	// OrgId The chat's organization.
+	OrgId string `form:"org_id" json:"org_id"`
+}
+
+// ApplyGuildUpgradeParams defines parameters for ApplyGuildUpgrade.
+type ApplyGuildUpgradeParams struct {
+	// UserId The caller; updating needs the chat's creator.
+	UserId string `form:"user_id" json:"user_id"`
+
+	// OrgId The chat's organization.
+	OrgId string `form:"org_id" json:"org_id"`
 }
 
 // GetHistoricalUserMessagesParams defines parameters for GetHistoricalUserMessages.
@@ -2343,6 +2424,12 @@ type UploadFileForAgentMultipartRequestBody = BodyUploadFileForAgent
 
 // UploadFileForGuildMultipartRequestBody defines body for UploadFileForGuild for multipart/form-data ContentType.
 type UploadFileForGuildMultipartRequestBody = BodyUploadFileForGuild
+
+// StartGuildUpgradeJSONRequestBody defines body for StartGuildUpgrade for application/json ContentType.
+type StartGuildUpgradeJSONRequestBody StartGuildUpgradeJSONBody
+
+// PlanGuildUpgradeJSONRequestBody defines body for PlanGuildUpgrade for application/json ContentType.
+type PlanGuildUpgradeJSONRequestBody PlanGuildUpgradeJSONBody
 
 // RegisterAgentJSONRequestBody defines body for RegisterAgent for application/json ContentType.
 type RegisterAgentJSONRequestBody = AgentEntryInput
@@ -3369,6 +3456,9 @@ type ServerInterface interface {
 	// GetFileForAgent Get File For Agent
 	// (GET /api/guilds/{guild_id}/agents/{agent_id}/files/{filename})
 	GetFileForAgent(c *gin.Context, guildId string, agentId string, filename string, params GetFileForAgentParams)
+	// GetGuildApp Get Guild App Version
+	// (GET /api/guilds/{guild_id}/app)
+	GetGuildApp(c *gin.Context, guildId string, params GetGuildAppParams)
 	// ListFilesForGuild List Files For Guild
 	// (GET /api/guilds/{guild_id}/files/)
 	ListFilesForGuild(c *gin.Context, guildId string, params ListFilesForGuildParams)
@@ -3387,6 +3477,24 @@ type ServerInterface interface {
 	// GetGuildSBOM Get Guild Runtime SBOM
 	// (GET /api/guilds/{guild_id}/sbom)
 	GetGuildSBOM(c *gin.Context, guildId string)
+	// StartGuildUpgrade Start Guild Upgrade
+	// (POST /api/guilds/{guild_id}/upgrade)
+	StartGuildUpgrade(c *gin.Context, guildId string, params StartGuildUpgradeParams)
+	// PlanGuildUpgrade Plan Guild Upgrade
+	// (POST /api/guilds/{guild_id}/upgrade/plan)
+	PlanGuildUpgrade(c *gin.Context, guildId string, params PlanGuildUpgradeParams)
+	// ListGuildUpgrades List Guild Upgrades
+	// (GET /api/guilds/{guild_id}/upgrades)
+	ListGuildUpgrades(c *gin.Context, guildId string, params ListGuildUpgradesParams)
+	// CancelGuildUpgrade Cancel Guild Upgrade
+	// (DELETE /api/guilds/{guild_id}/upgrades/{upgrade_id})
+	CancelGuildUpgrade(c *gin.Context, guildId string, upgradeId string, params CancelGuildUpgradeParams)
+	// GetGuildUpgrade Get Guild Upgrade
+	// (GET /api/guilds/{guild_id}/upgrades/{upgrade_id})
+	GetGuildUpgrade(c *gin.Context, guildId string, upgradeId string, params GetGuildUpgradeParams)
+	// ApplyGuildUpgrade Apply Guild Upgrade Now
+	// (POST /api/guilds/{guild_id}/upgrades/{upgrade_id}/apply)
+	ApplyGuildUpgrade(c *gin.Context, guildId string, upgradeId string, params ApplyGuildUpgradeParams)
 	// GetHistoricalUserMessages Get Historical User Notifications
 	// (GET /api/guilds/{guild_id}/{user_id}/messages)
 	GetHistoricalUserMessages(c *gin.Context, guildId string, userId string, params GetHistoricalUserMessagesParams)
@@ -4098,6 +4206,50 @@ func (siw *ServerInterfaceWrapper) GetFileForAgent(c *gin.Context) {
 	siw.Handler.GetFileForAgent(c, guildId, agentId, filename, params)
 }
 
+// GetGuildApp operation middleware
+func (siw *ServerInterfaceWrapper) GetGuildApp(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "guild_id" -------------
+	var guildId string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "guild_id", c.Param("guild_id"), &guildId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter guild_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params GetGuildAppParams
+
+	// ------------- Required query parameter "user_id" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, true, "user_id", c.Request.URL.Query(), &params.UserId, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter user_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// ------------- Required query parameter "org_id" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, true, "org_id", c.Request.URL.Query(), &params.OrgId, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter org_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.GetGuildApp(c, guildId, params)
+}
+
 // ListFilesForGuild operation middleware
 func (siw *ServerInterfaceWrapper) ListFilesForGuild(c *gin.Context) {
 
@@ -4327,6 +4479,297 @@ func (siw *ServerInterfaceWrapper) GetGuildSBOM(c *gin.Context) {
 	}
 
 	siw.Handler.GetGuildSBOM(c, guildId)
+}
+
+// StartGuildUpgrade operation middleware
+func (siw *ServerInterfaceWrapper) StartGuildUpgrade(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "guild_id" -------------
+	var guildId string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "guild_id", c.Param("guild_id"), &guildId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter guild_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params StartGuildUpgradeParams
+
+	// ------------- Required query parameter "user_id" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, true, "user_id", c.Request.URL.Query(), &params.UserId, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter user_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// ------------- Required query parameter "org_id" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, true, "org_id", c.Request.URL.Query(), &params.OrgId, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter org_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.StartGuildUpgrade(c, guildId, params)
+}
+
+// PlanGuildUpgrade operation middleware
+func (siw *ServerInterfaceWrapper) PlanGuildUpgrade(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "guild_id" -------------
+	var guildId string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "guild_id", c.Param("guild_id"), &guildId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter guild_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params PlanGuildUpgradeParams
+
+	// ------------- Required query parameter "user_id" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, true, "user_id", c.Request.URL.Query(), &params.UserId, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter user_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// ------------- Required query parameter "org_id" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, true, "org_id", c.Request.URL.Query(), &params.OrgId, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter org_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.PlanGuildUpgrade(c, guildId, params)
+}
+
+// ListGuildUpgrades operation middleware
+func (siw *ServerInterfaceWrapper) ListGuildUpgrades(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "guild_id" -------------
+	var guildId string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "guild_id", c.Param("guild_id"), &guildId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter guild_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params ListGuildUpgradesParams
+
+	// ------------- Required query parameter "user_id" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, true, "user_id", c.Request.URL.Query(), &params.UserId, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter user_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// ------------- Required query parameter "org_id" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, true, "org_id", c.Request.URL.Query(), &params.OrgId, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter org_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.ListGuildUpgrades(c, guildId, params)
+}
+
+// CancelGuildUpgrade operation middleware
+func (siw *ServerInterfaceWrapper) CancelGuildUpgrade(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "guild_id" -------------
+	var guildId string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "guild_id", c.Param("guild_id"), &guildId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter guild_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// ------------- Path parameter "upgrade_id" -------------
+	var upgradeId string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "upgrade_id", c.Param("upgrade_id"), &upgradeId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter upgrade_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params CancelGuildUpgradeParams
+
+	// ------------- Required query parameter "user_id" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, true, "user_id", c.Request.URL.Query(), &params.UserId, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter user_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// ------------- Required query parameter "org_id" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, true, "org_id", c.Request.URL.Query(), &params.OrgId, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter org_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.CancelGuildUpgrade(c, guildId, upgradeId, params)
+}
+
+// GetGuildUpgrade operation middleware
+func (siw *ServerInterfaceWrapper) GetGuildUpgrade(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "guild_id" -------------
+	var guildId string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "guild_id", c.Param("guild_id"), &guildId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter guild_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// ------------- Path parameter "upgrade_id" -------------
+	var upgradeId string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "upgrade_id", c.Param("upgrade_id"), &upgradeId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter upgrade_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params GetGuildUpgradeParams
+
+	// ------------- Required query parameter "user_id" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, true, "user_id", c.Request.URL.Query(), &params.UserId, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter user_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// ------------- Required query parameter "org_id" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, true, "org_id", c.Request.URL.Query(), &params.OrgId, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter org_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.GetGuildUpgrade(c, guildId, upgradeId, params)
+}
+
+// ApplyGuildUpgrade operation middleware
+func (siw *ServerInterfaceWrapper) ApplyGuildUpgrade(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "guild_id" -------------
+	var guildId string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "guild_id", c.Param("guild_id"), &guildId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter guild_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// ------------- Path parameter "upgrade_id" -------------
+	var upgradeId string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "upgrade_id", c.Param("upgrade_id"), &upgradeId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter upgrade_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params ApplyGuildUpgradeParams
+
+	// ------------- Required query parameter "user_id" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, true, "user_id", c.Request.URL.Query(), &params.UserId, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter user_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// ------------- Required query parameter "org_id" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, true, "org_id", c.Request.URL.Query(), &params.OrgId, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter org_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.ApplyGuildUpgrade(c, guildId, upgradeId, params)
 }
 
 // GetHistoricalUserMessages operation middleware
@@ -6473,12 +6916,19 @@ func RegisterHandlersWithOptions(router gin.IRouter, si ServerInterface, options
 	router.POST(options.BaseURL+"/api/guilds/:guild_id/agents/:agent_id/files/", wrapper.UploadFileForAgent)
 	router.DELETE(options.BaseURL+"/api/guilds/:guild_id/agents/:agent_id/files/:filename", wrapper.DeleteAgentFile)
 	router.GET(options.BaseURL+"/api/guilds/:guild_id/agents/:agent_id/files/:filename", wrapper.GetFileForAgent)
+	router.GET(options.BaseURL+"/api/guilds/:guild_id/app", wrapper.GetGuildApp)
 	router.GET(options.BaseURL+"/api/guilds/:guild_id/files/", wrapper.ListFilesForGuild)
 	router.POST(options.BaseURL+"/api/guilds/:guild_id/files/", wrapper.UploadFileForGuild)
 	router.DELETE(options.BaseURL+"/api/guilds/:guild_id/files/:filename", wrapper.DeleteGuildFile)
 	router.GET(options.BaseURL+"/api/guilds/:guild_id/files/:filename", wrapper.GetFileForGuild)
 	router.POST(options.BaseURL+"/api/guilds/:guild_id/relaunch", wrapper.RelaunchGuild)
 	router.GET(options.BaseURL+"/api/guilds/:guild_id/sbom", wrapper.GetGuildSBOM)
+	router.POST(options.BaseURL+"/api/guilds/:guild_id/upgrade", wrapper.StartGuildUpgrade)
+	router.POST(options.BaseURL+"/api/guilds/:guild_id/upgrade/plan", wrapper.PlanGuildUpgrade)
+	router.GET(options.BaseURL+"/api/guilds/:guild_id/upgrades", wrapper.ListGuildUpgrades)
+	router.DELETE(options.BaseURL+"/api/guilds/:guild_id/upgrades/:upgrade_id", wrapper.CancelGuildUpgrade)
+	router.GET(options.BaseURL+"/api/guilds/:guild_id/upgrades/:upgrade_id", wrapper.GetGuildUpgrade)
+	router.POST(options.BaseURL+"/api/guilds/:guild_id/upgrades/:upgrade_id/apply", wrapper.ApplyGuildUpgrade)
 	router.GET(options.BaseURL+"/api/guilds/:guild_id/:user_id/messages", wrapper.GetHistoricalUserMessages)
 	router.GET(options.BaseURL+"/api/registry/agents/", wrapper.GetAgentsByClass)
 	router.GET(options.BaseURL+"/api/registry/message_schema/", wrapper.GetMessageSchemaByClass)

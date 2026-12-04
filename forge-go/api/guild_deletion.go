@@ -81,9 +81,20 @@ func (s *Server) HandleDeleteGuild(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// The guild's app version may be unused once it is gone.
+	appID := ""
+	if record, _, err := resolveGuildApp(s.store, model); err == nil && record != nil {
+		appID = record.ID
+	}
+	if active, err := s.store.GetActiveAppGuildUpgrade(model.ID); err == nil {
+		_ = s.store.SetAppGuildUpgradeStatus(active.ID, nil, store.UpgradeCancelled, "", "the chat was deleted")
+	}
 	if err := s.purgeGuildData(r.Context(), model); err != nil {
 		ReplyJSON(w, http.StatusInternalServerError, guildDeletionError{Code: "guild_delete_failed", Detail: err.Error()})
 		return
+	}
+	if appID != "" {
+		go s.cleanupAppVersions(appID, model.OrganizationID)
 	}
 	w.WriteHeader(http.StatusNoContent)
 }

@@ -83,6 +83,7 @@ func handleListBlueprints(s store.Store) http.HandlerFunc {
 		}
 
 		resp := make([]BlueprintInfoResponse, 0, len(bps))
+		bps = withoutSupersededBlueprints(s, bps)
 		for i := range bps {
 			resp = append(resp, convertBlueprintToInfo(&bps[i]))
 		}
@@ -345,6 +346,7 @@ func handleGetAccessibleBlueprints(s store.Store) http.HandlerFunc {
 		}
 
 		results := make([]AccessibleBlueprintResponse, 0, len(bps))
+		bps = withoutSupersededBlueprints(s, bps)
 		for i := range bps {
 			results = append(results, convertBlueprintToAccessible(&bps[i], orgIDPtr))
 		}
@@ -362,6 +364,7 @@ func handleGetOrganizationOwnedBlueprints(s store.Store) http.HandlerFunc {
 			return
 		}
 		resp := make([]BlueprintInfoResponse, 0, len(bps))
+		bps = withoutSupersededBlueprints(s, bps)
 		for i := range bps {
 			resp = append(resp, convertBlueprintToInfo(&bps[i]))
 		}
@@ -378,6 +381,7 @@ func handleGetUserOwnedBlueprints(s store.Store) http.HandlerFunc {
 			return
 		}
 		resp := make([]BlueprintInfoResponse, 0, len(bps))
+		bps = withoutSupersededBlueprints(s, bps)
 		for i := range bps {
 			resp = append(resp, convertBlueprintToInfo(&bps[i]))
 		}
@@ -394,6 +398,7 @@ func handleGetSharedBlueprintsByOrganization(s store.Store) http.HandlerFunc {
 			return
 		}
 		resp := make([]BlueprintInfoResponse, 0, len(bps))
+		bps = withoutSupersededBlueprints(s, bps)
 		for i := range bps {
 			resp = append(resp, convertBlueprintToInfo(&bps[i]))
 		}
@@ -518,6 +523,7 @@ func handleGetBlueprintsByCategoryName(s store.Store) http.HandlerFunc {
 		}
 
 		resp := make([]BlueprintInfoResponse, 0, len(bps))
+		bps = withoutSupersededBlueprints(s, bps)
 		for i := range bps {
 			resp = append(resp, convertBlueprintToInfo(&bps[i]))
 		}
@@ -832,6 +838,7 @@ func handleGetBlueprintsByTag(s store.Store) http.HandlerFunc {
 			return
 		}
 		resp := make([]BlueprintInfoResponse, 0, len(bps))
+		bps = withoutSupersededBlueprints(s, bps)
 		for i := range bps {
 			resp = append(resp, convertBlueprintToInfo(&bps[i]))
 		}
@@ -1260,6 +1267,9 @@ func handleLaunchGuildFromBlueprint(server *Server) http.HandlerFunc {
 		}
 		if !allowed {
 			ReplyJSON(w, http.StatusForbidden, map[string]string{"detail": "Insufficient permissions to launch"})
+			return
+		}
+		if replySupersededBlueprint(w, server.store, blueprint.ID) {
 			return
 		}
 

@@ -100,6 +100,7 @@ type AgentModel struct {
 	AdditionalDependencies JSONBStringList `gorm:"type:jsonb"`
 	ForgeExtraDeps         JSONBStringList `gorm:"type:jsonb"`
 	ForgeLock              JSONB           `gorm:"type:jsonb"`
+	ForgeApp               JSONB           `gorm:"type:jsonb"`
 	Predicates             JSONB           `gorm:"type:jsonb"`
 	Resources              JSONB           `gorm:"column:resources;type:jsonb"`
 	QOS                    JSONB           `gorm:"column:qos;type:jsonb"`

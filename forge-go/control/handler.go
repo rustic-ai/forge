@@ -177,7 +177,7 @@ func (h *ControlQueueHandler) handlePrepareRuntime(ctx context.Context, req *pro
 		cached = h.dependencyPrewarmer.PythonPrepared()
 		err = h.dependencyPrewarmer.PreparePython(ctx)
 	case protocol.PrepareRuntimeAgentEnvironment:
-		entry, lookupErr := h.registry.Lookup(req.AgentSpec.ClassName)
+		entry, lookupErr := h.registry.LookupFor(req.AgentSpec.ClassName, req.AgentSpec.App())
 		if lookupErr != nil {
 			err = lookupErr
 		} else {
@@ -313,7 +313,7 @@ func (h *ControlQueueHandler) handleSpawn(ctx context.Context, req *protocol.Spa
 			}, 120*time.Second)
 	}
 
-	entry, err := h.registry.Lookup(req.AgentSpec.ClassName)
+	entry, err := h.registry.LookupFor(req.AgentSpec.ClassName, req.AgentSpec.App())
 	if err != nil {
 		slog.Error("handleSpawn: registry lookup failed", "class", req.AgentSpec.ClassName, "error", err)
 		_ = h.emitSpawnRejected(ctx, req, "spawn rejected because registry lookup failed", map[string]any{
@@ -379,7 +379,7 @@ func (h *ControlQueueHandler) handleSpawn(ctx context.Context, req *protocol.Spa
 	// AgentSpec.ForgeExtraDeps is a Forge extension that rustic-ai core's AgentSpec does not
 	// model, so it is stripped when the Python guild manager re-serializes the spec to build
 	// this spawn request. The guild store is the authoritative copy; re-attach from there.
-	if len(req.AgentSpec.ForgeExtraDeps) == 0 || req.AgentSpec.ForgeLock == nil {
+	if len(req.AgentSpec.ForgeExtraDeps) == 0 || req.AgentSpec.ForgeLock == nil || req.AgentSpec.ForgeApp == nil {
 		for i := range guildSpec.Agents {
 			if guildSpec.Agents[i].ID != req.AgentSpec.ID {
 				continue
@@ -395,6 +395,11 @@ func (h *ControlQueueHandler) handleSpawn(ctx context.Context, req *protocol.Spa
 				req.AgentSpec.ForgeLock = &copied
 				slog.Debug("handleSpawn: restored forge_lock from guild spec",
 					"agent_id", req.AgentSpec.ID, "guild", req.GuildID, "lock", lock.File)
+			}
+			// ForgeApp pins the agent to its app version; stripped the same way.
+			if ref := guildSpec.Agents[i].ForgeApp; ref != nil && req.AgentSpec.ForgeApp == nil {
+				copied := *ref
+				req.AgentSpec.ForgeApp = &copied
 			}
 			break
 		}
@@ -742,7 +747,7 @@ func (h *ControlQueueHandler) withoutContainerLockedAgents(sup supervisor.AgentS
 	filtered.Agents = make([]protocol.AgentSpec, 0, len(spec.Agents))
 	for _, agent := range spec.Agents {
 		if agent.ForgeLock != nil {
-			if entry, err := h.registry.Lookup(agent.ClassName); err == nil && supervisor.RunsInContainer(sup, entry) {
+			if entry, err := h.registry.LookupFor(agent.ClassName, agent.App()); err == nil && supervisor.RunsInContainer(sup, entry) {
 				continue
 			}
 		}

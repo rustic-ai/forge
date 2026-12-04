@@ -134,6 +134,9 @@ type Listing struct {
 	// Icon and Screenshots are paths under assets/.
 	Icon        string   `json:"icon,omitempty"`
 	Screenshots []string `json:"screenshots,omitempty"`
+	// ReleaseNotes says what changed in this version (Markdown). Studio
+	// shows it when someone updates to this version.
+	ReleaseNotes string `json:"release_notes,omitempty"`
 }
 
 // BlueprintSection points at the blueprint and holds its catalog fields.

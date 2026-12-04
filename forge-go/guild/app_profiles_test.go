@@ -43,7 +43,7 @@ search:
 `), 0o644))
 	spec := &protocol.GuildSpec{Agents: []protocol.AgentSpec{{ID: "a", ClassName: className}}}
 
-	paths := append([]string{hostPath}, appProfilePaths()...)
+	paths := append([]string{hostPath}, appProfilePaths(nil)...)
 	require.Len(t, paths, 2)
 	require.NoError(t, mergeRequiredDependencies(spec, db, paths...))
 	require.Equal(t, "host.SearchResolver", spec.DependencyMap["search"].ClassName)

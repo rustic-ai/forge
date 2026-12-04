@@ -54,7 +54,7 @@ func resolveGuildCredentialRequirements(
 	reg *registry.Registry,
 	configPath string,
 ) ([]resolvedAgentCredentialRequirements, error) {
-	profiles, err := loadConfiguredDependencyProfiles(configPath)
+	profiles, err := loadConfiguredDependencyProfilesFor(configPath, spec.App())
 	if err != nil {
 		return nil, err
 	}
@@ -76,7 +76,11 @@ func ResolveAgentCredentialRequirements(agent *protocol.AgentSpec, dependencyPro
 	if strings.TrimSpace(configPath) == "" {
 		configPath = dependencyConfigPath()
 	}
-	profiles, err := loadConfiguredDependencyProfiles(configPath)
+	var app *protocol.AppRef
+	if agent != nil {
+		app = agent.App()
+	}
+	profiles, err := loadConfiguredDependencyProfilesFor(configPath, app)
 	if err != nil {
 		return protocol.CredentialRequirements{}, err
 	}
@@ -131,7 +135,7 @@ func resolveAgentCredentialRequirements(
 	if agent == nil {
 		return resolvedAgentCredentialRequirements{}, fmt.Errorf("agent is required")
 	}
-	entry, err := reg.Lookup(agent.ClassName)
+	entry, err := reg.LookupFor(agent.ClassName, agent.App())
 	if err != nil {
 		return resolvedAgentCredentialRequirements{}, err
 	}

@@ -65,6 +65,14 @@ func (p configuredDependencyProfile) publicEntry(key string) ConfiguredDependenc
 }
 
 func loadConfiguredDependencyProfiles(configPath string) (map[string]configuredDependencyProfile, error) {
+	return loadConfiguredDependencyProfilesFor(configPath, nil)
+}
+
+// loadConfiguredDependencyProfilesFor loads the profiles as an installed app
+// version sees them: the host config, then that version's profiles, then
+// other apps'. Other versions of the same app are left out. With app nil
+// every installed app's profiles apply, newest version first.
+func loadConfiguredDependencyProfilesFor(configPath string, app *protocol.AppRef) (map[string]configuredDependencyProfile, error) {
 	data, err := os.ReadFile(configPath)
 	profiles := map[string]configuredDependencyProfile{}
 	if err != nil {
@@ -77,7 +85,11 @@ func loadConfiguredDependencyProfiles(configPath string) (map[string]configuredD
 
 	// Installed apps add profiles below the host config: a key the host
 	// already defines is never replaced. A broken app layer is skipped.
-	for _, file := range applayers.Files(applayers.ProfilesFile) {
+	files := applayers.Files(applayers.ProfilesFile)
+	if app != nil {
+		files = applayers.FilesFor(applayers.ProfilesFile, app.ID, app.Version)
+	}
+	for _, file := range files {
 		appData, err := os.ReadFile(file.Path)
 		if err != nil {
 			continue

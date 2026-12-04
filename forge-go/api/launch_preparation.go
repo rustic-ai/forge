@@ -126,6 +126,9 @@ func (s *Server) handleCreateLaunchPreparation() http.HandlerFunc {
 			}
 			return
 		}
+		if replySupersededBlueprint(w, s.store, blueprint.ID) {
+			return
+		}
 		allowed, err := canLaunchBlueprint(s.store, blueprint, req.UserID, req.OrgID)
 		if err != nil || !allowed {
 			ReplyError(w, http.StatusForbidden, "Insufficient permissions to prepare launch")
@@ -203,7 +206,7 @@ func (s *Server) createPreparationRecord(blueprintID string, req LaunchGuildFrom
 			}
 			return nil, false, &launchPreparationSetupError{code: "prepared_node_unavailable", err: scheduleErr}
 		}
-		entry, lookupErr := reg.Lookup(agentSpec.ClassName)
+		entry, lookupErr := reg.LookupFor(agentSpec.ClassName, agentSpec.App())
 		if lookupErr != nil {
 			scheduler.GlobalNodeRegistry.DeallocateCapacity(nodeID, scheduler.RequestedCapacity(agentSpec))
 			for _, value := range agents {

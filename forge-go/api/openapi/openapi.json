@@ -43,6 +43,10 @@
             "items": {
               "type": "string"
             }
+          },
+          "release_notes": {
+            "type": "string",
+            "description": "What changed in this version (Markdown)."
           }
         }
       },
@@ -333,6 +337,11 @@
           },
           "vulnerabilities": {
             "$ref": "#/components/schemas/AppVulnerabilities"
+          },
+          "upgrade": {
+            "type": "object",
+            "additionalProperties": true,
+            "description": "Set when the organization has an older version installed: from_version, guild_count, release_notes, and the agents, software, access and requirements that change."
           }
         }
       },
@@ -419,6 +428,14 @@
           },
           "signer": {
             "$ref": "#/components/schemas/AppInstallSigner"
+          },
+          "latest": {
+            "type": "boolean",
+            "description": "Whether this is the organization's latest installed version of the app."
+          },
+          "pending_count": {
+            "type": "integer",
+            "description": "Chats with an update in flight to or from this version."
           }
         }
       },
@@ -5601,6 +5618,514 @@
               }
             },
             "description": "Guild not found"
+          }
+        }
+      }
+    },
+    "/api/guilds/{guild_id}/app": {
+      "get": {
+        "operationId": "getGuildApp",
+        "summary": "Get Guild App Version",
+        "description": "The installed app version a chat runs, the organization's latest version, whether the chat can be updated and its update in flight.",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "guild_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "user_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The caller; updating needs the chat's creator."
+          },
+          {
+            "in": "query",
+            "name": "org_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The chat's organization."
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "description": "The chat's app version"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "description": "The chat wasn't launched from an installed app"
+          }
+        }
+      }
+    },
+    "/api/guilds/{guild_id}/upgrade/plan": {
+      "post": {
+        "operationId": "planGuildUpgrade",
+        "summary": "Plan Guild Upgrade",
+        "description": "What updating a chat to another installed version of its app does: agents kept, added and removed, software, access and requirement changes, the configuration carried over, and the target's trust. Body: {to_version?, configuration?}.",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "guild_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "user_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The caller; updating needs the chat's creator."
+          },
+          {
+            "in": "query",
+            "name": "org_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The chat's organization."
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": true
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "description": "The update plan"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "description": "Only the chat's creator can update it"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "description": "The version isn't installed or the chat can't be updated"
+          }
+        }
+      }
+    },
+    "/api/guilds/{guild_id}/upgrade": {
+      "post": {
+        "operationId": "startGuildUpgrade",
+        "summary": "Start Guild Upgrade",
+        "description": "Starts an update from a plan. Body: {plan_id, fingerprint, apply: restart_now | next_restart}.",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "guild_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "user_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The caller; updating needs the chat's creator."
+          },
+          {
+            "in": "query",
+            "name": "org_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The chat's organization."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": true
+              }
+            }
+          },
+          "description": "The plan to apply"
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "description": "The update started"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "description": "Only the chat's creator can update it"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "description": "Another update is in flight, or the plan expired or changed"
+          },
+          "412": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "description": "Requirements aren't met"
+          }
+        }
+      }
+    },
+    "/api/guilds/{guild_id}/upgrades": {
+      "get": {
+        "operationId": "listGuildUpgrades",
+        "summary": "List Guild Upgrades",
+        "description": "The chat's updates, newest first.",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "guild_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "user_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The caller; updating needs the chat's creator."
+          },
+          {
+            "in": "query",
+            "name": "org_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The chat's organization."
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": true
+                  }
+                }
+              }
+            },
+            "description": "Updates"
+          }
+        }
+      }
+    },
+    "/api/guilds/{guild_id}/upgrades/{upgrade_id}": {
+      "get": {
+        "operationId": "getGuildUpgrade",
+        "summary": "Get Guild Upgrade",
+        "description": "An update's status and step.",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "guild_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "upgrade_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "user_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The caller; updating needs the chat's creator."
+          },
+          {
+            "in": "query",
+            "name": "org_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The chat's organization."
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "description": "The update"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "description": "Not found"
+          }
+        }
+      },
+      "delete": {
+        "operationId": "cancelGuildUpgrade",
+        "summary": "Cancel Guild Upgrade",
+        "description": "Cancels an update that is preparing or waiting.",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "guild_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "upgrade_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "user_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The caller; updating needs the chat's creator."
+          },
+          {
+            "in": "query",
+            "name": "org_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The chat's organization."
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Cancelled"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "description": "The update can't be cancelled any more"
+          }
+        }
+      }
+    },
+    "/api/guilds/{guild_id}/upgrades/{upgrade_id}/apply": {
+      "post": {
+        "operationId": "applyGuildUpgrade",
+        "summary": "Apply Guild Upgrade Now",
+        "description": "Restarts the chat now to apply its waiting update.",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "guild_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "upgrade_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "user_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The caller; updating needs the chat's creator."
+          },
+          {
+            "in": "query",
+            "name": "org_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The chat's organization."
+          }
+        ],
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "description": "The chat is restarting into the new version"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "description": "The update isn't waiting"
           }
         }
       }

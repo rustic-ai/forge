@@ -44,6 +44,11 @@ type Server struct {
 	launchPreflights   *launchPreflightCache
 	launchPreparations *launchPreparationStore
 	preparationControl control.ControlPlane
+	upgradePlanStore   *upgradePlanCache
+	// upgradeOwner names this server when it claims a chat update.
+	upgradeOwner string
+	// upgradeTimings overrides defaultUpgradeTimings in tests.
+	upgradeTimings     *upgradeTimings
 	configurationError error
 	dataDir            string
 	maxFileUploadBytes int64
@@ -227,6 +232,11 @@ func (s *Server) Start(ctx context.Context) error {
 	s.server = &http.Server{
 		Addr:    s.listenAddr,
 		Handler: WithLogging(WithRecovery(WithCORS(WithJSONResponse(WithTelemetry("forge.http", router))))),
+	}
+
+	// Settle chat updates a stopped server left half done.
+	if s.store != nil {
+		s.StartAppUpgradeRecovery(ctx)
 	}
 
 	errChan := make(chan error, 1)

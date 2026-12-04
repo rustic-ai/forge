@@ -30,29 +30,10 @@ func BootstrapWithDependencyProfiles(ctx context.Context, db store.Store, pusher
 }
 
 func bootstrap(ctx context.Context, db store.Store, pusher protocol.ControlPusher, infraPublisher *infraevents.Publisher, spec *protocol.GuildSpec, orgID, createdBy, dependencyConfigPath string, dependencyProfiles map[string][]string) (*store.GuildModel, error) {
-	// Settle the guild ID first: defaults and the stored rows are named after it.
-	spec.ID = resolveGuildID(spec)
-	applyDefaults(spec)
-
-	// Dependency files are installation catalogs. Only materialize profiles
-	// required by this guild; explicit spec-level dependencies remain authoritative.
-	forgeHomeDeps := forgepath.Resolve(forgepath.DependencyConfigFile)
-	if err := mergeRequiredDependencies(spec, db, append([]string{forgeHomeDeps, dependencyConfigPath}, appProfilePaths()...)...); err != nil {
-		return nil, fmt.Errorf("failed to materialize dependencies: %w", err)
-	}
-	stripDependencyCatalogMetadata(spec)
-	if err := ApplyFilesystemGlobalRoot(spec, strings.TrimSpace(os.Getenv(forgeFilesystemGlobalRootEnv))); err != nil {
-		return nil, fmt.Errorf("failed to normalize filesystem dependency: %w", err)
-	}
-
-	// Finish the spec before storing it: the stored rows keep a copy of it.
-	if err := ValidateID(spec.ID); err != nil {
+	guildModel, agentModels, err := BuildGuildModels(spec, db, orgID, createdBy, dependencyConfigPath, dependencyProfiles)
+	if err != nil {
 		return nil, err
 	}
-	normalizeRuntimeSpecIDs(spec, spec.ID)
-	applyStateManagerConfig(spec, orgID, spec.ID)
-
-	guildModel, agentModels := buildModelsWithDependencyProfiles(spec, orgID, createdBy, dependencyProfiles)
 	if err := db.CreateGuildWithAgents(guildModel, agentModels); err != nil {
 		return nil, fmt.Errorf("failed to persist guild and agents: %w", err)
 	}
@@ -73,6 +54,37 @@ func bootstrap(ctx context.Context, db store.Store, pusher protocol.ControlPushe
 	slog.Info("Guild bootstrap complete. Enqueued GuildManagerAgent.", "guild_id", guildModel.ID)
 
 	return guildModel, nil
+}
+
+// BuildGuildModels finishes a guild spec (defaults, dependencies, state
+// manager) and builds the rows bootstrap stores, without storing anything.
+// App updates use it to build a chat's new rows.
+func BuildGuildModels(spec *protocol.GuildSpec, db store.Store, orgID, createdBy, dependencyConfigPath string, dependencyProfiles map[string][]string) (*store.GuildModel, []store.AgentModel, error) {
+	// Settle the guild ID first: defaults and the stored rows are named after it.
+	spec.ID = resolveGuildID(spec)
+	applyDefaults(spec)
+
+	// Dependency files are installation catalogs. Only materialize profiles
+	// required by this guild; explicit spec-level dependencies remain authoritative.
+	forgeHomeDeps := forgepath.Resolve(forgepath.DependencyConfigFile)
+	if err := mergeRequiredDependencies(spec, db, append([]string{forgeHomeDeps, dependencyConfigPath}, appProfilePaths(spec.App())...)...); err != nil {
+		return nil, nil, fmt.Errorf("failed to materialize dependencies: %w", err)
+	}
+	stripDependencyCatalogMetadata(spec)
+	if err := ApplyFilesystemGlobalRoot(spec, strings.TrimSpace(os.Getenv(forgeFilesystemGlobalRootEnv))); err != nil {
+		return nil, nil, fmt.Errorf("failed to normalize filesystem dependency: %w", err)
+	}
+
+	// Finish the spec before storing it: the stored rows keep a copy of it.
+	if err := ValidateID(spec.ID); err != nil {
+		return nil, nil, err
+	}
+	normalizeRuntimeSpecIDs(spec, spec.ID)
+	applyStateManagerConfig(spec, orgID, spec.ID)
+
+	guildModel, agentModels := buildModelsWithDependencyProfiles(spec, orgID, createdBy, dependencyProfiles)
+	recordAppRoutes(guildModel)
+	return guildModel, agentModels, nil
 }
 
 func EnqueueGuildManagerSpawn(ctx context.Context, pusher protocol.ControlPusher, infraPublisher *infraevents.Publisher, spec *protocol.GuildSpec, orgID, createdBy string) error {
@@ -360,10 +372,62 @@ func mergeDependencies(spec *protocol.GuildSpec, configPath string) error {
 	return nil
 }
 
-// appProfilePaths returns the dependency profiles of installed apps. They come
-// after the host files, so host and user profiles always win.
-func appProfilePaths() []string {
-	files := applayers.Files(applayers.ProfilesFile)
+// AppRecordKey is the guild property that records the installed app version
+// a guild runs and the agents and routes that version created.
+const AppRecordKey = "forge_app"
+
+// AppRefForAgent returns the installed app version a guild's app record
+// pins an agent to, or nil when the agent isn't one of the app's.
+func AppRefForAgent(properties map[string]interface{}, agentID string) *protocol.AppRef {
+	record, ok := properties[AppRecordKey].(map[string]interface{})
+	if !ok {
+		return nil
+	}
+	appID, _ := record["id"].(string)
+	version, _ := record["version"].(string)
+	agents, _ := record["agents"].(map[string]interface{})
+	if appID == "" || version == "" {
+		return nil
+	}
+	for _, id := range agents {
+		if id == agentID {
+			return &protocol.AppRef{ID: appID, Version: version}
+		}
+	}
+	return nil
+}
+
+// recordAppRoutes gives the guild's routes their ids before they are stored
+// and lists them in the guild's app record, so an update can tell the app's
+// routes from routes added later.
+func recordAppRoutes(model *store.GuildModel) {
+	for i := range model.Routes {
+		if model.Routes[i].ID == "" {
+			model.Routes[i].ID = idgen.NewShortUUID()
+		}
+	}
+	record, ok := model.Properties[AppRecordKey].(map[string]interface{})
+	if !ok {
+		return
+	}
+	// Every route of a guild being built comes from its app's blueprint.
+	ids := make([]interface{}, 0, len(model.Routes))
+	for i := range model.Routes {
+		ids = append(ids, model.Routes[i].ID)
+	}
+	record["routes"] = ids
+}
+
+// appProfilePaths returns the dependency profiles of installed apps as the
+// given app version sees them (nil: every installed app). They come after the
+// host files, so host and user profiles always win.
+func appProfilePaths(app *protocol.AppRef) []string {
+	var files []applayers.LayerFile
+	if app != nil {
+		files = applayers.FilesFor(applayers.ProfilesFile, app.ID, app.Version)
+	} else {
+		files = applayers.Files(applayers.ProfilesFile)
+	}
 	paths := make([]string, 0, len(files))
 	for _, file := range files {
 		paths = append(paths, file.Path)

@@ -85,7 +85,7 @@ func (d *DispatchingSupervisor) selectSupervisor(entry *registry.AgentRegistryEn
 func (d *DispatchingSupervisor) Launch(ctx context.Context, guildID string, agentSpec *protocol.AgentSpec, reg *registry.Registry, env []string) error {
 	log := logging.FromContext(ctx, slog.Default())
 
-	entry, err := reg.Lookup(agentSpec.ClassName)
+	entry, err := reg.LookupFor(agentSpec.ClassName, agentSpec.App())
 	if err != nil {
 		return err
 	}

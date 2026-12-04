@@ -181,3 +181,26 @@ type LayerFile struct {
 	Layer Layer
 	Path  string
 }
+
+// FilesFor is Files as one installed app version sees it: that version's file
+// first, then other apps' files. Other versions of the same app are left out,
+// so a guild pinned to a version never picks up a newer version's
+// definitions. With an empty appID it is Files.
+func FilesFor(name, appID, version string) []LayerFile {
+	all := Files(name)
+	if appID == "" {
+		return all
+	}
+	files := make([]LayerFile, 0, len(all))
+	for _, file := range all {
+		if file.Layer.AppID == appID && file.Layer.Version == version {
+			files = append([]LayerFile{file}, files...)
+		}
+	}
+	for _, file := range all {
+		if file.Layer.AppID != appID {
+			files = append(files, file)
+		}
+	}
+	return files
+}

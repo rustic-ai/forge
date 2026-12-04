@@ -282,7 +282,7 @@ func (b *GuildBuilder) BuildSpec() (*protocol.GuildSpec, error) {
 	if err := b.mergeDependencyMap(forgepath.DependencyConfigPath()); err != nil {
 		return nil, fmt.Errorf("failed to merge dependencies: %w", err)
 	}
-	for _, path := range appProfilePaths() {
+	for _, path := range appProfilePaths(b.spec.App()) {
 		if err := b.mergeDependencyMap(path); err != nil {
 			return nil, fmt.Errorf("failed to merge app dependencies: %w", err)
 		}

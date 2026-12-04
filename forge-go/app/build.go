@@ -28,6 +28,7 @@ func Build(dir string, host *Host) (*Package, Report, error) {
 	if err != nil {
 		return nil, Report{}, err
 	}
+	requireReleaseNotesSupport(&manifest, version.Version)
 
 	entry := manifest.Blueprint.Entry
 	if entry == "" {
@@ -138,6 +139,27 @@ func Build(dir string, host *Host) (*Package, Report, error) {
 	requirements := report.Requirements
 	pkg.Manifest.Requirements = &requirements
 	return pkg, report, nil
+}
+
+// requireReleaseNotesSupport makes a package with release notes need a Forge
+// that knows the field: older Forges refuse unknown manifest fields before
+// they read engines, so the range only helps newer Forges explain it. A
+// range the author set is kept, and a development build adds none.
+func requireReleaseNotesSupport(manifest *Manifest, running string) {
+	if strings.TrimSpace(manifest.Listing.ReleaseNotes) == "" {
+		return
+	}
+	if strings.TrimSpace(manifest.Engines[EngineForge]) != "" {
+		return
+	}
+	v, ok := runningVersion(running)
+	if !ok {
+		return
+	}
+	if manifest.Engines == nil {
+		manifest.Engines = map[string]string{}
+	}
+	manifest.Engines[EngineForge] = fmt.Sprintf(">=%d.%d.%d", v.major, v.minor, v.patch)
 }
 
 func readSourceManifest(root string) (Manifest, error) {

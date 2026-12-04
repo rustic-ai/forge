@@ -89,6 +89,23 @@ func (s *Server) HandleRelaunchGuild(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// An update being applied starts the guild itself; a waiting update is
+	// applied when none of the guild's workloads run.
+	if active, err := s.store.GetActiveAppGuildUpgrade(guildID); err == nil {
+		switch active.Status {
+		case store.UpgradeSwitching, store.UpgradeStarting:
+			ReplyJSON(w, http.StatusOK, map[string]interface{}{"is_relaunching": true})
+			return
+		case store.UpgradePendingRestart:
+			workloads, err := s.activeGuildWorkloads(r.Context(), guildModel)
+			if err == nil && len(workloads) == 0 {
+				go s.applyWaitingUpgrade(active.ID, false)
+				ReplyJSON(w, http.StatusOK, map[string]interface{}{"is_relaunching": true})
+				return
+			}
+		}
+	}
+
 	isRunning, err := isManagerAgentRunning(r.Context(), s.statusStore, guildID)
 	if err != nil {
 		ReplyError(w, http.StatusInternalServerError, "failed to inspect guild runtime state")

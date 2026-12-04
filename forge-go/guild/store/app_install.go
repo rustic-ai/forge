@@ -25,6 +25,10 @@ type AppInstall struct {
 	// CreatedAgentClasses lists the catalog agent rows this install added, so
 	// uninstall removes only those.
 	CreatedAgentClasses JSONBStringList `gorm:"type:jsonb" json:"created_agent_classes"`
+	// ReplacedAgentEntries keeps the catalog agent rows this install
+	// replaced (an earlier version of the same app created them), so
+	// uninstalling it or rolling its install back puts them back.
+	ReplacedAgentEntries RawJSON `gorm:"type:jsonb" json:"-"`
 
 	// SignerType and SignerIdentity pin who signed this install; later
 	// versions of the app id are compared against them. Empty when unsigned.

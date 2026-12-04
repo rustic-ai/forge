@@ -55,8 +55,14 @@ func TestAppUpgradeReplacesItsOwnDefinitions(t *testing.T) {
 	if !resp.Installable || len(resp.Conflicts) != 0 {
 		t.Fatalf("upgrade: installable=%v conflicts=%+v errors=%v", resp.Installable, resp.Conflicts, resp.Errors)
 	}
-	if !strings.Contains(strings.Join(resp.Warnings, " "), "Version 1.0.0 of this app is installed") {
+	if !strings.Contains(strings.Join(resp.Warnings, " "), "Existing chats stay on 1.0.0 until they are updated") {
 		t.Fatalf("warnings = %v", resp.Warnings)
+	}
+	if resp.Upgrade == nil || resp.Upgrade.FromVersion != "1.0.0" || len(resp.Upgrade.Agents.Changed) != 1 {
+		t.Fatalf("upgrade = %+v", resp.Upgrade)
+	}
+	if changes := strings.Join(resp.Upgrade.Agents.Changed[0].Changes, " "); !strings.Contains(changes, "example-echo-2") {
+		t.Fatalf("agent changes = %q", changes)
 	}
 	if rr := env.upload(t, "/catalog/apps", next, installFields); rr.Code != http.StatusCreated {
 		t.Fatalf("install 1.10.0: %d %s", rr.Code, rr.Body.String())

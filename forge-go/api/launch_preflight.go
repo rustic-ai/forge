@@ -213,6 +213,9 @@ func (s *Server) handlePreflightGuildFromBlueprint() http.HandlerFunc {
 			}
 			return
 		}
+		if replySupersededBlueprint(w, s.store, blueprint.ID) {
+			return
+		}
 		allowed, err := canLaunchBlueprint(s.store, blueprint, req.UserID, req.OrgID)
 		if err != nil || !allowed {
 			if err != nil {

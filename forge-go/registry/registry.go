@@ -77,8 +77,12 @@ type injection struct {
 // file comes first; installed apps (FORGE_HOME/apps) add entries below it.
 // It is safe for concurrent use.
 type Registry struct {
-	mu         sync.RWMutex
-	entries    map[string]AgentRegistryEntry
+	mu      sync.RWMutex
+	entries map[string]AgentRegistryEntry
+	// versions holds every installed app version's own entries, keyed by
+	// "<app id>@<version>" and class name, so an agent pinned to a version
+	// finds that version's definition even when a newer one is installed.
+	versions   map[string]map[string]AgentRegistryEntry
 	path       string
 	oauthMgr   *oauth.Manager
 	injections []injection
@@ -125,31 +129,33 @@ func Load(path string, oauthMgr *oauth.Manager) (*Registry, error) {
 		}
 	}
 	r := &Registry{path: path, oauthMgr: oauthMgr, lastMiss: map[string]time.Time{}}
-	entries, err := r.build()
+	entries, versions, err := r.build()
 	if err != nil {
 		return nil, err
 	}
-	r.entries = entries
+	r.entries, r.versions = entries, versions
 	return r, nil
 }
 
-// build reads the host file and the installed app layers into a new map.
-func (r *Registry) build() (map[string]AgentRegistryEntry, error) {
+// build reads the host file and the installed app layers into a new map,
+// and each installed app version's own entries.
+func (r *Registry) build() (map[string]AgentRegistryEntry, map[string]map[string]AgentRegistryEntry, error) {
 	data, err := os.ReadFile(r.path)
 	if err != nil {
-		return nil, fmt.Errorf("failed to read registry file %s: %w", r.path, err)
+		return nil, nil, fmt.Errorf("failed to read registry file %s: %w", r.path, err)
 	}
 	hostEntries, err := ParseEntries(data, r.path)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	entries := make(map[string]AgentRegistryEntry, len(hostEntries))
 	for _, entry := range hostEntries {
 		entries[entry.ClassName] = entry
 	}
 	if err := validateOAuth(entries, r.oauthMgr); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
+	versions := map[string]map[string]AgentRegistryEntry{}
 
 	// App layers never replace an entry. A conflicting one is skipped with a
 	// warning, so one bad install can't stop Forge from starting; installs
@@ -173,6 +179,12 @@ func (r *Registry) build() (map[string]AgentRegistryEntry, error) {
 			slog.Warn("skipping app registry layer", "app", appID, "error", err)
 			continue
 		}
+		own := make(map[string]AgentRegistryEntry, len(appEntries))
+		for _, entry := range appEntries {
+			entry.SourceApp = appID
+			own[entry.ClassName] = entry
+		}
+		versions[appID] = own
 		for _, entry := range appEntries {
 			if existing, ok := entries[entry.ClassName]; ok {
 				if !SameDefinition(existing, entry) {
@@ -188,8 +200,11 @@ func (r *Registry) build() (map[string]AgentRegistryEntry, error) {
 
 	for _, inj := range r.injections {
 		applyInjection(entries, inj)
+		for _, own := range versions {
+			applyInjection(own, inj)
+		}
 	}
-	return entries, nil
+	return entries, versions, nil
 }
 
 func sourceLabel(entry AgentRegistryEntry) string {
@@ -205,11 +220,11 @@ func sourceLabel(entry AgentRegistryEntry) string {
 func (r *Registry) Reload() error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	entries, err := r.build()
+	entries, versions, err := r.build()
 	if err != nil {
 		return err
 	}
-	r.entries = entries
+	r.entries, r.versions = entries, versions
 	return nil
 }
 
@@ -217,29 +232,79 @@ func (r *Registry) Reload() error {
 // miss rescans the installed apps (at most once a second per class), so an app
 // installed by another process is found without a restart.
 func (r *Registry) Lookup(className string) (*AgentRegistryEntry, error) {
+	return r.LookupFor(className, nil)
+}
+
+// LookupAgent finds the registry entry for an agent spec: its class, as the
+// installed app version the agent belongs to defines it.
+func (r *Registry) LookupAgent(spec *protocol.AgentSpec) (*AgentRegistryEntry, error) {
+	return r.LookupFor(spec.ClassName, spec.App())
+}
+
+// LookupFor finds an agent class as the given installed app version sees it:
+// the host registry first, then that version's own entries, then entries
+// other apps add. Other versions of the same app are never used, so a guild
+// pinned to a version keeps that version's definition when a newer one is
+// installed. With app nil it is Lookup.
+func (r *Registry) LookupFor(className string, app *protocol.AppRef) (*AgentRegistryEntry, error) {
 	r.mu.RLock()
-	entry, exists := r.entries[className]
+	entry, exists := r.find(className, app)
 	r.mu.RUnlock()
 	if exists {
 		return &entry, nil
 	}
 
+	missKey := className
+	if app != nil {
+		missKey = className + "\x00" + app.ID + "@" + app.Version
+	}
 	r.mu.Lock()
-	if entry, exists = r.entries[className]; !exists && r.path != "" && time.Since(r.lastMiss[className]) >= missReloadInterval {
+	if entry, exists = r.find(className, app); !exists && r.path != "" && time.Since(r.lastMiss[missKey]) >= missReloadInterval {
 		if r.lastMiss == nil {
 			r.lastMiss = map[string]time.Time{}
 		}
-		r.lastMiss[className] = time.Now()
-		if entries, err := r.build(); err == nil {
-			r.entries = entries
-			entry, exists = r.entries[className]
+		r.lastMiss[missKey] = time.Now()
+		if entries, versions, err := r.build(); err == nil {
+			r.entries, r.versions = entries, versions
+			entry, exists = r.find(className, app)
 		}
 	}
 	r.mu.Unlock()
 	if !exists {
+		if app != nil {
+			return nil, fmt.Errorf("agent class not found in registry for %s@%s: %s", app.ID, app.Version, className)
+		}
 		return nil, fmt.Errorf("agent class not found in registry: %s", className)
 	}
 	return &entry, nil
+}
+
+// find resolves a class for an app version. The caller holds r.mu.
+func (r *Registry) find(className string, app *protocol.AppRef) (AgentRegistryEntry, bool) {
+	entry, exists := r.entries[className]
+	if app == nil || app.ID == "" {
+		return entry, exists
+	}
+	if exists && entry.SourceApp == "" {
+		return entry, true
+	}
+	if own, ok := r.versions[app.ID+"@"+app.Version][className]; ok {
+		return own, true
+	}
+	if exists && !strings.HasPrefix(entry.SourceApp, app.ID+"@") {
+		return entry, true
+	}
+	// The merged view picked another version of this app; another app may
+	// still define the class.
+	for key, own := range r.versions {
+		if strings.HasPrefix(key, app.ID+"@") {
+			continue
+		}
+		if candidate, ok := own[className]; ok {
+			return candidate, true
+		}
+	}
+	return AgentRegistryEntry{}, false
 }
 
 // Entries returns a copy of every entry, keyed by class name.
@@ -272,11 +337,24 @@ func applyInjection(entries map[string]AgentRegistryEntry, inj injection) bool {
 func (r *Registry) InjectFilesystem(className string, fs FilesystemPermission) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	inj := injection{className: className, filesystem: &fs}
-	if !applyInjection(r.entries, inj) {
-		return fmt.Errorf("class not found: %s", className)
+	return r.inject(injection{className: className, filesystem: &fs})
+}
+
+// inject applies an injection to the merged entries and every app version's
+// own entries. The caller holds r.mu.
+func (r *Registry) inject(inj injection) error {
+	found := applyInjection(r.entries, inj)
+	for _, own := range r.versions {
+		if applyInjection(own, inj) {
+			found = true
+		}
 	}
+	// Kept even when no entry has the class yet: an app installed later gets
+	// it when the registry is rebuilt.
 	r.injections = append(r.injections, inj)
+	if !found {
+		return fmt.Errorf("class not found: %s", inj.className)
+	}
 	return nil
 }
 
@@ -284,12 +362,7 @@ func (r *Registry) InjectFilesystem(className string, fs FilesystemPermission) e
 func (r *Registry) InjectNetwork(className string, networks []string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	inj := injection{className: className, network: append([]string{}, networks...)}
-	if !applyInjection(r.entries, inj) {
-		return fmt.Errorf("class not found: %s", className)
-	}
-	r.injections = append(r.injections, inj)
-	return nil
+	return r.inject(injection{className: className, network: append([]string{}, networks...)})
 }
 
 // ClassNames returns all registered class names.
