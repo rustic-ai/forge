@@ -32,6 +32,9 @@ type Config struct {
 	Packages []PackageSource `yaml:"packages"`
 	// Yanked maps "id@version" to why that version shouldn't be installed.
 	Yanked map[string]string `yaml:"yanked"`
+	// Unlisted maps an app id to why the store leaves the app out: none of
+	// its packages are listed, whatever source they come from.
+	Unlisted map[string]string `yaml:"unlisted"`
 	// HostPackages copies packages into the site (the default). When false,
 	// the catalog links to where each package came from.
 	HostPackages *bool `yaml:"host_packages"`
@@ -104,7 +107,18 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("store.yaml: yanked key %q must be <app id>@<version>", key)
 		}
 	}
+	for id := range c.Unlisted {
+		if !app.ValidAppID(id) {
+			return fmt.Errorf("store.yaml: unlisted key %q must be an app id", id)
+		}
+	}
 	return nil
+}
+
+// Lists reports whether the store lists the app: false when it's unlisted.
+func (c *Config) Lists(appID string) bool {
+	_, unlisted := c.Unlisted[appID]
+	return !unlisted
 }
 
 // HostsPackages reports whether packages are copied into the site.

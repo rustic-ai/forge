@@ -182,6 +182,17 @@ forge store export [--config store.yaml] [--out .] [--format jekyll|json] [--tru
 
 Packages come from `path` globs, `https` URLs and every release of a GitHub repository (`github_releases: owner/repo`, read with `GITHUB_TOKEN` when it is set). The export fails if a package can't be read, or if two packages with the same app id and version differ. It lists the files it wrote in `.rustic-store-generated` and removes the ones a later export no longer writes, leaving other files alone.
 
+`store.yaml` can withdraw versions and leave apps out:
+
+```yaml
+yanked:                        # still listed, marked withdrawn, with the reason
+  com.example.notes@1.2.0: Loses notes on save
+unlisted:                      # not listed at all, whatever source has them
+  com.example.demo: For development only
+```
+
+An unlisted app's packages are skipped before they're checked, so they don't count toward `--require`, and the export writes no catalog entry, page or package for them. People who installed one keep it, but the store offers no updates.
+
 ## Compiled defaults vs. documented overrides
 
 It's easy to conflate the examples in the README and runbooks with what you get from a bare invocation. The table below disambiguates:

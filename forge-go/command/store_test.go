@@ -271,6 +271,43 @@ func TestStoreExportRefusals(t *testing.T) {
 	}
 }
 
+func TestStoreExportUnlisted(t *testing.T) {
+	f := newStoreFixture(t)
+	writePackage(t, filepath.Join(f.dir, "packages"), storeTestPackage(t, "com.example.echo", "1.2.0", f.key))
+	// Unsigned, so --require verified would refuse it if it were listed.
+	writePackage(t, filepath.Join(f.dir, "packages"), storeTestPackage(t, "org.other.unsigned", "0.1.0", nil))
+	f.writeConfig(t, "yanked:\n  org.other.unsigned@0.1.0: broken\nunlisted:\n  org.other.unsigned: for development only\n  com.example.never-released: not ready\n")
+
+	out, err := f.export(t, formatJekyll, requireVerified)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Neither an unlisted app nor a yanked version of one is warned about.
+	if !strings.Contains(out, "Exported 1 app(s), 1 version(s)") || !strings.Contains(out, "left out 1 unlisted app(s)") ||
+		strings.Contains(out, "warning") {
+		t.Fatalf("output = %q", out)
+	}
+	catalog, _, err := appstore.Parse([]byte(f.read(t, "rustic-store.json")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(catalog.Apps) != 1 || catalog.App("org.other.unsigned") != nil {
+		t.Fatalf("catalog apps = %+v", catalog.Apps)
+	}
+	for _, gone := range []string{"_apps/org.other.unsigned.md", "packages/org.other.unsigned-0.1.0.rustic", "assets/apps/org.other.unsigned"} {
+		if _, err := os.Stat(filepath.Join(f.out, gone)); !os.IsNotExist(err) {
+			t.Errorf("%s was written", gone)
+		}
+	}
+	var site siteData
+	if err := json.Unmarshal([]byte(f.read(t, "_data/store.json")), &site); err != nil {
+		t.Fatal(err)
+	}
+	if len(site.Apps) != 1 || site.Apps[0].AppID != "com.example.echo" {
+		t.Fatalf("site apps = %+v", site.Apps)
+	}
+}
+
 func TestStoreExportGitHubReleases(t *testing.T) {
 	t.Setenv(appstore.AllowLocalEnv, "1")
 	t.Setenv("GITHUB_TOKEN", "test-token")
