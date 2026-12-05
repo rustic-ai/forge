@@ -2,6 +2,7 @@ package oauth
 
 import (
 	"context"
+	"errors"
 	"net/url"
 	"os"
 	"strings"
@@ -606,6 +607,9 @@ func TestGetAccessToken_ReturnsUnexpiredTokenWithoutWriting(t *testing.T) {
 			if tc.wantErr {
 				if err == nil {
 					t.Fatalf("GetAccessToken succeeded with %q, want an error", got)
+				}
+				if !errors.Is(err, ErrRefreshFailed) {
+					t.Fatalf("an expired token that cannot be renewed reads as ErrRefreshFailed, got %v", err)
 				}
 				return
 			}

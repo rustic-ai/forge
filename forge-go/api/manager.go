@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"os"
 	"reflect"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/rustic-ai/forge/forge-go/guild"
 	"github.com/rustic-ai/forge/forge-go/guild/store"
+	"github.com/rustic-ai/forge/forge-go/launchevents"
 	"github.com/rustic-ai/forge/forge-go/protocol"
 )
 
@@ -209,7 +211,8 @@ func (s *Server) HandleManagerEnsureAgent(w http.ResponseWriter, r *http.Request
 		ReplyError(w, http.StatusBadRequest, "guild_id required")
 		return
 	}
-	if _, err := s.store.GetGuild(guildID); err != nil {
+	guildModel, err := s.store.GetGuild(guildID)
+	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			ReplyError(w, http.StatusNotFound, "guild not found")
 			return
@@ -261,6 +264,10 @@ func (s *Server) HandleManagerEnsureAgent(w http.ResponseWriter, r *http.Request
 	if isManager {
 		spec.Properties = withoutManagerSpecCopy(withoutManagerCredentials(spec.Properties))
 	}
+	missing := []launchevents.CredentialNeed{}
+	if !isManager {
+		missing = s.missingAgentCredentials(guildModel, &spec, validatedProfiles)
+	}
 
 	if existing, err := s.store.GetAgent(guildID, spec.ID); err == nil {
 		if isManager {
@@ -280,8 +287,9 @@ func (s *Server) HandleManagerEnsureAgent(w http.ResponseWriter, r *http.Request
 				return
 			}
 			ReplyJSON(w, http.StatusOK, EnsureAgentResponse{
-				AgentID: spec.ID,
-				Created: false,
+				AgentID:            spec.ID,
+				Created:            false,
+				MissingCredentials: missing,
 			})
 			return
 		}
@@ -303,8 +311,9 @@ func (s *Server) HandleManagerEnsureAgent(w http.ResponseWriter, r *http.Request
 			}
 		}
 		ReplyJSON(w, http.StatusOK, EnsureAgentResponse{
-			AgentID: spec.ID,
-			Created: false,
+			AgentID:            spec.ID,
+			Created:            false,
+			MissingCredentials: missing,
 		})
 		return
 	} else if !errors.Is(err, store.ErrNotFound) {
@@ -319,9 +328,45 @@ func (s *Server) HandleManagerEnsureAgent(w http.ResponseWriter, r *http.Request
 		return
 	}
 	ReplyJSON(w, http.StatusCreated, EnsureAgentResponse{
-		AgentID: spec.ID,
-		Created: true,
+		AgentID:            spec.ID,
+		Created:            true,
+		MissingCredentials: missing,
 	})
+}
+
+// missingAgentCredentials returns the mandatory credentials an agent would launch without,
+// with the labels the user knows them by. A requirement that cannot be resolved is not
+// reported here: the launch reports it.
+func (s *Server) missingAgentCredentials(guildModel *store.GuildModel, spec *protocol.AgentSpec, profiles []string) []launchevents.CredentialNeed {
+	needs := []launchevents.CredentialNeed{}
+	guildSpec := store.ToGuildSpec(guildModel)
+	guildSpec.Agents = []protocol.AgentSpec{*spec}
+	response, err := s.evaluateAgentRequirements(guildSpec, map[string][]string{spec.ID: profiles}, []string{spec.ID}, guildModel.OrganizationID)
+	if err != nil {
+		slog.Warn("could not check an added agent's credentials", "guild_id", guildModel.ID, "agent_id", spec.ID, "error", err)
+		return needs
+	}
+	return requirementNeeds(response.Requirements)
+}
+
+// requirementNeeds lists the mandatory requirements that are not configured as credential needs.
+func requirementNeeds(requirements []LaunchRequirement) []launchevents.CredentialNeed {
+	needs := []launchevents.CredentialNeed{}
+	for _, requirement := range requirements {
+		if requirement.Optional || requirement.Status == "configured" {
+			continue
+		}
+		need := launchevents.CredentialNeed{Kind: requirement.Kind, Label: requirement.Label}
+		if requirement.Kind == "oauth" {
+			provider := requirement.provider
+			need.Provider = &provider
+		} else {
+			key := requirement.secretKey
+			need.Key = &key
+		}
+		needs = append(needs, need)
+	}
+	return needs
 }
 
 // isGuildManagerAgent reports whether spec is the guild's own manager agent.
@@ -578,6 +623,9 @@ func (s *Server) HandleManagerProcessHeartbeat(w http.ResponseWriter, r *http.Re
 		return
 	}
 
+	if len(lastError) > 0 {
+		lastError = s.withCredentialNeeds(guildID, req.AgentID, lastError)
+	}
 	update := store.LaunchStatusUpdate{
 		LastError:    store.NullableJSON(lastError),
 		SetLastError: len(lastError) > 0 || req.ClearLastError,
@@ -620,4 +668,67 @@ func agentFailures(model *store.GuildModel) map[string]json.RawMessage {
 		return nil
 	}
 	return failures
+}
+
+// withCredentialNeeds names the credentials of a stored failure that says an agent's credentials
+// were rejected or expired. The agent that reported it knows only its dependency, not the key
+// behind it; Forge knows which credentials the agent was launched with, so the user is asked
+// for those. A failure that already names its credentials, or of another reason, is unchanged.
+func (s *Server) withCredentialNeeds(guildID, agentID string, lastError json.RawMessage) json.RawMessage {
+	var failure map[string]json.RawMessage
+	if err := json.Unmarshal(lastError, &failure); err != nil {
+		return lastError
+	}
+	var reason string
+	_ = json.Unmarshal(failure["reason"], &reason)
+	if reason != string(launchevents.ReasonCredentialRejected) && reason != string(launchevents.ReasonCredentialExpired) {
+		return lastError
+	}
+	var existing []launchevents.CredentialNeed
+	_ = json.Unmarshal(failure["missing_credentials"], &existing)
+	if len(existing) > 0 {
+		return lastError
+	}
+	model, err := s.store.GetGuild(guildID)
+	if err != nil {
+		return lastError
+	}
+	var agentModel *store.AgentModel
+	for index := range model.Agents {
+		if model.Agents[index].ID == agentID {
+			agentModel = &model.Agents[index]
+		}
+	}
+	if agentModel == nil {
+		return lastError
+	}
+	guildSpec := store.ToGuildSpec(model)
+	response, err := s.evaluateAgentRequirements(guildSpec, map[string][]string{agentID: agentModel.LaunchDependencyProfiles()}, []string{agentID}, model.OrganizationID)
+	if err != nil {
+		return lastError
+	}
+	needs := []launchevents.CredentialNeed{}
+	for _, requirement := range response.Requirements {
+		if requirement.Optional {
+			continue
+		}
+		if reason == string(launchevents.ReasonCredentialExpired) && requirement.Kind != "oauth" {
+			continue
+		}
+		requirement.Status = "rejected"
+		needs = append(needs, requirementNeeds([]LaunchRequirement{requirement})...)
+	}
+	if len(needs) == 0 {
+		return lastError
+	}
+	raw, err := json.Marshal(needs)
+	if err != nil {
+		return lastError
+	}
+	failure["missing_credentials"] = raw
+	enriched, err := json.Marshal(failure)
+	if err != nil {
+		return lastError
+	}
+	return enriched
 }

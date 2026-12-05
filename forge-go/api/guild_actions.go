@@ -36,6 +36,13 @@ type RetryGuildRequest struct {
 	AgentIDs []string `json:"agent_ids,omitempty"`
 }
 
+// RemoveGuildAgentRequest is the body of POST /api/guilds/{id}/agents/{agent_id}/remove
+// (RemoveGuildAgentReq).
+type RemoveGuildAgentRequest struct {
+	// RequestedBy is read only when the request carries no authenticated caller (see callerID).
+	RequestedBy string `json:"requested_by"`
+}
+
 // StopGuildActionRequest is the body of POST /api/guilds/{id}/stop (StopGuildReq).
 type StopGuildActionRequest struct {
 	// UserID is read only when the request carries no authenticated caller (see callerID).
@@ -133,6 +140,13 @@ func (s *Server) HandleRetryGuild(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// A retry launches agents again: check their credentials first. A retry of the whole guild
+	// may relaunch its manager, which launches every agent, so it checks the whole guild.
+	if blocked := s.blockedRequirements(model, req.AgentIDs); blocked != nil {
+		s.replyBlockedLaunch(w, blocked, req.RequestedBy, model.OrganizationID)
+		return
+	}
+
 	state, err := guildManagerState(r.Context(), s.statusStore, model)
 	if err != nil {
 		ReplyError(w, http.StatusInternalServerError, "failed to inspect guild runtime state")
@@ -174,6 +188,59 @@ func (s *Server) HandleRetryGuild(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ReplyJSON(w, http.StatusAccepted, GuildActionResponse{Mode: guildActionRelaunched})
+}
+
+// HandleRemoveGuildAgent removes an agent from a running guild, through its manager. Only the
+// manager removes members: with none running there is nothing to remove the agent from, and the
+// next launch of the guild would launch it again, so the request is refused.
+func (s *Server) HandleRemoveGuildAgent(w http.ResponseWriter, r *http.Request) {
+	guildID := r.PathValue("id")
+	agentID := strings.TrimSpace(r.PathValue("agent_id"))
+	model, ok := s.loadGuildForAction(w, guildID)
+	if !ok {
+		return
+	}
+	var req RemoveGuildAgentRequest
+	if !decodeJSONBody(w, r, &req) {
+		return
+	}
+	req.RequestedBy = s.callerID(r, req.RequestedBy)
+	if req.RequestedBy == "" {
+		ReplyError(w, http.StatusUnprocessableEntity, "requested_by is required")
+		return
+	}
+	if model.Status == store.GuildStatusStopped || model.Status == store.GuildStatusStopping {
+		ReplyError(w, http.StatusBadRequest, "Guild is stopped")
+		return
+	}
+	if agentID == guildID+"#manager_agent" || strings.HasPrefix(agentID, userProxyAgentID("")) {
+		ReplyError(w, http.StatusBadRequest, "the guild manager and user proxies cannot be removed")
+		return
+	}
+	found := false
+	for _, agent := range model.Agents {
+		if agent.ID == agentID {
+			found = true
+			break
+		}
+	}
+	if !found {
+		ReplyError(w, http.StatusNotFound, "Agent not found")
+		return
+	}
+	state, err := guildManagerState(r.Context(), s.statusStore, model)
+	if err != nil {
+		ReplyError(w, http.StatusInternalServerError, "failed to inspect guild runtime state")
+		return
+	}
+	if state != managerLive {
+		ReplyError(w, http.StatusConflict, "the guild manager is not running")
+		return
+	}
+	if !s.sendToManager(w, r, guildID, launchevents.RemoveAgentFormat, map[string]string{"agent_id": agentID}) {
+		return
+	}
+	ReplyJSON(w, http.StatusAccepted, GuildActionResponse{Mode: guildActionRequested})
 }
 
 // HandleStopGuild stops the guild: through its running manager, or, when none runs, by stopping

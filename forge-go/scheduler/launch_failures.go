@@ -129,7 +129,7 @@ func (r *Reconciler) applyFailedStatus(ctx context.Context, p AgentPlacement, st
 		return true
 	}
 	if status.Terminal {
-		r.failLaunch(ctx, p, reason, message)
+		r.failLaunch(ctx, p, reason, message, status.MissingCredentials...)
 		return true
 	}
 	from := p.DispatchedAt
@@ -228,13 +228,14 @@ func (r *Reconciler) clearFailedStatus(ctx context.Context, p AgentPlacement) {
 
 // failLaunch ends one launch: the placement is marked failed and, once per launch, a terminal
 // AgentLaunchEvent(failed) is published. A failed guild manager also puts its guild in error.
-func (r *Reconciler) failLaunch(ctx context.Context, p AgentPlacement, reason launchevents.Reason, message string) {
+func (r *Reconciler) failLaunch(ctx context.Context, p AgentPlacement, reason launchevents.Reason, message string, needs ...launchevents.CredentialNeed) {
 	entry, changed := r.placementMap.FailLaunch(p.GuildID, p.AgentID, p.LaunchID, string(reason), message)
 	if !changed {
 		return
 	}
 	event := launchevents.Failed(entry.GuildID, entry.AgentID, entry.LaunchID, reason, message)
 	event.Terminal = true
+	event.MissingCredentials = needs
 	attempt, maxAttempts := entry.Attempts, r.config.MaxAttempts
 	event.Attempt = &attempt
 	event.MaxAttempts = &maxAttempts

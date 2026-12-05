@@ -62,6 +62,7 @@ from rustic_ai.forge.agents.system.guild_manager_agent_props import (
 from rustic_ai.forge.metastore.manager_client import (
     ManagerAPIError,
     ManagerMetastoreClient,
+    parse_credential_needs,
 )
 
 
@@ -283,31 +284,43 @@ class GuildManagerAgent(Agent[GuildManagerAgentProps], GuildLaunchMixin):
         )
         created = ensure_response.get("created", True)
         self.guild.register_agent(agent_spec)
-        if not self._launch_unless_running(ctx, agent_spec):
-            failure = self.launch_tracker.failure(agent_spec.id)
-            ctx.send_error(
-                ErrorMessage(
-                    agent_type=self.get_qualified_class_name(),
-                    error_type="AGENT_LAUNCH_FAILED",
-                    error_message=(
-                        failure.message
-                        if failure
-                        else f"Agent {agent_spec.id} could not start"
-                    ),
-                )
+        # The requester hears the outcome (ready or failed) as an AgentLaunchResult, along this
+        # request's routes, once it is known.
+        self._remember_launch_request(agent_spec.id, ctx.message)
+
+        missing = parse_credential_needs(ensure_response.get("missing_credentials"))
+        if missing:
+            # Never launch an agent without its credentials: it would start, then fail on its
+            # first call. The failure names them, so whoever added it can set them and retry.
+            labels = ", ".join(need.label for need in missing)
+            self._fail_launch(
+                ctx,
+                agent_spec,
+                LaunchFailureReason.CREDENTIAL_MISSING,
+                f"{agent_spec.name} needs credentials that are not set: {labels}",
+                missing,
             )
             self._announce_guild_refresh(ctx)
             return
 
-        ctx.send(
-            AgentLaunchResponse(
-                agent_id=agent_spec.id,
-                status_code=201 if created else 200,
-                status=(
-                    "Agent launch requested" if created else "Agent already exists"
-                ),
+        already_running = self.guild.is_agent_running(agent_spec.id)
+        launched = self._launch_unless_running(ctx, agent_spec)
+        if launched:
+            ctx.send(
+                AgentLaunchResponse(
+                    agent_id=agent_spec.id,
+                    agent_name=agent_spec.name,
+                    status_code=201 if created else 200,
+                    status=(
+                        "Agent launch requested"
+                        if created
+                        else "Agent already exists"
+                    ),
+                )
             )
-        )
+            if already_running:
+                self._on_launch_outcome(agent_spec.id, None)
+        # A launch that failed to start has its failure recorded; the outcome reply says so.
         self._announce_guild_refresh(ctx)
 
     @staticmethod
@@ -431,6 +444,7 @@ class GuildManagerAgent(Agent[GuildManagerAgentProps], GuildLaunchMixin):
             )
         self.launch_tracker.forget(rar.agent_id)
         self._cancel_deadline(rar.agent_id)
+        self._forget_agent_health(ctx, rar.agent_id)
 
         status_resp = self.metastore.update_agent_status(
             self.guild_id,

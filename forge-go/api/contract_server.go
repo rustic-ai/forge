@@ -161,6 +161,10 @@ func (s *Server) RetryGuildLaunch(c *gin.Context, guildID string) {
 	s.dispatch(c, s.HandleRetryGuild, map[string]string{"id": guildID})
 }
 
+func (s *Server) RemoveGuildAgent(c *gin.Context, guildID, agentID string) {
+	s.dispatch(c, s.HandleRemoveGuildAgent, map[string]string{"id": guildID, "agent_id": agentID})
+}
+
 func (s *Server) StopGuild(c *gin.Context, guildID string) {
 	s.dispatch(c, s.HandleStopGuild, map[string]string{"id": guildID})
 }

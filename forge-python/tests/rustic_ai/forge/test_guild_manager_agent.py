@@ -627,3 +627,105 @@ def test_the_manager_marks_its_own_row_running_before_launching_agents():
         last_error=None,
     )
     assert calls == ["persist", ("status", manager.id, AgentStatus.RUNNING), "launch"]
+
+
+def _added_agent_manager(ensure_response: dict):
+    manager, calls = launching_manager()
+    manager.guild.list_agents = Mock(return_value=[])
+    manager.guild.get_agent = Mock(return_value=requested_agent())
+    manager._announce_guild_refresh = Mock()
+    manager.state_manager.get_state.return_value = SimpleNamespace(state={})
+    manager.metastore.ensure_agent.side_effect = lambda *_: (
+        calls.append("persist") or ensure_response
+    )
+    replies = []
+    reply_ctx = Mock()
+    reply_ctx.send.side_effect = replies.append
+    manager._make_process_context = Mock(return_value=reply_ctx)
+    return manager, calls, replies
+
+
+def test_an_added_agent_without_its_keys_is_not_launched_and_the_requester_hears_why():
+    from rustic_ai.core.agents.system.launch import (
+        AgentLaunchResult,
+        LaunchFailureReason,
+    )
+    from rustic_ai.core.agents.system.models import AgentLaunchResponse
+
+    manager, calls, replies = _added_agent_manager(
+        {
+            "created": True,
+            "missing_credentials": [
+                {"kind": "secret", "key": "ANTHROPIC_API_KEY", "label": "Anthropic API key"}
+            ],
+        }
+    )
+    ctx = _ctx_from("upa-u1", launch_request(requested_agent(), {}))
+
+    try:
+        _handler("launch_agent")(manager, ctx)
+    finally:
+        manager._stop_launching()
+
+    assert "spawn" not in calls, "an agent never launches without its credentials"
+    ctx.send_error.assert_not_called()
+    assert not [
+        c.args[0] for c in ctx.send.call_args_list if isinstance(c.args[0], AgentLaunchResponse)
+    ], "nothing says it is starting"
+    failure = manager.launch_tracker.failure("reviewer-a")
+    assert failure.reason == LaunchFailureReason.CREDENTIAL_MISSING
+    assert [n.key for n in failure.missing_credentials] == ["ANTHROPIC_API_KEY"]
+    assert "Anthropic API key" in failure.message
+    # The outcome goes back along the request's own routes.
+    assert manager._make_process_context.call_args.args[0] is ctx.message
+    [result] = replies
+    assert isinstance(result, AgentLaunchResult)
+    assert (result.agent_id, result.agent_name, result.outcome) == (
+        "reviewer-a",
+        "Strict Reviewer",
+        "failed",
+    )
+    assert [n.label for n in result.failure.missing_credentials] == ["Anthropic API key"]
+
+
+def test_an_added_agent_with_its_keys_launches_and_is_named():
+    from rustic_ai.core.agents.system.models import AgentLaunchResponse
+
+    manager, calls, replies = _added_agent_manager(
+        {"created": True, "missing_credentials": []}
+    )
+    ctx = _ctx_from("upa-u1", launch_request(requested_agent(), {}))
+
+    try:
+        _handler("launch_agent")(manager, ctx)
+    finally:
+        manager._stop_launching()
+
+    assert calls == ["persist", "register", "spawn"]
+    [response] = [
+        c.args[0] for c in ctx.send.call_args_list if isinstance(c.args[0], AgentLaunchResponse)
+    ]
+    assert (response.agent_name, response.status) == (
+        "Strict Reviewer",
+        "Agent launch requested",
+    )
+    assert replies == [], "the outcome comes once the agent is running"
+    assert manager._pending_launch_replies["reviewer-a"] is ctx.message
+
+
+def test_removing_an_agent_drops_its_health():
+    from rustic_ai.core.agents.system.models import RemoveAgentRequest
+
+    manager, _ = launching_manager()
+    manager.guild.remove_agent = Mock()
+    manager._forget_agent_health = Mock()
+    manager._announce_guild_refresh = Mock()
+    manager.metastore.update_agent_status.return_value = {"found": True}
+    ctx = _ctx_from("platform_api", RemoveAgentRequest(agent_id="reviewer-a"))
+
+    try:
+        _handler("remove_agent")(manager, ctx)
+    finally:
+        manager._stop_launching()
+
+    manager._forget_agent_health.assert_called_once_with(ctx, "reviewer-a")

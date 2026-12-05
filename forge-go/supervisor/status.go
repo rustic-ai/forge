@@ -2,6 +2,8 @@ package supervisor
 
 import (
 	"time"
+
+	"github.com/rustic-ai/forge/forge-go/launchevents"
 )
 
 // AgentStatusJSON defines the JSON payload written to the status store.
@@ -21,4 +23,6 @@ type AgentStatusJSON struct {
 	Reason   string `json:"reason,omitempty"`
 	Terminal bool   `json:"terminal,omitempty"`
 	Message  string `json:"message,omitempty"`
+	// MissingCredentials names the credentials a credential_missing failure could not find.
+	MissingCredentials []launchevents.CredentialNeed `json:"missing_credentials,omitempty"`
 }

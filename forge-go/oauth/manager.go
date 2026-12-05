@@ -56,6 +56,10 @@ func resolveEndpoint(providerID string, cfg ProviderConfig) (oauth2.Endpoint, er
 // given (orgID, providerID) pair.
 var ErrNotConnected = errors.New("oauth: provider not connected")
 
+// ErrRefreshFailed is returned by GetAccessToken when a stored token has expired and the
+// provider refused to renew it: the connection has to be made again.
+var ErrRefreshFailed = errors.New("oauth: token expired and could not be refreshed")
+
 var ErrScopeReduction = errors.New("oauth: requested scopes would drop existing access")
 var ErrUndeclaredScope = errors.New("oauth: requested scope is not declared by the provider")
 
@@ -450,7 +454,7 @@ func (m *Manager) GetAccessToken(ctx context.Context, orgID, providerID string) 
 
 	newToken, err := ts.Token()
 	if err != nil {
-		return "", fmt.Errorf("refreshing token: %w", err)
+		return "", fmt.Errorf("refreshing token: %w: %w", ErrRefreshFailed, err)
 	}
 	entry.token = newToken
 	if err := m.store.Save(orgID, providerID, entry); err != nil {

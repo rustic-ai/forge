@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/rustic-ai/forge/forge-go/helper/envvars"
 	"github.com/rustic-ai/forge/forge-go/launchevents"
 	"github.com/rustic-ai/forge/forge-go/protocol"
 	"github.com/rustic-ai/forge/forge-go/supervisor"
@@ -34,6 +35,12 @@ const (
 // core's reason, the guild gets a typed AgentLaunchEvent(failed), the legacy InfraEvent stays as
 // detail for Studio, and the caller gets an error response.
 func (h *ControlQueueHandler) reportLaunchFailure(ctx context.Context, req *protocol.SpawnRequest, reason launchevents.Reason, cause error, infraMessage, legacyReason, responseError string) {
+	h.reportLaunchFailureNeeding(ctx, req, reason, cause, nil, infraMessage, legacyReason, responseError)
+}
+
+// reportLaunchFailureNeeding is reportLaunchFailure for a failure that names the credentials
+// the launch could not find.
+func (h *ControlQueueHandler) reportLaunchFailureNeeding(ctx context.Context, req *protocol.SpawnRequest, reason launchevents.Reason, cause error, needs []launchevents.CredentialNeed, infraMessage, legacyReason, responseError string) {
 	message := responseError
 	if cause != nil {
 		message = cause.Error()
@@ -49,12 +56,15 @@ func (h *ControlQueueHandler) reportLaunchFailure(ctx context.Context, req *prot
 			Reason:    string(reason),
 			Terminal:  terminal,
 			Message:   truncate(message, 500),
+
+			MissingCredentials: needs,
 		}, failedStatusTTL); err != nil {
 			slog.Warn("handleSpawn: failed to write failed status", "agent_id", req.AgentSpec.ID, "error", err)
 		}
 	}
 	event := launchevents.Failed(req.GuildID, req.AgentSpec.ID, req.LaunchID, reason, message)
 	event.Terminal = terminal
+	event.MissingCredentials = needs
 	h.publishLaunchEvent(ctx, event)
 
 	detail := map[string]any{
@@ -264,4 +274,24 @@ func asAlreadyManaged(err error, guildID, agentID string) (*supervisor.AlreadyMa
 		return &supervisor.AlreadyManagedError{GuildID: guildID, AgentID: agentID}, true
 	}
 	return nil, false
+}
+
+// credentialNeeds converts the credentials a launch build could not find.
+func credentialNeeds(missing []envvars.MissingCredential) []launchevents.CredentialNeed {
+	needs := make([]launchevents.CredentialNeed, 0, len(missing))
+	for _, m := range missing {
+		name := m.Name
+		label := m.Label
+		if label == "" {
+			label = name
+		}
+		need := launchevents.CredentialNeed{Kind: m.Kind, Label: label}
+		if m.Kind == "oauth" {
+			need.Provider = &name
+		} else {
+			need.Key = &name
+		}
+		needs = append(needs, need)
+	}
+	return needs
 }

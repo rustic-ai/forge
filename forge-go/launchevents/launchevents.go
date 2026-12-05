@@ -32,6 +32,7 @@ const (
 	HealthReportFormat = "rustic_ai.core.guild.agent_ext.mixins.health.AgentsHealthReport"
 	RetryFormat        = "rustic_ai.core.agents.system.launch.RetryAgentLaunchRequest"
 	StopGuildFormat    = "rustic_ai.core.agents.system.models.StopGuildRequest"
+	RemoveAgentFormat  = "rustic_ai.core.agents.system.models.RemoveAgentRequest"
 
 	// Source names Forge as the reporter in an event's source field.
 	Source = "forge"
@@ -68,6 +69,8 @@ const (
 	ReasonLaunchDeadlineExceeded Reason = "launch_deadline_exceeded"
 	ReasonSpawnRejected          Reason = "spawn_rejected"
 	ReasonInternalError          Reason = "internal_error"
+	ReasonCredentialRejected     Reason = "credential_rejected"
+	ReasonCredentialExpired      Reason = "credential_expired"
 )
 
 // AllReasons lists every reason, in core's order.
@@ -77,6 +80,7 @@ var AllReasons = []Reason{
 	ReasonImageUnavailable, ReasonContainerCreateFailed, ReasonCrashLoop, ReasonCrashed,
 	ReasonSandboxUnavailable, ReasonNodeUnavailable, ReasonDispatchTimeout, ReasonLaunchTimeout,
 	ReasonLaunchDeadlineExceeded, ReasonSpawnRejected, ReasonInternalError,
+	ReasonCredentialRejected, ReasonCredentialExpired,
 }
 
 // terminalReasons is TERMINAL_REASONS: failures no retry clears without someone acting.
@@ -90,6 +94,8 @@ var terminalReasons = map[Reason]bool{
 	ReasonCrashed:                true,
 	ReasonLaunchDeadlineExceeded: true,
 	ReasonSpawnRejected:          true,
+	ReasonCredentialRejected:     true,
+	ReasonCredentialExpired:      true,
 }
 
 // IsTerminal reports whether a failure for this reason ends the launch.
@@ -118,6 +124,14 @@ const (
 	PhaseCrashed   Phase = "crashed"
 )
 
+// CredentialNeed is CredentialNeed: one credential a launch could not find.
+type CredentialNeed struct {
+	Kind     string  `json:"kind"` // "secret" or "oauth"
+	Key      *string `json:"key"`
+	Provider *string `json:"provider"`
+	Label    string  `json:"label"`
+}
+
 // Event is AgentLaunchEvent.
 type Event struct {
 	GuildID     string         `json:"guild_id"`
@@ -133,6 +147,8 @@ type Event struct {
 	Detail      map[string]any `json:"detail"`
 	At          string         `json:"at"`
 	Source      string         `json:"source"`
+
+	MissingCredentials []CredentialNeed `json:"missing_credentials,omitempty"`
 }
 
 // Failure is AgentLaunchFailure: what the manager (or, for the manager itself, Forge) records.
@@ -147,6 +163,8 @@ type Failure struct {
 	NextRetryAt *string `json:"next_retry_at"`
 	At          string  `json:"at"`
 	Source      string  `json:"source"`
+
+	MissingCredentials []CredentialNeed `json:"missing_credentials,omitempty"`
 }
 
 // FailureFrom is AgentLaunchFailure.from_event.
@@ -163,6 +181,7 @@ func FailureFrom(event Event) Failure {
 		LaunchID: event.LaunchID, Reason: reason, Terminal: event.Terminal, Lifecycle: lifecycle,
 		Message: event.Message, Attempt: event.Attempt, MaxAttempts: event.MaxAttempts,
 		NextRetryAt: event.NextRetryAt, At: event.At, Source: event.Source,
+		MissingCredentials: event.MissingCredentials,
 	}
 }
 

@@ -287,6 +287,24 @@ func (e CelPredicatePredicateType) Valid() bool {
 	}
 }
 
+// Defines values for CredentialNeedKind.
+const (
+	CredentialNeedKindOauth  CredentialNeedKind = "oauth"
+	CredentialNeedKindSecret CredentialNeedKind = "secret"
+)
+
+// Valid indicates whether the value is a known member of the CredentialNeedKind enum.
+func (e CredentialNeedKind) Valid() bool {
+	switch e {
+	case CredentialNeedKindOauth:
+		return true
+	case CredentialNeedKindSecret:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for DependencyAvailabilityStatus.
 const (
 	DependencyAvailabilityStatusNeedsConfiguration DependencyAvailabilityStatus = "needs_configuration"
@@ -532,16 +550,16 @@ func (e LaunchPreparationResponseStatus) Valid() bool {
 
 // Defines values for LaunchRequirementKind.
 const (
-	Oauth  LaunchRequirementKind = "oauth"
-	Secret LaunchRequirementKind = "secret"
+	LaunchRequirementKindOauth  LaunchRequirementKind = "oauth"
+	LaunchRequirementKindSecret LaunchRequirementKind = "secret"
 )
 
 // Valid indicates whether the value is a known member of the LaunchRequirementKind enum.
 func (e LaunchRequirementKind) Valid() bool {
 	switch e {
-	case Oauth:
+	case LaunchRequirementKindOauth:
 		return true
-	case Secret:
+	case LaunchRequirementKindSecret:
 		return true
 	default:
 		return false
@@ -551,6 +569,7 @@ func (e LaunchRequirementKind) Valid() bool {
 // Defines values for LaunchRequirementStatus.
 const (
 	Configured          LaunchRequirementStatus = "configured"
+	Expired             LaunchRequirementStatus = "expired"
 	InsufficientScope   LaunchRequirementStatus = "insufficient_scope"
 	Missing             LaunchRequirementStatus = "missing"
 	ProviderUnavailable LaunchRequirementStatus = "provider_unavailable"
@@ -560,6 +579,8 @@ const (
 func (e LaunchRequirementStatus) Valid() bool {
 	switch e {
 	case Configured:
+		return true
+	case Expired:
 		return true
 	case InsufficientScope:
 		return true
@@ -575,6 +596,7 @@ func (e LaunchRequirementStatus) Valid() bool {
 // Defines values for LaunchRequirementSourceOrigin.
 const (
 	LaunchRequirementSourceOriginAgent   LaunchRequirementSourceOrigin = "agent"
+	LaunchRequirementSourceOriginCatalog LaunchRequirementSourceOrigin = "catalog"
 	LaunchRequirementSourceOriginProfile LaunchRequirementSourceOrigin = "profile"
 )
 
@@ -582,6 +604,8 @@ const (
 func (e LaunchRequirementSourceOrigin) Valid() bool {
 	switch e {
 	case LaunchRequirementSourceOriginAgent:
+		return true
+	case LaunchRequirementSourceOriginCatalog:
 		return true
 	case LaunchRequirementSourceOriginProfile:
 		return true
@@ -827,7 +851,10 @@ type AgentLaunchFailure struct {
 	Lifecycle   AgentLaunchFailureLifecycle `json:"lifecycle"`
 	MaxAttempts *int                        `json:"max_attempts,omitempty"`
 	Message     string                      `json:"message"`
-	NextRetryAt *string                     `json:"next_retry_at,omitempty"`
+
+	// MissingCredentials The credentials a credential_missing, credential_rejected or credential_expired failure is about.
+	MissingCredentials *[]CredentialNeed `json:"missing_credentials,omitempty"`
+	NextRetryAt        *string           `json:"next_retry_at,omitempty"`
 
 	// Reason A LaunchFailureReason code, e.g. launch_config_too_large, credential_missing, crash_loop.
 	Reason   string `json:"reason"`
@@ -1636,6 +1663,20 @@ type CreateSecretRequest struct {
 	Value string `json:"value"`
 }
 
+// CredentialNeed rustic-ai core's CredentialNeed: one credential a launch could not use.
+type CredentialNeed struct {
+	// Key The secret key, for a secret.
+	Key   *string            `json:"key,omitempty"`
+	Kind  CredentialNeedKind `json:"kind"`
+	Label string             `json:"label"`
+
+	// Provider The OAuth provider, for a connection.
+	Provider *string `json:"provider,omitempty"`
+}
+
+// CredentialNeedKind defines model for CredentialNeed.Kind.
+type CredentialNeedKind string
+
 // DependencyAvailability defines model for DependencyAvailability.
 type DependencyAvailability struct {
 	Reasons []string                     `json:"reasons"`
@@ -1999,10 +2040,12 @@ type LaunchRequirementConfiguredResponse struct {
 	Configured bool `json:"configured"`
 }
 
-// LaunchRequirementSource defines model for LaunchRequirementSource.
+// LaunchRequirementSource What needs a credential. Origins agent and profile name the agent that uses it; origin catalog names a model the guild's configuration lets members add later, and catalog_key and field_title say where it was chosen.
 type LaunchRequirementSource struct {
-	AgentId     string                        `json:"agent_id"`
-	AgentName   string                        `json:"agent_name"`
+	AgentId     *string                       `json:"agent_id,omitempty"`
+	AgentName   *string                       `json:"agent_name,omitempty"`
+	CatalogKey  *string                       `json:"catalog_key,omitempty"`
+	FieldTitle  *string                       `json:"field_title,omitempty"`
 	Origin      LaunchRequirementSourceOrigin `json:"origin"`
 	ProfileKey  *string                       `json:"profile_key,omitempty"`
 	ProfileName *string                       `json:"profile_name,omitempty"`
@@ -2200,6 +2243,11 @@ type QOSSpec struct {
 // RelaunchResponse defines model for RelaunchResponse.
 type RelaunchResponse struct {
 	IsRelaunching bool `json:"is_relaunching"`
+}
+
+// RemoveGuildAgentReq Remove an agent from a running guild.
+type RemoveGuildAgentReq struct {
+	RequestedBy string `json:"requested_by"`
 }
 
 // ResourceSpec A specification for the resources required by an agent.
@@ -3012,6 +3060,9 @@ type CreateGuildJSONRequestBody = LaunchGuildReq
 
 // UploadFileForAgentMultipartRequestBody defines body for UploadFileForAgent for multipart/form-data ContentType.
 type UploadFileForAgentMultipartRequestBody = BodyUploadFileForAgent
+
+// RemoveGuildAgentJSONRequestBody defines body for RemoveGuildAgent for application/json ContentType.
+type RemoveGuildAgentJSONRequestBody = RemoveGuildAgentReq
 
 // UploadFileForGuildMultipartRequestBody defines body for UploadFileForGuild for multipart/form-data ContentType.
 type UploadFileForGuildMultipartRequestBody = BodyUploadFileForGuild
@@ -4062,6 +4113,9 @@ type ServerInterface interface {
 	// GetFileForAgent Get File For Agent
 	// (GET /api/guilds/{guild_id}/agents/{agent_id}/files/{filename})
 	GetFileForAgent(c *gin.Context, guildId string, agentId string, filename string, params GetFileForAgentParams)
+	// RemoveGuildAgent Remove Guild Agent
+	// (POST /api/guilds/{guild_id}/agents/{agent_id}/remove)
+	RemoveGuildAgent(c *gin.Context, guildId string, agentId string)
 	// GetGuildApp Get Guild App Version
 	// (GET /api/guilds/{guild_id}/app)
 	GetGuildApp(c *gin.Context, guildId string, params GetGuildAppParams)
@@ -4840,6 +4894,40 @@ func (siw *ServerInterfaceWrapper) GetFileForAgent(c *gin.Context) {
 	}
 
 	siw.Handler.GetFileForAgent(c, guildId, agentId, filename, params)
+}
+
+// RemoveGuildAgent operation middleware
+func (siw *ServerInterfaceWrapper) RemoveGuildAgent(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "guild_id" -------------
+	var guildId string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "guild_id", c.Param("guild_id"), &guildId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter guild_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// ------------- Path parameter "agent_id" -------------
+	var agentId string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "agent_id", c.Param("agent_id"), &agentId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter agent_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.RemoveGuildAgent(c, guildId, agentId)
 }
 
 // GetGuildApp operation middleware
@@ -7908,6 +7996,7 @@ func RegisterHandlersWithOptions(router gin.IRouter, si ServerInterface, options
 	router.POST(options.BaseURL+"/api/guilds/:guild_id/agents/:agent_id/files/", wrapper.UploadFileForAgent)
 	router.DELETE(options.BaseURL+"/api/guilds/:guild_id/agents/:agent_id/files/:filename", wrapper.DeleteAgentFile)
 	router.GET(options.BaseURL+"/api/guilds/:guild_id/agents/:agent_id/files/:filename", wrapper.GetFileForAgent)
+	router.POST(options.BaseURL+"/api/guilds/:guild_id/agents/:agent_id/remove", wrapper.RemoveGuildAgent)
 	router.GET(options.BaseURL+"/api/guilds/:guild_id/app", wrapper.GetGuildApp)
 	router.GET(options.BaseURL+"/api/guilds/:guild_id/files/", wrapper.ListFilesForGuild)
 	router.POST(options.BaseURL+"/api/guilds/:guild_id/files/", wrapper.UploadFileForGuild)

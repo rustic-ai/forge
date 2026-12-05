@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 
 	"github.com/rustic-ai/forge/forge-go/guild/store"
+	"github.com/rustic-ai/forge/forge-go/launchevents"
 	"github.com/rustic-ai/forge/forge-go/protocol"
 )
 
@@ -42,6 +43,9 @@ type UpdateGuildStatusResponse struct {
 type EnsureAgentResponse struct {
 	AgentID string `json:"agent_id"`
 	Created bool   `json:"created"`
+	// MissingCredentials names the mandatory credentials the agent would launch without. The
+	// manager does not launch an agent while any is missing.
+	MissingCredentials []launchevents.CredentialNeed `json:"missing_credentials"`
 }
 
 type EnsureAgentRequest struct {

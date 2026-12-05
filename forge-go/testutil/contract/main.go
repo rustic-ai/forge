@@ -32,6 +32,8 @@ func main() {
 		// Go's launch protocol values, for core's models to validate.
 		reason := launchevents.ReasonCredentialMissing
 		failed := launchevents.Failed("g-1", "upa-u1", launchevents.NewLaunchID(), reason, "OPENAI_API_KEY is not set")
+		secretKey := "OPENAI_API_KEY"
+		failed.MissingCredentials = []launchevents.CredentialNeed{{Kind: "secret", Key: &secretKey, Label: "OpenAI API key"}}
 		attempt, maxAttempts := 2, 4
 		retry := "2026-01-01T00:00:15.000000+00:00"
 		retrying := launchevents.Event{
@@ -72,6 +74,7 @@ func main() {
 				"health": launchevents.HealthReportFormat,
 				"retry":  launchevents.RetryFormat,
 				"stop":   launchevents.StopGuildFormat,
+				"remove": launchevents.RemoveAgentFormat,
 			},
 			"senders":    []string{launchevents.SenderGateway, launchevents.SenderPlatformAPI, launchevents.SenderPlatformCLI},
 			"launch_ids": []string{launchevents.NewLaunchID(), launchevents.NewLaunchID()},

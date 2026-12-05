@@ -151,7 +151,12 @@ func materializeBlueprintDependencySelectionsFor(
 			}
 		}
 		if annotation.Target.Kind == "runtime_catalog" {
+			fieldTitle, _ := property["title"].(string)
+			if strings.TrimSpace(fieldTitle) == "" {
+				fieldTitle = fieldName
+			}
 			snapshots[annotation.Target.CatalogKey] = map[string]interface{}{
+				"field_title":    fieldTitle,
 				"required_type":  annotation.RequiredType,
 				"dependency_key": annotation.Target.DependencyKey,
 				"profiles":       profileMetadata,
@@ -209,9 +214,27 @@ func profileSelectionTemplateValuesFor(bp *store.Blueprint, configuration map[st
 			}
 			entries = append(entries, map[string]interface{}{"key": key, "display_name": displayName})
 		}
+		sortProfileEntries(entries)
 		view[fieldName] = entries
 	}
 	return view
+}
+
+// sortProfileEntries orders {key, display_name} entries by name, ignoring case, so a
+// template lists the selected models alphabetically whatever order they were picked in.
+func sortProfileEntries(entries []interface{}) {
+	sort.SliceStable(entries, func(i, j int) bool {
+		left, _ := entries[i].(map[string]interface{})
+		right, _ := entries[j].(map[string]interface{})
+		leftName, _ := left["display_name"].(string)
+		rightName, _ := right["display_name"].(string)
+		if l, r := strings.ToLower(leftName), strings.ToLower(rightName); l != r {
+			return l < r
+		}
+		leftKey, _ := left["key"].(string)
+		rightKey, _ := right["key"].(string)
+		return leftKey < rightKey
+	})
 }
 
 func appendUniqueProfileKey(keys []string, key string) []string {

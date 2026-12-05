@@ -114,6 +114,11 @@ func (s *Server) HandleRelaunchGuild(w http.ResponseWriter, r *http.Request) {
 
 	isRelaunching := !isRunning
 	if isRelaunching {
+		if blocked := s.blockedRequirements(guildModel, nil); blocked != nil {
+			userID := s.callerID(r, guildModel.CreatedBy)
+			s.replyBlockedLaunch(w, blocked, userID, guildModel.OrganizationID)
+			return
+		}
 		if err := s.store.CreateGuildRelaunch(&store.GuildRelaunchModel{GuildID: guildID}); err != nil {
 			ReplyError(w, http.StatusInternalServerError, "failed to record relaunch")
 			return

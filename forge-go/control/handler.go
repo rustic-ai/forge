@@ -485,14 +485,21 @@ func (h *ControlQueueHandler) handleSpawn(ctx context.Context, req *protocol.Spa
 	if err != nil {
 		reason := launchevents.ReasonInternalError
 		legacy := "env_build_failed"
+		var needs []launchevents.CredentialNeed
 		var missingCredential *envvars.MissingCredentialError
+		var expiredCredential *envvars.ExpiredCredentialError
 		if errors.As(err, &missingCredential) {
 			reason = launchevents.ReasonCredentialMissing
 			legacy = "credential_missing"
+			needs = credentialNeeds(missingCredential.Needs)
+		} else if errors.As(err, &expiredCredential) {
+			reason = launchevents.ReasonCredentialExpired
+			legacy = "credential_expired"
+			needs = credentialNeeds([]envvars.MissingCredential{{Kind: "oauth", Name: expiredCredential.Provider, Label: expiredCredential.Label}})
 		}
 		slog.Error("handleSpawn: launch build failed", "agent_id", req.AgentSpec.ID, "error", err)
 		preparing.stop()
-		h.reportLaunchFailure(ctx, req, reason, err, "spawn rejected because environment build failed", legacy,
+		h.reportLaunchFailureNeeding(ctx, req, reason, err, needs, "spawn rejected because environment build failed", legacy,
 			fmt.Sprintf("failed to build environment variables: %v", err))
 		return
 	}

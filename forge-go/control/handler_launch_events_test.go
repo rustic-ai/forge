@@ -232,6 +232,33 @@ func TestHandleSpawn_FailureBranchesReportTypedFailures(t *testing.T) {
 		assertFailed(t, f, "g1", "a1", "L-cred", launchevents.ReasonCredentialMissing)
 	})
 
+	t.Run("every missing credential is named", func(t *testing.T) {
+		f := newLaunchEventFixture(t, binaryRegistry)
+		sup := &scriptedSupervisor{}
+		h := f.handler(sup)
+		h.handleSpawn(context.Background(), &protocol.SpawnRequest{
+			RequestID: "r4b", LaunchID: "L-creds", GuildID: "g1",
+			AgentSpec: protocol.AgentSpec{ID: "a1", ClassName: "test.Agent"},
+			Requirements: protocol.CredentialRequirements{Secrets: []protocol.SecretNeed{
+				{Key: "FORGE_TEST_UNSET_SECRET_B", Env: "FORGE_TEST_UNSET_SECRET_B", Label: "Second key"},
+				{Key: "FORGE_TEST_UNSET_SECRET_A", Env: "FORGE_TEST_UNSET_SECRET_A", Label: "First key"},
+			}},
+		})
+		assert.Empty(t, sup.launches)
+		assertFailed(t, f, "g1", "a1", "L-creds", launchevents.ReasonCredentialMissing)
+		events := f.events(t, "g1")
+		labels := []string{}
+		for _, need := range events[0].MissingCredentials {
+			assert.Equal(t, "secret", need.Kind)
+			require.NotNil(t, need.Key)
+			labels = append(labels, need.Label+"="+*need.Key)
+		}
+		assert.Equal(t, []string{"First key=FORGE_TEST_UNSET_SECRET_A", "Second key=FORGE_TEST_UNSET_SECRET_B"}, labels)
+		status, err := f.store.GetStatus(context.Background(), "g1", "a1")
+		require.NoError(t, err)
+		assert.Len(t, status.MissingCredentials, 2, "the status carries them to the scheduler")
+	})
+
 	t.Run("supervisor launch with a typed reason", func(t *testing.T) {
 		f := newLaunchEventFixture(t, binaryRegistry)
 		h := f.handler(&scriptedSupervisor{err: &supervisor.LaunchError{

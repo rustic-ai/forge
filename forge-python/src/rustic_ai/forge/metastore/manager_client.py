@@ -5,11 +5,24 @@ from typing import Any, Optional
 from urllib.parse import quote
 
 import httpx
+from rustic_ai.core.agents.system.launch import CredentialNeed
 from rustic_ai.core.agents.system.launch_mixin import KEEP
 from rustic_ai.core.guild.agent import AgentSpec
 from rustic_ai.core.guild.dsl import GuildSpec
 from rustic_ai.core.guild.metastore.models import AgentStatus, GuildStatus
 from rustic_ai.core.messaging.core.message import RoutingRule
+
+
+def parse_credential_needs(raw: Any) -> list[CredentialNeed]:
+    """The credentials Forge says an agent would launch without (ensure_agent's
+    ``missing_credentials``). An entry that doesn't parse is skipped."""
+    needs: list[CredentialNeed] = []
+    for entry in raw or []:
+        try:
+            needs.append(CredentialNeed.model_validate(entry))
+        except Exception:
+            continue
+    return needs
 
 
 class ManagerAPIError(RuntimeError):

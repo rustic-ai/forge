@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -601,5 +602,59 @@ func TestBuildAgentEnv_RegistrySecret_WithOrgId(t *testing.T) {
 	}
 	if envMap["ORG_KEY"] != "myOrgKey" {
 		t.Errorf("expected ORG_KEY=myOrgKey, got %q", envMap["ORG_KEY"])
+	}
+}
+
+type expiredOAuthProvider struct{}
+
+func (expiredOAuthProvider) Resolve(context.Context, string) (string, error) {
+	return "", fmt.Errorf("refreshing token: %w: invalid_grant", oauth.ErrRefreshFailed)
+}
+
+func TestBuildAgentEnv_CollectsEveryMissingCredential(t *testing.T) {
+	guildSpec := &protocol.GuildSpec{ID: "test/guild", Name: "Test"}
+	agentSpec := &protocol.AgentSpec{ID: "AgentSec", ClassName: "test.AgentSec"}
+	optFalse := false
+	requirements := protocol.CredentialRequirements{
+		Secrets: []protocol.SecretNeed{
+			{Key: "SECOND_KEY", Env: "SECOND_KEY", Label: "Second", Optional: &optFalse},
+			{Key: "FIRST_KEY", Env: "FIRST_KEY", Label: "First", Optional: &optFalse},
+		},
+		OAuth: []protocol.OAuthNeed{{Provider: "github", Env: "GITHUB_TOKEN", Label: "GitHub Account", Optional: &optFalse}},
+	}
+
+	_, err := buildFullEnv(context.Background(), guildSpec, agentSpec, requirements, &mockSecretProvider{secrets: map[string]string{}}, "")
+	var missing *MissingCredentialError
+	if !errors.As(err, &missing) {
+		t.Fatalf("expected typed missing credentials, got %T: %v", err, err)
+	}
+	got := []string{}
+	for _, need := range missing.Needs {
+		got = append(got, need.Kind+":"+need.Name+":"+need.Label)
+	}
+	want := []string{"secret:FIRST_KEY:First", "secret:SECOND_KEY:Second", "oauth:github:GitHub Account"}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("missing = %v, want %v", got, want)
+	}
+	if missing.Kind != "secret" || missing.Name != "FIRST_KEY" {
+		t.Fatalf("Kind and Name are the first credential's: %+v", missing)
+	}
+}
+
+func TestBuildAgentEnv_ExpiredOAuthConnection(t *testing.T) {
+	guildSpec := &protocol.GuildSpec{ID: "test/guild", Name: "Test"}
+	agentSpec := &protocol.AgentSpec{ID: "AgentOAuth", ClassName: "test.AgentOAuth"}
+	optFalse := false
+	requirements := protocol.CredentialRequirements{OAuth: []protocol.OAuthNeed{
+		{Provider: "github", Env: "GITHUB_TOKEN", Label: "GitHub Account", Optional: &optFalse},
+	}}
+
+	_, err := buildFullEnv(context.Background(), guildSpec, agentSpec, requirements, expiredOAuthProvider{}, "")
+	var expired *ExpiredCredentialError
+	if !errors.As(err, &expired) || expired.Provider != "github" || expired.Label != "GitHub Account" {
+		t.Fatalf("expected an expired connection, got %T: %v", err, err)
+	}
+	if !errors.Is(err, oauth.ErrRefreshFailed) {
+		t.Fatalf("the refresh failure stays reachable: %v", err)
 	}
 }

@@ -14,7 +14,7 @@ from rustic_ai.core.agents.system.launch import (
     PlatformSenders,
     RetryAgentLaunchRequest,
 )
-from rustic_ai.core.agents.system.models import StopGuildRequest
+from rustic_ai.core.agents.system.models import RemoveAgentRequest, StopGuildRequest
 from rustic_ai.core.guild.agent_ext.mixins.health import (
     AgentsHealthReport,
     HeartbeatStatus,
@@ -45,6 +45,9 @@ def test_go_launch_events_validate_as_core_events(samples):
     assert failed.reason == LaunchFailureReason.CREDENTIAL_MISSING
     assert failed.terminal is True
     assert failed.source == "forge"
+    assert [(n.kind, n.key, n.label) for n in failed.missing_credentials] == [
+        ("secret", "OPENAI_API_KEY", "OpenAI API key")
+    ]
     assert retrying.reason == LaunchFailureReason.DEPENDENCY_INSTALL_FAILED
     assert (retrying.attempt, retrying.max_attempts) == (2, 4)
     assert retrying.next_retry_at is not None
@@ -65,6 +68,7 @@ def test_go_health_report_validates_with_guild_health(samples):
     assert manager.checkstatus == HeartbeatStatus.ERROR
     assert manager.failure.reason == LaunchFailureReason.CREDENTIAL_MISSING
     assert manager.launch_id == manager.failure.launch_id
+    assert [n.key for n in manager.failure.missing_credentials] == ["OPENAI_API_KEY"]
     # Go sends guild_health, which core computes the same way.
     assert raw["guild_health"] == report.guild_health.value
 
@@ -85,6 +89,7 @@ def test_go_formats_name_core_classes(samples):
         "health": get_qualified_class_name(AgentsHealthReport),
         "retry": get_qualified_class_name(Retry),
         "stop": get_qualified_class_name(StopGuildRequest),
+        "remove": get_qualified_class_name(RemoveAgentRequest),
     }
 
 

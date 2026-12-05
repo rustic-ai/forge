@@ -126,6 +126,10 @@ export interface AgentLaunchFailure {
     'next_retry_at'?: string | null;
     'at': string;
     'source': string;
+    /**
+     * The credentials a credential_missing, credential_rejected or credential_expired failure is about.
+     */
+    'missing_credentials'?: Array<CredentialNeed>;
 }
 
 export const AgentLaunchFailureLifecycleEnum = {
@@ -853,6 +857,29 @@ export interface CreateSecretRequest {
      */
     'value': string;
 }
+/**
+ * rustic-ai core\'s CredentialNeed: one credential a launch could not use.
+ */
+export interface CredentialNeed {
+    'kind': CredentialNeedKindEnum;
+    /**
+     * The secret key, for a secret.
+     */
+    'key'?: string | null;
+    /**
+     * The OAuth provider, for a connection.
+     */
+    'provider'?: string | null;
+    'label': string;
+}
+
+export const CredentialNeedKindEnum = {
+    Secret: 'secret',
+    Oauth: 'oauth',
+} as const;
+
+export type CredentialNeedKindEnum = typeof CredentialNeedKindEnum[keyof typeof CredentialNeedKindEnum];
+
 export interface CustomResourcesValue {
 }
 export interface DependencyAvailability {
@@ -1222,6 +1249,7 @@ export const LaunchRequirementStatusEnum = {
     Missing: 'missing',
     InsufficientScope: 'insufficient_scope',
     ProviderUnavailable: 'provider_unavailable',
+    Expired: 'expired',
 } as const;
 
 export type LaunchRequirementStatusEnum = typeof LaunchRequirementStatusEnum[keyof typeof LaunchRequirementStatusEnum];
@@ -1235,17 +1263,23 @@ export interface LaunchRequirementAction {
 export interface LaunchRequirementConfiguredResponse {
     'configured': boolean;
 }
+/**
+ * What needs a credential. Origins agent and profile name the agent that uses it; origin catalog names a model the guild\'s configuration lets members add later, and catalog_key and field_title say where it was chosen.
+ */
 export interface LaunchRequirementSource {
-    'agent_id': string;
-    'agent_name': string;
+    'agent_id'?: string;
+    'agent_name'?: string;
     'origin': LaunchRequirementSourceOriginEnum;
     'profile_key'?: string;
     'profile_name'?: string;
+    'catalog_key'?: string;
+    'field_title'?: string;
 }
 
 export const LaunchRequirementSourceOriginEnum = {
     Agent: 'agent',
     Profile: 'profile',
+    Catalog: 'catalog',
 } as const;
 
 export type LaunchRequirementSourceOriginEnum = typeof LaunchRequirementSourceOriginEnum[keyof typeof LaunchRequirementSourceOriginEnum];
@@ -1427,6 +1461,12 @@ export interface RegisterNodeRequestCapacity {
 }
 export interface RelaunchResponse {
     'is_relaunching': boolean;
+}
+/**
+ * Remove an agent from a running guild.
+ */
+export interface RemoveGuildAgentReq {
+    'requested_by': string;
 }
 /**
  * A specification for the resources required by an agent.  Attributes:     num_cpus (Optional[int | float]): The number of CPUs required by the agent.     num_gpus (Optional[int | float]): The number of GPUs required by the agent.     custom_resources (Optional[Dict[str, int | float]]): A dictionary of custom resources required by the agent.
@@ -7181,6 +7221,49 @@ export const DefaultApiAxiosParamCreator = function (configuration?: Configurati
             };
         },
         /**
+         * Removes an agent from a running guild. The platform sends the guild manager a RemoveAgentRequest (as the platform_api sender, never as a user); the manager marks the agent deleted and drops its health entry.
+         * @summary Remove Guild Agent
+         * @param {string} guildId 
+         * @param {string} agentId 
+         * @param {RemoveGuildAgentReq} removeGuildAgentReq Who asks
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        removeGuildAgent: async (guildId: string, agentId: string, removeGuildAgentReq: RemoveGuildAgentReq, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'guildId' is not null or undefined
+            assertParamExists('removeGuildAgent', 'guildId', guildId)
+            // verify required parameter 'agentId' is not null or undefined
+            assertParamExists('removeGuildAgent', 'agentId', agentId)
+            // verify required parameter 'removeGuildAgentReq' is not null or undefined
+            assertParamExists('removeGuildAgent', 'removeGuildAgentReq', removeGuildAgentReq)
+            const localVarPath = `/api/guilds/{guild_id}/agents/{agent_id}/remove`
+                .replace('{guild_id}', encodeURIComponent(String(guildId)))
+                .replace('{agent_id}', encodeURIComponent(String(agentId)));
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'POST', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            localVarHeaderParameter['Content-Type'] = 'application/json';
+            localVarHeaderParameter['Accept'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+            localVarRequestOptions.data = serializeDataIfNeeded(removeGuildAgentReq, localVarRequestOptions, configuration)
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
          * Relaunches the guild\'s agents whose launch failed. With a running guild manager, the platform sends it a RetryAgentLaunchRequest (as the platform_api sender, never as a user); otherwise the guild\'s recorded launch failures are cleared and its manager is relaunched. The outcome arrives in the guild\'s health reports.
          * @summary Retry Guild Launch
          * @param {string} guildId 
@@ -7910,6 +7993,21 @@ export const DefaultApiFp = function(configuration?: Configuration) {
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
+         * Removes an agent from a running guild. The platform sends the guild manager a RemoveAgentRequest (as the platform_api sender, never as a user); the manager marks the agent deleted and drops its health entry.
+         * @summary Remove Guild Agent
+         * @param {string} guildId 
+         * @param {string} agentId 
+         * @param {RemoveGuildAgentReq} removeGuildAgentReq Who asks
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async removeGuildAgent(guildId: string, agentId: string, removeGuildAgentReq: RemoveGuildAgentReq, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<GuildActionResponse>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.removeGuildAgent(guildId, agentId, removeGuildAgentReq, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['DefaultApi.removeGuildAgent']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
          * Relaunches the guild\'s agents whose launch failed. With a running guild manager, the platform sends it a RetryAgentLaunchRequest (as the platform_api sender, never as a user); otherwise the guild\'s recorded launch failures are cleared and its manager is relaunched. The outcome arrives in the guild\'s health reports.
          * @summary Retry Guild Launch
          * @param {string} guildId 
@@ -8328,6 +8426,16 @@ export const DefaultApiFactory = function (configuration?: Configuration, basePa
             return localVarFp.relaunchGuild(requestParameters.guildId, requestParameters.sqldb, options).then((request) => request(axios, basePath));
         },
         /**
+         * Removes an agent from a running guild. The platform sends the guild manager a RemoveAgentRequest (as the platform_api sender, never as a user); the manager marks the agent deleted and drops its health entry.
+         * @summary Remove Guild Agent
+         * @param {DefaultApiRemoveGuildAgentRequest} requestParameters Request parameters.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        removeGuildAgent(requestParameters: DefaultApiRemoveGuildAgentRequest, options?: RawAxiosRequestConfig): AxiosPromise<GuildActionResponse> {
+            return localVarFp.removeGuildAgent(requestParameters.guildId, requestParameters.agentId, requestParameters.removeGuildAgentReq, options).then((request) => request(axios, basePath));
+        },
+        /**
          * Relaunches the guild\'s agents whose launch failed. With a running guild manager, the platform sends it a RetryAgentLaunchRequest (as the platform_api sender, never as a user); otherwise the guild\'s recorded launch failures are cleared and its manager is relaunched. The outcome arrives in the guild\'s health reports.
          * @summary Retry Guild Launch
          * @param {DefaultApiRetryGuildLaunchRequest} requestParameters Request parameters.
@@ -8682,6 +8790,20 @@ export interface DefaultApiRelaunchGuildRequest {
     readonly guildId: string
 
     readonly sqldb?: string
+}
+
+/**
+ * Request parameters for removeGuildAgent operation in DefaultApi.
+ */
+export interface DefaultApiRemoveGuildAgentRequest {
+    readonly guildId: string
+
+    readonly agentId: string
+
+    /**
+     * Who asks
+     */
+    readonly removeGuildAgentReq: RemoveGuildAgentReq
 }
 
 /**
@@ -9126,6 +9248,17 @@ export class DefaultApi extends BaseAPI {
      */
     public relaunchGuild(requestParameters: DefaultApiRelaunchGuildRequest, options?: RawAxiosRequestConfig) {
         return DefaultApiFp(this.configuration).relaunchGuild(requestParameters.guildId, requestParameters.sqldb, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
+     * Removes an agent from a running guild. The platform sends the guild manager a RemoveAgentRequest (as the platform_api sender, never as a user); the manager marks the agent deleted and drops its health entry.
+     * @summary Remove Guild Agent
+     * @param {DefaultApiRemoveGuildAgentRequest} requestParameters Request parameters.
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public removeGuildAgent(requestParameters: DefaultApiRemoveGuildAgentRequest, options?: RawAxiosRequestConfig) {
+        return DefaultApiFp(this.configuration).removeGuildAgent(requestParameters.guildId, requestParameters.agentId, requestParameters.removeGuildAgentReq, options).then((request) => request(this.axios, this.basePath));
     }
 
     /**

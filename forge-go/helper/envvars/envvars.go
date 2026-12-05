@@ -16,15 +16,51 @@ import (
 	"github.com/rustic-ai/forge/forge-go/secrets"
 )
 
-// MissingCredentialError identifies a mandatory credential that was not
-// available when Forge prepared an agent process environment.
+// MissingCredential is one mandatory credential that was not available.
+type MissingCredential struct {
+	Kind  string // "secret" or "oauth"
+	Name  string // the secret key, or the OAuth provider
+	Label string
+}
+
+// MissingCredentialError names every mandatory credential that was not available when
+// Forge prepared an agent process environment. Kind and Name are the first one's.
 type MissingCredentialError struct {
-	Kind string
-	Name string
+	Kind  string
+	Name  string
+	Needs []MissingCredential
 }
 
 func (e *MissingCredentialError) Error() string {
-	return fmt.Sprintf("mandatory %s credential %q is not configured", e.Kind, e.Name)
+	if len(e.Needs) <= 1 {
+		return fmt.Sprintf("mandatory %s credential %q is not configured", e.Kind, e.Name)
+	}
+	names := make([]string, 0, len(e.Needs))
+	for _, need := range e.Needs {
+		names = append(names, fmt.Sprintf("%q", need.Name))
+	}
+	return fmt.Sprintf("mandatory credentials %s are not configured", strings.Join(names, ", "))
+}
+
+// ExpiredCredentialError reports a connected OAuth provider whose token expired and could
+// not be renewed: the user has to connect it again.
+type ExpiredCredentialError struct {
+	Provider string
+	Label    string
+	Err      error
+}
+
+func (e *ExpiredCredentialError) Error() string {
+	return fmt.Sprintf("the %q connection has expired and could not be renewed: %v", e.Provider, e.Err)
+}
+
+func (e *ExpiredCredentialError) Unwrap() error { return e.Err }
+
+func missingCredentials(needs []MissingCredential) error {
+	if len(needs) == 0 {
+		return nil
+	}
+	return &MissingCredentialError{Kind: needs[0].Kind, Name: needs[0].Name, Needs: needs}
 }
 
 // BuildAgentLaunch prepares one launch of an agent. The guild and agent specs and the
@@ -252,6 +288,7 @@ func resolveSecrets(
 	}
 	sort.Strings(keys)
 	values, failures := resolveStaticSecretBatch(ctx, secretProvider, orgID, keys)
+	var missing []MissingCredential
 	for _, key := range keys {
 		requirement := byKey[key]
 		if err := failures[key]; err != nil {
@@ -259,7 +296,8 @@ func resolveSecrets(
 				if requirement.Optional != nil && *requirement.Optional {
 					continue
 				}
-				return &MissingCredentialError{Kind: "secret", Name: key}
+				missing = append(missing, MissingCredential{Kind: "secret", Name: key, Label: requirement.Label})
+				continue
 			}
 			return fmt.Errorf("failed to resolve secret '%s' for agent '%s': %w", key, agentSpec.ID, err)
 		}
@@ -274,14 +312,21 @@ func resolveSecrets(
 				if o.Optional != nil && *o.Optional {
 					continue
 				}
-				return &MissingCredentialError{Kind: "oauth", Name: o.Provider}
+				missing = append(missing, MissingCredential{Kind: "oauth", Name: o.Provider, Label: o.Label})
+				continue
+			}
+			if errors.Is(err, oauth.ErrRefreshFailed) {
+				if o.Optional != nil && *o.Optional {
+					continue
+				}
+				return &ExpiredCredentialError{Provider: o.Provider, Label: o.Label, Err: err}
 			}
 			return fmt.Errorf("failed to resolve OAuth token for provider '%s', agent '%s': %w", o.Provider, agentSpec.ID, err)
 		}
 		envMap[o.Env] = val
 	}
 
-	return nil
+	return missingCredentials(missing)
 }
 
 type batchSecretProvider interface {
