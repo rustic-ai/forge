@@ -7,11 +7,12 @@ import (
 	"gorm.io/gorm"
 )
 
-// SetGuildLaunchError puts a guild in error with the failure of one launch of its guild manager,
-// as a compare-and-swap on the failure's launch id: when the guild already records the failure of
-// a newer launch, it is left alone and applied is false. Launch ids are ULIDs, so a newer launch
-// sorts after an older one. A guild being stopped, or stopped, keeps its status.
-func (s *gormStore) SetGuildLaunchError(guildID, launchID string, lastError NullableJSON) (applied bool, err error) {
+// SetGuildLaunchError puts a guild, and its manager's row, in error with the failure of one launch
+// of its guild manager, as a compare-and-swap on the failure's launch id: when the guild already
+// records the failure of a newer launch, both are left alone and applied is false. Launch ids are
+// ULIDs, so a newer launch sorts after an older one. A guild being stopped, or stopped, keeps its
+// status. The manager's row may be missing (it is then skipped); a deleted one stays deleted.
+func (s *gormStore) SetGuildLaunchError(guildID, managerID, launchID string, lastError NullableJSON) (applied bool, err error) {
 	err = s.db.Transaction(func(tx *gorm.DB) error {
 		var guild GuildModel
 		if err := tx.Where("id = ?", guildID).First(&guild).Error; err != nil {
@@ -28,6 +29,11 @@ func (s *gormStore) SetGuildLaunchError(guildID, launchID string, lastError Null
 		}
 		if err := tx.Model(&GuildModel{}).Where("id = ?", guildID).
 			Updates(map[string]interface{}{"status": GuildStatusError, "last_error": lastError}).Error; err != nil {
+			return err
+		}
+		if err := tx.Model(&AgentModel{}).
+			Where("guild_id = ? AND id = ? AND status <> ?", guildID, managerID, AgentStatusDeleted).
+			Updates(map[string]interface{}{"status": AgentStatusError, "last_error": lastError}).Error; err != nil {
 			return err
 		}
 		applied = true

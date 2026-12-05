@@ -249,7 +249,7 @@ func (r *Reconciler) failLaunch(ctx context.Context, p AgentPlacement, reason la
 }
 
 // reportManagerFailure records a terminal failure of the guild manager itself, which no manager
-// can report: the guild goes to error with the failure as last_error (unless a newer launch of
+// can report: the guild and the manager's row go to error with the failure as last_error (unless a newer launch of
 // the manager has failed since), and an AgentsHealthReport shows the manager in error.
 func (r *Reconciler) reportManagerFailure(ctx context.Context, p AgentPlacement, event launchevents.Event) {
 	failure := launchevents.FailureFrom(event)
@@ -259,7 +259,7 @@ func (r *Reconciler) reportManagerFailure(ctx context.Context, p AgentPlacement,
 			slog.Default().Error("Failed to encode guild manager launch failure", "guild", p.GuildID, "error", err)
 			return
 		}
-		applied, err := r.guildStore.SetGuildLaunchError(p.GuildID, event.LaunchID, store.NullableJSON(body))
+		applied, err := r.guildStore.SetGuildLaunchError(p.GuildID, p.AgentID, event.LaunchID, store.NullableJSON(body))
 		if err != nil {
 			slog.Default().Error("Failed to record guild manager launch failure",
 				"guild", p.GuildID, "launch_id", event.LaunchID, "error", err)

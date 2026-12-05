@@ -54,7 +54,7 @@ type LaunchPublisher interface {
 
 // GuildLaunchErrorStore records the failure of a guild manager's launch; store.Store is one.
 type GuildLaunchErrorStore interface {
-	SetGuildLaunchError(guildID, launchID string, lastError store.NullableJSON) (applied bool, err error)
+	SetGuildLaunchError(guildID, managerID, launchID string, lastError store.NullableJSON) (applied bool, err error)
 }
 
 var (

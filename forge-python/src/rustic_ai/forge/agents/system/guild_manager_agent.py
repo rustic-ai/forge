@@ -224,9 +224,6 @@ class GuildManagerAgent(Agent[GuildManagerAgentProps], GuildLaunchMixin):
         self.launch_triggered = True
 
         logging.info("Guild Manager launching guild %s", self.guild_id)
-        if not self._launch_agents(ctx, self.guild_spec, self.organization_id):
-            return
-
         # Bootstrap normally persists the manager first, but alternate launch paths
         # must establish the same metastore invariant before advancing guild status.
         manager_ensure = self.metastore.ensure_agent(self.guild_id, self.get_spec())
@@ -234,6 +231,9 @@ class GuildManagerAgent(Agent[GuildManagerAgentProps], GuildLaunchMixin):
             raise RuntimeError(
                 f"Forge did not confirm persisted Guild Manager row {self.id!r}"
             )
+        self._mark_self_running()
+        if not self._launch_agents(ctx, self.guild_spec, self.organization_id):
+            return
         self._publish_health(ctx)
 
         # Agents already running answer with a heartbeat.

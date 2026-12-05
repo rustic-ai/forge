@@ -70,7 +70,7 @@ func newFakeGuildStore() *fakeGuildStore {
 	return &fakeGuildStore{errors: map[string]store.NullableJSON{}, launch: map[string]string{}}
 }
 
-func (s *fakeGuildStore) SetGuildLaunchError(guildID, launchID string, lastError store.NullableJSON) (bool, error) {
+func (s *fakeGuildStore) SetGuildLaunchError(guildID, managerID, launchID string, lastError store.NullableJSON) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.calls++
@@ -591,7 +591,7 @@ func TestManagerFailure_StaleLaunchDoesNotOverwrite(t *testing.T) {
 	f := newLaunchFixture(DefaultReconcilerConfig())
 	managerID := "g1#manager_agent"
 	// The newer launch B already failed and is recorded.
-	_, _ = f.gs.SetGuildLaunchError("g1", launchB, store.NullableJSON(`{"launch_id":"`+launchB+`"}`))
+	_, _ = f.gs.SetGuildLaunchError("g1", managerID, launchB, store.NullableJSON(`{"launch_id":"`+launchB+`"}`))
 
 	// A late terminal failure of the older launch A, still placed on another scheduler state.
 	f.place(AgentPlacement{

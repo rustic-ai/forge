@@ -596,3 +596,34 @@ def test_a_launch_routed_from_a_user_proxy_is_accepted():
     assert "spawn" in calls
     ctx.send_error.assert_not_called()
 
+
+def test_the_manager_marks_its_own_row_running_before_launching_agents():
+    manager, calls = launching_manager()
+    manager.launch_triggered = False
+    manager.organization_id = "org-1"
+    manager_spec = Mock()
+    manager.get_spec = Mock(return_value=manager_spec)
+    manager.metastore.ensure_agent.side_effect = lambda *_: (
+        calls.append("persist") or {"agent_id": manager.id}
+    )
+    manager.metastore.process_heartbeat.side_effect = lambda **kw: calls.append(
+        ("status", kw["agent_id"], kw["agent_status"])
+    )
+    manager._launch_agents = Mock(
+        side_effect=lambda *_: calls.append("launch") or False
+    )
+
+    try:
+        manager._launch_guild_agents(Mock())
+    finally:
+        manager._stop_launching()
+
+    manager.metastore.ensure_agent.assert_called_once_with("guild-1", manager_spec)
+    manager.metastore.process_heartbeat.assert_called_once_with(
+        guild_id="guild-1",
+        agent_id=manager.id,
+        agent_status=AgentStatus.RUNNING,
+        guild_status=None,
+        last_error=None,
+    )
+    assert calls == ["persist", ("status", manager.id, AgentStatus.RUNNING), "launch"]

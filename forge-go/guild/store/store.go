@@ -55,9 +55,10 @@ type Store interface {
 
 	Close() error
 
-	// SetGuildLaunchError puts a guild in error with the failure of one launch of its guild
-	// manager, unless the guild already records the failure of a newer launch (applied false).
-	SetGuildLaunchError(guildID, launchID string, lastError NullableJSON) (applied bool, err error)
+	// SetGuildLaunchError puts a guild and its manager's row in error with the failure of one
+	// launch of its guild manager, unless the guild already records the failure of a newer launch
+	// (applied false).
+	SetGuildLaunchError(guildID, managerID, launchID string, lastError NullableJSON) (applied bool, err error)
 }
 
 // LaunchStatusUpdate is one status update from a guild manager. Nil fields are left as they are.
