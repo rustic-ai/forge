@@ -74,16 +74,6 @@ func (c *capturingSupervisor) guildJSON(t *testing.T, guildID, agentID string) s
 	return string(raw)
 }
 
-// launch returns the launch the supervisor was given.
-func (c *capturingSupervisor) launch(t *testing.T, guildID, agentID string) envvars.AgentLaunch {
-	t.Helper()
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	launch, ok := c.launches[guildID+"::"+agentID]
-	require.True(t, ok, "agent %s was never launched", agentID)
-	return launch
-}
-
 func (c *capturingSupervisor) spec(t *testing.T, guildID, agentID string) protocol.AgentSpec {
 	t.Helper()
 	c.mu.Lock()

@@ -24,3 +24,23 @@ fs.writeFileSync(
     .replace(declaration, annotatedDeclaration)
     .replace(request, compatibleRequest)
 );
+
+// TypeScript 6 and later name an inferred response type through the module's
+// default import (`globalAxios.AxiosResponse`), which a consumer that loads
+// axios's ESM types cannot resolve. With AxiosResponse imported by name, the
+// declarations say `AxiosResponse` instead.
+const apiPath = path.resolve(__dirname, "../src/api.ts");
+const api = fs.readFileSync(apiPath, "utf8");
+const axiosTypes =
+  "import type { AxiosPromise, AxiosInstance, RawAxiosRequestConfig } from 'axios';";
+const namedAxiosTypes =
+  "import type { AxiosPromise, AxiosInstance, AxiosResponse, RawAxiosRequestConfig } from 'axios';";
+
+if (!api.includes(axiosTypes)) {
+  throw new Error(
+    "Unable to import AxiosResponse into api.ts: the generated axios import changed. " +
+      "Review the TypeScript Axios generator output before updating this patch."
+  );
+}
+
+fs.writeFileSync(apiPath, api.replace(axiosTypes, namedAxiosTypes));

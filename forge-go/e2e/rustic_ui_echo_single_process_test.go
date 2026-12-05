@@ -375,11 +375,6 @@ func startSingleProcessForgeServer(t *testing.T, binPath, forgeRoot string, nats
 	return server
 }
 
-func seedRusticUIEchoCatalog(t *testing.T, client *http.Client, rusticBase string) string {
-	t.Helper()
-	return seedRusticUIEchoCatalogWith(t, client, rusticBase, nil)
-}
-
 // seedRusticUIEchoCatalogWith seeds the echo agent and blueprint, letting a test change the
 // blueprint first.
 func seedRusticUIEchoCatalogWith(t *testing.T, client *http.Client, rusticBase string, mutateBlueprint func(map[string]interface{})) string {
