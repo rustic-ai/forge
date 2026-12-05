@@ -2191,6 +2191,88 @@
         "title": "BaseAgentProps",
         "type": "object"
       },
+      "AgentLaunchFailure": {
+        "description": "rustic-ai core's AgentLaunchFailure: why the last launch failed.",
+        "properties": {
+          "launch_id": {
+            "title": "Launch Id",
+            "type": "string"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string",
+            "description": "A LaunchFailureReason code, e.g. launch_config_too_large, credential_missing, crash_loop."
+          },
+          "terminal": {
+            "title": "Terminal",
+            "type": "boolean"
+          },
+          "lifecycle": {
+            "title": "Lifecycle",
+            "type": "string",
+            "enum": [
+              "launch_failed",
+              "crashed"
+            ]
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          },
+          "attempt": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Attempt"
+          },
+          "max_attempts": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Attempts"
+          },
+          "next_retry_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Retry At"
+          },
+          "at": {
+            "title": "At",
+            "type": "string"
+          },
+          "source": {
+            "title": "Source",
+            "type": "string"
+          }
+        },
+        "required": [
+          "launch_id",
+          "reason",
+          "terminal",
+          "lifecycle",
+          "message",
+          "at",
+          "source"
+        ],
+        "title": "AgentLaunchFailure",
+        "type": "object"
+      },
       "BasicGuildInfo": {
         "properties": {
           "created_by": {
@@ -2230,6 +2312,29 @@
           "status": {
             "title": "Status",
             "type": "string"
+          },
+          "last_error": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AgentLaunchFailure"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why the guild's manager could not start; null unless the guild is in error."
+          },
+          "user_agent_status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The status of the caller's own user proxy agent in the guild (listing a user's guilds only); null when it has none.",
+            "title": "User Agent Status"
           }
         },
         "required": [
@@ -3324,6 +3429,17 @@
           },
           "status": {
             "$ref": "#/components/schemas/GuildStatus"
+          },
+          "last_error": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AgentLaunchFailure"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why the guild's manager could not start; null unless the guild is in error."
           }
         },
         "required": [
@@ -4299,6 +4415,66 @@
           "is_relaunching"
         ],
         "title": "RelaunchResponse",
+        "type": "object"
+      },
+      "GuildActionResponse": {
+        "description": "How the request was carried out: sent to the running guild manager, or done directly.",
+        "properties": {
+          "mode": {
+            "enum": [
+              "requested",
+              "relaunched",
+              "stopped"
+            ],
+            "title": "Mode",
+            "type": "string"
+          }
+        },
+        "required": [
+          "mode"
+        ],
+        "title": "GuildActionResponse",
+        "type": "object"
+      },
+      "RetryGuildReq": {
+        "description": "Relaunch agents whose launch failed. With no agent_ids, every failed agent and the requester's own proxy.",
+        "properties": {
+          "requested_by": {
+            "title": "Requested By",
+            "type": "string"
+          },
+          "agent_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Agent Ids"
+          }
+        },
+        "required": [
+          "requested_by"
+        ],
+        "title": "RetryGuildReq",
+        "type": "object"
+      },
+      "StopGuildReq": {
+        "properties": {
+          "user_id": {
+            "title": "User Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "user_id"
+        ],
+        "title": "StopGuildReq",
         "type": "object"
       },
       "ResourceSpec": {
@@ -7132,6 +7308,165 @@
           }
         },
         "summary": "Relaunch Guild"
+      }
+    },
+    "/api/guilds/{guild_id}/retry": {
+      "post": {
+        "operationId": "retryGuildLaunch",
+        "summary": "Retry Guild Launch",
+        "description": "Relaunches the guild's agents whose launch failed. With a running guild manager, the platform sends it a RetryAgentLaunchRequest (as the platform_api sender, never as a user); otherwise the guild's recorded launch failures are cleared and its manager is relaunched. The outcome arrives in the guild's health reports.",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "guild_id",
+            "required": true,
+            "schema": {
+              "title": "Guild Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RetryGuildReq"
+              }
+            }
+          },
+          "description": "Who asks, and optionally which agents (default: every failed agent and the requester's own proxy)"
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GuildActionResponse"
+                }
+              }
+            },
+            "description": "Accepted: sent to the running guild manager (requested), or done directly (relaunched, stopped)"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "description": "The guild is stopped"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "description": "Guild not found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "description": "Invalid request"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "description": "The messaging backend or control plane is unavailable"
+          }
+        }
+      }
+    },
+    "/api/guilds/{guild_id}/stop": {
+      "post": {
+        "operationId": "stopGuild",
+        "summary": "Stop Guild",
+        "description": "Stops the guild, whether or not its manager is running. With a running guild manager, the platform sends it a StopGuildRequest (as the platform_api sender); otherwise Forge stops the guild's workloads itself and records the guild as stopped.",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "guild_id",
+            "required": true,
+            "schema": {
+              "title": "Guild Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StopGuildReq"
+              }
+            }
+          },
+          "description": "Who asks"
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GuildActionResponse"
+                }
+              }
+            },
+            "description": "Accepted: sent to the running guild manager (requested), or done directly (relaunched, stopped)"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "description": "Guild not found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "description": "Invalid request"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "description": "The messaging backend or control plane is unavailable"
+          }
+        }
       }
     },
     "/api/guilds/{guild_id}/sbom": {

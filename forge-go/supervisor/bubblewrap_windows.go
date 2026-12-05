@@ -6,6 +6,8 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/rustic-ai/forge/forge-go/helper/envvars"
+	"github.com/rustic-ai/forge/forge-go/launchevents"
 	"github.com/rustic-ai/forge/forge-go/messaging"
 	"github.com/rustic-ai/forge/forge-go/protocol"
 	"github.com/rustic-ai/forge/forge-go/registry"
@@ -31,6 +33,26 @@ func WithBubblewrapZMQBridgeMode(mode BridgeTransportMode) BubblewrapSupervisorO
 	return func(*BubblewrapSupervisor) {}
 }
 
+// WithBubblewrapDataDir is a no-op on Windows.
+func WithBubblewrapDataDir(dataDir string) BubblewrapSupervisorOption {
+	return func(*BubblewrapSupervisor) {}
+}
+
+// WithBubblewrapNodeID is a no-op on Windows.
+func WithBubblewrapNodeID(nodeID string) BubblewrapSupervisorOption {
+	return func(*BubblewrapSupervisor) {}
+}
+
+// WithBubblewrapOrganizationID is a no-op on Windows.
+func WithBubblewrapOrganizationID(orgID string) BubblewrapSupervisorOption {
+	return func(*BubblewrapSupervisor) {}
+}
+
+// WithBubblewrapLaunchEventPublisher is a no-op on Windows.
+func WithBubblewrapLaunchEventPublisher(pub *launchevents.Publisher) BubblewrapSupervisorOption {
+	return func(*BubblewrapSupervisor) {}
+}
+
 func NewBubblewrapSupervisor(statusStore AgentStatusStore, opts ...BubblewrapSupervisorOption) *BubblewrapSupervisor {
 	return &BubblewrapSupervisor{}
 }
@@ -39,8 +61,8 @@ func (p *BubblewrapSupervisor) Available() bool {
 	return false
 }
 
-func (p *BubblewrapSupervisor) Launch(ctx context.Context, guildID string, agentSpec *protocol.AgentSpec, reg *registry.Registry, env []string) error {
-	return fmt.Errorf("bubblewrap supervisor is not supported on windows")
+func (p *BubblewrapSupervisor) Launch(ctx context.Context, guildID string, agentSpec *protocol.AgentSpec, reg *registry.Registry, launch envvars.AgentLaunch) error {
+	return newLaunchError(launchevents.ReasonSandboxUnavailable, fmt.Errorf("bubblewrap supervisor is not supported on windows"))
 }
 
 func (p *BubblewrapSupervisor) Stop(ctx context.Context, guildID, agentID string) error {

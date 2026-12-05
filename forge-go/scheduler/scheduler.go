@@ -34,7 +34,17 @@ func (s *Scheduler) ScheduleForCapabilityWithDependencyProfiles(agentSpec protoc
 	return s.schedule(agentSpec, dependencyProfiles, capability)
 }
 
+// ScheduleExcluding places an agent on a node outside exclude, as ScheduleWithDependencyProfiles
+// does otherwise.
+func (s *Scheduler) ScheduleExcluding(agentSpec protocol.AgentSpec, dependencyProfiles []string, exclude []string) (string, error) {
+	return s.scheduleExcluding(agentSpec, dependencyProfiles, "", exclude)
+}
+
 func (s *Scheduler) schedule(agentSpec protocol.AgentSpec, dependencyProfiles []string, capability string) (string, error) {
+	return s.scheduleExcluding(agentSpec, dependencyProfiles, capability, nil)
+}
+
+func (s *Scheduler) scheduleExcluding(agentSpec protocol.AgentSpec, dependencyProfiles []string, capability string, exclude []string) (string, error) {
 	start := time.Now()
 	defer func() {
 		telemetry.ObserveSchedulerPlacementDuration(time.Since(start))
@@ -53,7 +63,14 @@ func (s *Scheduler) schedule(agentSpec protocol.AgentSpec, dependencyProfiles []
 	bestFitScore := -1
 	requiredProfiles := normalizedProfileKeys(dependencyProfiles)
 
+	excluded := make(map[string]bool, len(exclude))
+	for _, nodeID := range exclude {
+		excluded[nodeID] = true
+	}
 	for _, n := range nodes {
+		if excluded[n.NodeID] {
+			continue
+		}
 		if capability != "" && !s.registry.Supports(n.NodeID, capability) {
 			continue
 		}

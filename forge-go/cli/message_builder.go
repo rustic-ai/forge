@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"sync"
 
+	"github.com/rustic-ai/forge/forge-go/launchevents"
 	"github.com/rustic-ai/forge/forge-go/protocol"
 )
 
@@ -209,12 +210,13 @@ func BuildUserProxyCreationRequest(userID, userName string) (*protocol.Message, 
 		return nil, fmt.Errorf("failed to marshal payload: %w", err)
 	}
 
-	senderID := fmt.Sprintf("user_socket:%s", userID)
+	// The platform asks the manager for the user's proxy; the user travels in the payload.
+	senderID := launchevents.SenderPlatformCLI
 	msg := protocol.NewMessageFromGemstoneID(msgID)
 	msg.Format = "rustic_ai.core.agents.system.models.UserAgentCreationRequest"
 	msg.Sender = protocol.AgentTag{
 		ID:   &senderID,
-		Name: &userName,
+		Name: &senderID,
 	}
 	msg.Topics = protocol.TopicsFromString("system_topic")
 	msg.Payload = json.RawMessage(payloadBytes)

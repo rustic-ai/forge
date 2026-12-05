@@ -17,6 +17,7 @@ import (
 	"github.com/rustic-ai/forge/forge-go/guild/store"
 	"github.com/rustic-ai/forge/forge-go/infraevents"
 	"github.com/rustic-ai/forge/forge-go/keychain"
+	"github.com/rustic-ai/forge/forge-go/launchevents"
 	"github.com/rustic-ai/forge/forge-go/messaging"
 	"github.com/rustic-ai/forge/forge-go/modelfit"
 	"github.com/rustic-ai/forge/forge-go/oauth"
@@ -27,11 +28,13 @@ import (
 )
 
 type Server struct {
-	store              store.Store
-	statusStore        supervisor.AgentStatusStore
-	controlPusher      protocol.ControlPusher
-	msgClient          messaging.Backend
-	infraPublisher     *infraevents.Publisher
+	store          store.Store
+	statusStore    supervisor.AgentStatusStore
+	controlPusher  protocol.ControlPusher
+	msgClient      messaging.Backend
+	infraPublisher *infraevents.Publisher
+	// launchPublisher sends the platform's typed protocol requests (retry, stop) to guild managers.
+	launchPublisher    *launchevents.Publisher
 	fileStore          *filesystem.LocalFileStore
 	localUI            *localUIState
 	observeService     *observeService
@@ -66,8 +69,10 @@ func (s *Server) WithLaunchPreparationControl(controlPlane control.ControlPlane)
 
 func NewServer(db store.Store, statusStore supervisor.AgentStatusStore, controlPusher protocol.ControlPusher, mc messaging.Backend, fs *filesystem.LocalFileStore, listenAddr string) *Server {
 	var infraPublisher *infraevents.Publisher
+	var launchPublisher *launchevents.Publisher
 	if mc != nil {
 		infraPublisher, _ = infraevents.NewPublisher(mc)
+		launchPublisher, _ = launchevents.NewPublisher(mc)
 	}
 	identity, identityErr := loadLocalIdentityFromEnvironment()
 	localUI := newLocalUIState(identity)
@@ -77,6 +82,7 @@ func NewServer(db store.Store, statusStore supervisor.AgentStatusStore, controlP
 		controlPusher:      controlPusher,
 		msgClient:          mc,
 		infraPublisher:     infraPublisher,
+		launchPublisher:    launchPublisher,
 		fileStore:          fs,
 		localUI:            localUI,
 		configurationError: identityErr,

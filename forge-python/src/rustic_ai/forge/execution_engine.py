@@ -15,6 +15,7 @@ import nats.js.api
 import nats.js.errors
 from redis import Redis
 
+from rustic_ai.core.agents.system.launch import new_launch_id
 from rustic_ai.core.guild.agent import Agent, AgentSpec
 from rustic_ai.core.guild.dsl import GuildSpec
 from rustic_ai.core.guild.execution.execution_engine import ExecutionEngine
@@ -223,6 +224,9 @@ class ForgeExecutionEngine(ExecutionEngine):
     def __init__(self, guild_id: str, organization_id: str) -> None:
         super().__init__(guild_id, organization_id)
         self._agents: Dict[str, AgentSpec] = {}
+        # The launch this engine last requested for each agent; a status Forge reports for any
+        # other launch of the agent is stale.
+        self._launch_ids: Dict[str, str] = {}
         self._accepted_warmup_seconds = float(
             os.environ.get(
                 "FORGE_AGENT_ACCEPTED_WARMUP_SECONDS",
@@ -287,8 +291,10 @@ class ForgeExecutionEngine(ExecutionEngine):
         client_type: Type[Client] = MessageTrackingClient,
         client_properties: Dict[str, Any] = None,
         default_topic: str = "default_topic",
+        launch_id: Optional[str] = None,
     ) -> Optional[Agent]:
         req_id = str(uuid.uuid4())
+        launch_id = launch_id or new_launch_id()
         org_id = self.organization_id
 
         # Inherit Redis connection parameters for Redis backends only
@@ -321,6 +327,7 @@ class ForgeExecutionEngine(ExecutionEngine):
                 else str(client_type)
             ),
             "client_properties": merged_client_properties,
+            "launch_id": launch_id,
         }
 
         response = self._send_command("spawn", payload)
@@ -329,10 +336,12 @@ class ForgeExecutionEngine(ExecutionEngine):
             raise RuntimeError(f"Forge rejected agent spawn: {error_msg}")
 
         self._agents[agent_spec.id] = agent_spec
+        self._launch_ids[agent_spec.id] = launch_id
         self._wait_for_initial_warmup()
         return RemoteAgentProxy(agent_spec)
 
     def stop_agent(self, guild_id: str, agent_id: str) -> None:
+        """Stop an agent. Stopping one that is not running is not an error."""
         req_id = str(uuid.uuid4())
         payload = {
             "request_id": req_id,
@@ -346,13 +355,22 @@ class ForgeExecutionEngine(ExecutionEngine):
             logger.error("Agent stop failed remotely: %s", response.get("error"))
 
         self._agents.pop(agent_id, None)
+        self._launch_ids.pop(agent_id, None)
+
+    def _status_is_running(self, agent_id: str, status: dict) -> bool:
+        expected = self._launch_ids.get(agent_id)
+        reported = status.get("launch_id")
+        if expected and reported and reported != expected:
+            # Another launch's status: this launch has no status of its own yet.
+            return agent_id in self._agents
+        return status.get("state", "unknown") in {"starting", "running"}
 
     def is_agent_running(self, guild_id: str, agent_id: str) -> bool:
         if self._backend == "nats":
             try:
                 status = self._nats.get_status(guild_id, agent_id)
                 if status is not None:
-                    return status.get("state", "unknown") in {"starting", "running"}
+                    return self._status_is_running(agent_id, status)
                 return guild_id == self.guild_id and agent_id in self._agents
             except Exception as e:
                 logger.error("Failed to check agent status from NATS: %s", e)
@@ -363,10 +381,7 @@ class ForgeExecutionEngine(ExecutionEngine):
                 val = self._rdb.get(key)
                 if val:
                     status_data = json.loads(_decode_redis(val))
-                    return status_data.get("state", "unknown") in {
-                        "starting",
-                        "running",
-                    }
+                    return self._status_is_running(agent_id, status_data)
                 return guild_id == self.guild_id and agent_id in self._agents
             except Exception as e:
                 logger.error("Failed to check agent status from Redis: %s", e)

@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"path/filepath"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -14,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/rustic-ai/forge/forge-go/guild/store"
+	"github.com/rustic-ai/forge/forge-go/helper/envvars"
 	"github.com/rustic-ai/forge/forge-go/protocol"
 	"github.com/rustic-ai/forge/forge-go/registry"
 	"github.com/rustic-ai/forge/forge-go/secrets"
@@ -25,22 +25,22 @@ import (
 type capturingSupervisor struct {
 	mu       sync.Mutex
 	launched map[string]protocol.AgentSpec
-	envs     map[string][]string
+	launches map[string]envvars.AgentLaunch
 }
 
 func newCapturingSupervisor() *capturingSupervisor {
 	return &capturingSupervisor{
 		launched: make(map[string]protocol.AgentSpec),
-		envs:     make(map[string][]string),
+		launches: make(map[string]envvars.AgentLaunch),
 	}
 }
 
-func (c *capturingSupervisor) Launch(_ context.Context, guildID string, agentSpec *protocol.AgentSpec, _ *registry.Registry, env []string) error {
+func (c *capturingSupervisor) Launch(_ context.Context, guildID string, agentSpec *protocol.AgentSpec, _ *registry.Registry, launch envvars.AgentLaunch) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	key := guildID + "::" + agentSpec.ID
 	c.launched[key] = *agentSpec
-	c.envs[key] = append([]string(nil), env...)
+	c.launches[key] = launch
 	return nil
 }
 
@@ -57,21 +57,31 @@ func (c *capturingSupervisor) Status(_ context.Context, guildID, agentID string)
 
 func (c *capturingSupervisor) StopAll(_ context.Context) error { return nil }
 
-// guildJSON returns the FORGE_GUILD_JSON the agent process would have been started with —
-// the exact bytes rustic-ai core validates.
+// guildJSON returns the guild spec the agent process would have been started with, as its
+// launch manifest carries it — the exact bytes rustic-ai core validates.
 func (c *capturingSupervisor) guildJSON(t *testing.T, guildID, agentID string) string {
 	t.Helper()
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	env, ok := c.envs[guildID+"::"+agentID]
+	launch, ok := c.launches[guildID+"::"+agentID]
 	require.True(t, ok, "agent %s was never launched", agentID)
-	for _, kv := range env {
-		if v, found := strings.CutPrefix(kv, "FORGE_GUILD_JSON="); found {
-			return v
-		}
-	}
-	t.Fatalf("FORGE_GUILD_JSON not present in env for %s", agentID)
-	return ""
+	content, err := launch.MarshalManifest()
+	require.NoError(t, err)
+	var manifest map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(content, &manifest))
+	raw, ok := manifest["guild_spec"]
+	require.True(t, ok, "guild_spec not present in the launch manifest for %s", agentID)
+	return string(raw)
+}
+
+// launch returns the launch the supervisor was given.
+func (c *capturingSupervisor) launch(t *testing.T, guildID, agentID string) envvars.AgentLaunch {
+	t.Helper()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	launch, ok := c.launches[guildID+"::"+agentID]
+	require.True(t, ok, "agent %s was never launched", agentID)
+	return launch
 }
 
 func (c *capturingSupervisor) spec(t *testing.T, guildID, agentID string) protocol.AgentSpec {

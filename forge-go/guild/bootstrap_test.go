@@ -9,6 +9,7 @@ import (
 
 	"github.com/rustic-ai/forge/forge-go/forgepath"
 	"github.com/rustic-ai/forge/forge-go/guild/store"
+	"github.com/rustic-ai/forge/forge-go/launchevents"
 	"github.com/rustic-ai/forge/forge-go/protocol"
 	"github.com/stretchr/testify/require"
 )
@@ -616,7 +617,9 @@ func TestApplyStateManagerConfig_DoesNotOverrideExistingConfig(t *testing.T) {
 // A relaunch builds the manager from the stored guild, which includes the
 // manager's own row. The manager's guild_spec must leave it out, or every
 // relaunch would nest the previous manager spec inside the new one.
-func TestBuildGuildManagerSpawnRequest_LeavesManagerOutOfItsGuildSpec(t *testing.T) {
+// The manager is part of its guild and reads the spec from the store: its spawn request carries no
+// copy of the spec, so nothing nests on a relaunch and no agent's spec holds the guild twice.
+func TestBuildGuildManagerSpawnRequest_CarriesNoSpec(t *testing.T) {
 	spec := &protocol.GuildSpec{
 		ID:   "g-relaunch",
 		Name: "Relaunch",
@@ -630,17 +633,36 @@ func TestBuildGuildManagerSpawnRequest_LeavesManagerOutOfItsGuildSpec(t *testing
 	req, err := BuildGuildManagerSpawnRequest(spec, "org-1", "user-1")
 	require.NoError(t, err)
 
-	managerGuildSpec, ok := req.AgentSpec.Properties["guild_spec"].(*protocol.GuildSpec)
-	require.True(t, ok)
-	require.Len(t, managerGuildSpec.Agents, 1)
-	require.Equal(t, "g-relaunch#a-0", managerGuildSpec.Agents[0].ID)
+	require.Equal(t, "g-relaunch#manager_agent", req.AgentSpec.ID)
+	require.NotContains(t, req.AgentSpec.Properties, "guild_spec")
+	require.NotContains(t, req.ClientProperties, "guild_spec")
+	require.Equal(t, "org-1", req.AgentSpec.Properties["organization_id"])
+	require.Equal(t, "user-1", req.AgentSpec.Properties["created_by"])
+	require.Equal(t, "org-1", req.ClientProperties["organization_id"])
 
-	var clientGuildSpec protocol.GuildSpec
-	require.NoError(t, json.Unmarshal([]byte(req.ClientProperties["guild_spec"].(string)), &clientGuildSpec))
-	require.Len(t, clientGuildSpec.Agents, 1)
-	require.Equal(t, "g-relaunch#a-0", clientGuildSpec.Agents[0].ID)
+	raw, err := json.Marshal(req)
+	require.NoError(t, err)
+	require.NotContains(t, string(raw), `"guild_spec"`)
 
 	require.Len(t, spec.Agents, 2, "the caller's spec must not change")
+}
+
+// Every manager launch is a launch of its own: a fresh launch id and request id, never the fixed
+// bootstrap-<guild> request id that made a relaunch look like a duplicate of the first launch.
+func TestBuildGuildManagerSpawnRequest_MintsALaunchPerCall(t *testing.T) {
+	spec := &protocol.GuildSpec{ID: "g-launch", Name: "Launch"}
+
+	first, err := BuildGuildManagerSpawnRequest(spec, "org-1", "user-1")
+	require.NoError(t, err)
+	second, err := BuildGuildManagerSpawnRequest(spec, "org-1", "user-1")
+	require.NoError(t, err)
+
+	require.Len(t, first.LaunchID, 26)
+	require.Len(t, second.LaunchID, 26)
+	require.NotEqual(t, first.LaunchID, second.LaunchID)
+	require.NotEqual(t, first.RequestID, second.RequestID)
+	require.NotEqual(t, "bootstrap-g-launch", first.RequestID)
+	require.Contains(t, first.RequestID, first.LaunchID)
 }
 
 func TestApplyStateManagerDefaults_FillsAStoredGuildWithoutAStateManager(t *testing.T) {
@@ -680,10 +702,11 @@ func TestApplyStateManagerDefaults_LeavesTheGuildAloneWithoutADefault(t *testing
 	require.Nil(t, spec.Properties["state_manager_config"])
 }
 
-// Every Guild Manager spawn is rebuilt from the stored guild. A guild stored
-// before a state manager default existed must get the default, with its
-// configuration, in that rebuilt spec.
-func TestBuildPersistedGuildManagerSpawnRequest_AppliesStateManagerDefaults(t *testing.T) {
+// Every Guild Manager spawn is rebuilt from the stored guild, and carries no
+// copy of its spec: the manager reads the guild from the manager API, which
+// gives a guild stored before a state manager default existed the default
+// (api: TestManagerGuildSpecAppliesStateManagerDefaults).
+func TestBuildPersistedGuildManagerSpawnRequest_CarriesNoSpec(t *testing.T) {
 	diskCache := "rustic_ai.core.state.manager.diskcache_state_manager.DiskCacheStateManager"
 	t.Setenv("RUSTIC_AI_STATE_MANAGER", diskCache)
 	model := &store.GuildModel{
@@ -700,10 +723,24 @@ func TestBuildPersistedGuildManagerSpawnRequest_AppliesStateManagerDefaults(t *t
 	require.NoError(t, err)
 
 	require.Equal(t, "guild-old#manager_agent", req.AgentSpec.ID)
-	spec, ok := req.AgentSpec.Properties["guild_spec"].(*protocol.GuildSpec)
-	require.True(t, ok, "manager properties should carry the guild spec")
-	require.Equal(t, diskCache, spec.Properties["state_manager"])
-	cfg, ok := spec.Properties["state_manager_config"].(map[string]interface{})
-	require.True(t, ok, "state_manager_config should be set")
-	require.Equal(t, filepath.Join(forgepath.ForgeHome(), "state_stores", "org-1", "guild-old"), cfg["cache_dir"])
+	require.NotContains(t, req.AgentSpec.Properties, "guild_spec")
+	require.NotContains(t, req.ClientProperties, "guild_spec")
+	require.Equal(t, "org-1", req.AgentSpec.Properties["organization_id"])
+	require.Equal(t, "user-1", req.AgentSpec.Properties["created_by"])
+	require.NotEmpty(t, req.LaunchID)
+}
+
+// The manager records every agent's launch events, so it must listen on the topic runtimes
+// publish them to.
+func TestBuildGuildManagerSpawnRequest_SubscribesToAgentLifecycleTopic(t *testing.T) {
+	spec := &protocol.GuildSpec{ID: "g-lifecycle", Name: "Lifecycle"}
+
+	req, err := BuildGuildManagerSpawnRequest(spec, "org-1", "user-1")
+	require.NoError(t, err)
+
+	require.Contains(t, req.AgentSpec.AdditionalTopics, "agent_lifecycle_topic")
+	require.Contains(t, req.AgentSpec.AdditionalTopics, launchevents.Topic)
+	require.Contains(t, req.AgentSpec.AdditionalTopics, "system_topic")
+	require.Contains(t, req.AgentSpec.AdditionalTopics, "heartbeat_topic")
+	require.Contains(t, req.AgentSpec.AdditionalTopics, "guild_status_topic")
 }

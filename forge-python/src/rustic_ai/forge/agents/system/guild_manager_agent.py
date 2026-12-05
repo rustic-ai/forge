@@ -2,9 +2,12 @@ from __future__ import annotations
 
 from datetime import datetime
 import logging
-from typing import List, Optional
+import os
+from typing import Any, List, Optional
 
 from rustic_ai.core.agents.commons.message_formats import ErrorMessage
+from rustic_ai.core.agents.system.launch import LaunchFailureError, LaunchFailureReason
+from rustic_ai.core.agents.system.launch_mixin import KEEP, GuildLaunchMixin
 from rustic_ai.core.agents.system.models import (
     AddRoutingRuleRequest,
     AgentGetRequest,
@@ -24,23 +27,18 @@ from rustic_ai.core.agents.system.models import (
     StopGuildRequest,
     StopGuildResponse,
     UserAgentCreationRequest,
-    UserAgentCreationResponse,
     UserAgentGetRequest,
 )
-from rustic_ai.core.agents.utils.user_proxy_agent import (
-    UserProxyAgent,
-    UserProxyAgentProps,
-)
+from rustic_ai.core.agents.utils.user_proxy_agent import UserProxyAgent
 from rustic_ai.core.guild import Agent, AgentSpec, GuildTopics, agent
 from rustic_ai.core.guild.agent import ProcessContext, SelfReadyNotification, processor
 from rustic_ai.core.guild.agent_ext.mixins.health import (
-    AgentsHealthReport,
     HealthCheckRequest,
     HealthConstants,
     Heartbeat,
     HeartbeatStatus,
 )
-from rustic_ai.core.guild.builders import AgentBuilder, GuildBuilder, GuildHelper
+from rustic_ai.core.guild.builders import GuildHelper
 from rustic_ai.core.guild.dsl import GuildSpec
 from rustic_ai.core.guild.guild import Guild
 from rustic_ai.core.guild.metastore.models import AgentStatus, GuildStatus
@@ -67,48 +65,55 @@ from rustic_ai.forge.metastore.manager_client import (
 )
 
 
-class GuildManagerAgent(Agent[GuildManagerAgentProps]):
+class GuildManagerAgent(Agent[GuildManagerAgentProps], GuildLaunchMixin):
+    """The guild's protocol member in Forge: launches its agents and keeps their launch status.
+
+    Launching, launch events, deadlines, retries and proxy relaunches are rustic-ai core's
+    (``GuildLaunchMixin``), shared with core's manager; this class stores them through Forge's
+    manager API. Users reach it only through the platform, never through their proxy.
+    """
+
     def __init__(self):
         props = self.agent_spec.props
-        guild_spec = props.guild_spec
+        if props.guild_spec is not None:
+            logging.warning(
+                "GuildManagerAgentProps.guild_spec is deprecated and ignored; "
+                "the manager starts from its runtime guild spec and Forge's store"
+            )
         self.organization_id = props.organization_id
         self.created_by = props.created_by
 
         self.metastore = ManagerMetastoreClient(
             base_url=props.manager_api_base_url,
-            token=props.manager_api_token,
+            # Forge passes the token in the environment, never in the launch file.
+            token=props.manager_api_token
+            or os.getenv("FORGE_MANAGER_API_TOKEN")
+            or None,
         )
 
-        self.original_guild_spec = guild_spec
-        guild_id = guild_spec.id
-
-        state_manager_config = GuildHelper.get_state_mgr_config(guild_spec)
-        self.state_manager: StateManager = get_state_manager(
-            GuildHelper.get_state_manager(guild_spec),
-            state_manager_config,
-        )
+        # The runtime sets the guild spec this manager runs in before __init__.
+        runtime_spec: GuildSpec = self.guild_spec
+        guild_id = runtime_spec.id
+        if not runtime_spec.agents:
+            # Forge spawns an agent of a guild it has no record of with a stub spec. Storing
+            # that stub would replace the guild with an empty one.
+            self._require_stored_guild(guild_id)
 
         logging.info("Guild Manager initializing guild %s", guild_id)
-
         ensure_resp = self.metastore.ensure_guild(
-            guild_spec, self.organization_id, self.created_by
+            runtime_spec, self.organization_id, self.created_by
         )
-        persisted_spec = GuildSpec.model_validate(ensure_resp["guild_spec"])
-        self.guild_spec = persisted_spec
+        self.guild_spec = GuildSpec.model_validate(ensure_resp["guild_spec"])
+        self.original_guild_spec = self.guild_spec
+        stored_failures = ensure_resp.get("agent_failures") or {}
 
-        self.agent_health: dict = {}
-        self.launch_triggered = False
+        self.state_manager: StateManager = get_state_manager(
+            GuildHelper.get_state_manager(self.guild_spec),
+            GuildHelper.get_state_mgr_config(self.guild_spec),
+        )
+        self._init_launch_state(self.guild_spec)
 
-        for agent_spec in self.guild_spec.agents:
-            if agent_spec.id == self.id:
-                continue
-            self.agent_health[agent_spec.id] = Heartbeat(
-                checktime=datetime.now(),
-                checkstatus=HeartbeatStatus.PENDING_LAUNCH,
-                checkmeta={},
-            ).model_dump()
-            self.agent_health[agent_spec.id]["status"] = AgentStatus.PENDING_LAUNCH  # type: ignore[index]
-
+        self.agent_health: dict = self._initial_health(self.guild_spec, stored_failures)
         self.state_manager.update_state(
             StateUpdateRequest(
                 state_owner=StateOwner.GUILD,
@@ -121,32 +126,58 @@ class GuildManagerAgent(Agent[GuildManagerAgentProps]):
 
         self.guild: Optional[Guild] = None
 
-    def _add_agent(self, agent_spec: AgentSpec) -> None:
-        if self.guild is None:
-            raise RuntimeError("Guild is not initialized")
+    def _require_stored_guild(self, guild_id: str) -> None:
+        try:
+            self.metastore.get_guild_spec(guild_id)
+        except ManagerAPIError as err:
+            if err.status_code == 404:
+                raise LaunchFailureError(
+                    LaunchFailureReason.INVALID_SPEC,
+                    f"Guild {guild_id} is not stored; it must be stored before its manager starts",
+                ) from err
+            raise
 
-        ensure_response = self.metastore.ensure_agent(self.guild_id, agent_spec)
-        self._start_agent(agent_spec, ensure_response.get("created", True))
+    def on_shutdown(self) -> None:
+        # Forge's agents outlive this process: a restarted manager adopts them, so they are
+        # left running. Only this manager's launches and deadline checks stop.
+        self._stop_launching()
+        self._is_shutdown = True
 
-        self.agent_health[agent_spec.id] = Heartbeat(
-            checktime=datetime.now(),
-            checkstatus=HeartbeatStatus.PENDING_LAUNCH,
-            checkmeta={},
-        ).model_dump()
+    # -- storage (Forge's manager API) ----------------------------------------------------------
 
-    def _start_agent(self, agent_spec: AgentSpec, created: bool) -> None:
-        """Start an agent whose row Forge has just stored.
+    def _ensure_agent_row(self, agent_spec: AgentSpec) -> None:
+        self.metastore.ensure_agent(self.guild_id, agent_spec)
 
-        A new row is always launched. An existing row may belong to an agent
-        that is running, or to one whose earlier launch failed or whose
-        process has since stopped, so it is launched only if it is not running.
-        """
-        if self.guild is None:
-            raise RuntimeError("Guild is not initialized")
-        if created:
-            self.guild.launch_agent(agent_spec)
-        else:
-            self.guild.register_or_launch_agent(agent_spec)
+    def _store_status(
+        self,
+        agent_id: str,
+        agent_status: Optional[str],
+        guild_status: Optional[str],
+        last_error: Any = KEEP,
+    ) -> None:
+        if agent_status is None and guild_status is None and last_error is KEEP:
+            return
+        try:
+            self.metastore.process_heartbeat(
+                guild_id=self.guild_id,
+                agent_id=agent_id,
+                agent_status=agent_status,
+                guild_status=guild_status,
+                last_error=last_error,
+            )
+        except ManagerAPIError as err:
+            logging.error("Could not store the status of %s: %s", agent_id, err)
+
+    def _on_agent_heartbeat(
+        self,
+        ctx: ProcessContext,
+        agent_id: str,
+        previous: Optional[HeartbeatStatus],
+        heartbeat: Heartbeat,
+    ) -> None:
+        self._check_and_refresh_guild(
+            ctx, agent_id, previous, self._row_status(heartbeat.checkstatus)
+        )
 
     def _announce_guild_refresh(self, ctx: ProcessContext) -> None:
         try:
@@ -190,46 +221,12 @@ class GuildManagerAgent(Agent[GuildManagerAgentProps]):
     def _launch_guild_agents(self, ctx: ProcessContext) -> None:
         if self.launch_triggered:
             return
-
         self.launch_triggered = True
 
-        for agent_spec in self.original_guild_spec.agents:
-            if agent_spec.id == self.id:
-                continue
-            self.agent_health[agent_spec.id] = Heartbeat(
-                checktime=datetime.now(),
-                checkstatus=HeartbeatStatus.STARTING,
-                checkmeta={},
-            ).model_dump()
+        logging.info("Guild Manager launching guild %s", self.guild_id)
+        if not self._launch_agents(ctx, self.guild_spec, self.organization_id):
+            return
 
-        self.state_manager.update_state(
-            StateUpdateRequest(
-                state_owner=StateOwner.GUILD,
-                guild_id=self.guild_id,
-                agent_id=self.id,
-                update_path="agents.health",
-                state_update=self.agent_health,
-            )
-        )
-
-        ensure_resp = self.metastore.ensure_guild(
-            self.guild_spec, self.organization_id, self.created_by
-        )
-        persisted_spec = GuildSpec.model_validate(ensure_resp["guild_spec"])
-        guild_status = GuildStatus(ensure_resp["status"])
-
-        if guild_status == GuildStatus.PENDING_LAUNCH:
-            logging.info("Guild Manager launching guild %s", self.guild_id)
-            self.guild = GuildBuilder.from_spec(persisted_spec).launch(
-                self.organization_id
-            )
-        else:
-            logging.info("Guild Manager loading guild %s", self.guild_id)
-            self.guild = GuildBuilder.from_spec(persisted_spec).load_or_launch(
-                self.organization_id
-            )
-
-        self.guild.register_agent(self.get_spec())
         # Bootstrap normally persists the manager first, but alternate launch paths
         # must establish the same metastore invariant before advancing guild status.
         manager_ensure = self.metastore.ensure_agent(self.guild_id, self.get_spec())
@@ -237,23 +234,9 @@ class GuildManagerAgent(Agent[GuildManagerAgentProps]):
             raise RuntimeError(
                 f"Forge did not confirm persisted Guild Manager row {self.id!r}"
             )
-        self.metastore.update_guild_status(self.guild_id, GuildStatus.STARTING)
+        self._publish_health(ctx)
 
-        if self.agent_health:
-            ctx._direct_send(
-                priority=Priority.NORMAL,
-                format=get_qualified_class_name(AgentsHealthReport),
-                payload=AgentsHealthReport.model_validate(
-                    {
-                        "agents": {
-                            k: Heartbeat.model_validate(v)
-                            for k, v in self.agent_health.items()
-                        }
-                    }
-                ).model_dump(),
-                topics=[GuildTopics.GUILD_STATUS_TOPIC],
-            )
-
+        # Agents already running answer with a heartbeat.
         ctx._direct_send(
             priority=Priority.NORMAL,
             format=get_qualified_class_name(HealthCheckRequest),
@@ -274,6 +257,10 @@ class GuildManagerAgent(Agent[GuildManagerAgentProps]):
 
     @processor(AgentLaunchRequest)
     def launch_agent(self, ctx: ProcessContext[AgentLaunchRequest]) -> None:
+        """Adds a member to the guild.
+
+        Sent by guild members, and along guild routes such as ``/add-agent`` from a user's proxy.
+        """
         if self.guild is None:
             raise RuntimeError("Guild is not initialized")
 
@@ -294,30 +281,30 @@ class GuildManagerAgent(Agent[GuildManagerAgentProps]):
         ensure_response = self.metastore.ensure_agent(
             self.guild_id, agent_spec, profile_keys
         )
-        self._start_agent(agent_spec, ensure_response.get("created", True))
-
-        self.state_manager.update_state(
-            StateUpdateRequest(
-                state_owner=StateOwner.GUILD,
-                guild_id=self.guild_id,
-                agent_id=self.id,
-                update_path=f'agents.health["{agent_spec.id}"]',
-                state_update=Heartbeat(
-                    checktime=datetime.now(),
-                    checkstatus=HeartbeatStatus.STARTING,
-                    checkmeta={},
-                ).model_dump(),
+        created = ensure_response.get("created", True)
+        self.guild.register_agent(agent_spec)
+        if not self._launch_unless_running(ctx, agent_spec):
+            failure = self.launch_tracker.failure(agent_spec.id)
+            ctx.send_error(
+                ErrorMessage(
+                    agent_type=self.get_qualified_class_name(),
+                    error_type="AGENT_LAUNCH_FAILED",
+                    error_message=(
+                        failure.message
+                        if failure
+                        else f"Agent {agent_spec.id} could not start"
+                    ),
+                )
             )
-        )
+            self._announce_guild_refresh(ctx)
+            return
 
         ctx.send(
             AgentLaunchResponse(
                 agent_id=agent_spec.id,
-                status_code=201 if ensure_response.get("created", True) else 200,
+                status_code=201 if created else 200,
                 status=(
-                    "Agent launched successfully"
-                    if ensure_response.get("created", True)
-                    else "Agent already exists"
+                    "Agent launch requested" if created else "Agent already exists"
                 ),
             )
         )
@@ -442,6 +429,8 @@ class GuildManagerAgent(Agent[GuildManagerAgentProps]):
             logging.warning(
                 "Agent %s was not running when remove was requested", rar.agent_id
             )
+        self.launch_tracker.forget(rar.agent_id)
+        self._cancel_deadline(rar.agent_id)
 
         status_resp = self.metastore.update_agent_status(
             self.guild_id,
@@ -542,53 +531,9 @@ class GuildManagerAgent(Agent[GuildManagerAgentProps]):
         ]
         ctx.send(AgentListResponse(agents=agents))
 
-    @staticmethod
-    def _guild_status_from_health(aggregated_health: HeartbeatStatus) -> GuildStatus:
-        if aggregated_health == HeartbeatStatus.OK:
-            return GuildStatus.RUNNING
-        if aggregated_health == HeartbeatStatus.WARNING:
-            return GuildStatus.WARNING
-        if aggregated_health == HeartbeatStatus.STARTING:
-            return GuildStatus.STARTING
-        if aggregated_health == HeartbeatStatus.BACKLOGGED:
-            return GuildStatus.BACKLOGGED
-        if aggregated_health == HeartbeatStatus.ERROR:
-            return GuildStatus.ERROR
-        return GuildStatus.UNKNOWN
-
-    @staticmethod
-    def _heartbeat_to_agent_status(heartbeat_status: HeartbeatStatus) -> AgentStatus:
-        if heartbeat_status in [
-            HeartbeatStatus.OK,
-            HeartbeatStatus.WARNING,
-            HeartbeatStatus.BACKLOGGED,
-        ]:
-            return AgentStatus.RUNNING
-        if heartbeat_status == HeartbeatStatus.STARTING:
-            return AgentStatus.STARTING
-        if heartbeat_status == HeartbeatStatus.PENDING_LAUNCH:
-            return AgentStatus.PENDING_LAUNCH
-        return AgentStatus.ERROR
-
-    def _process_heartbeat_and_update_status(
-        self,
-        heartbeat: Heartbeat,
-        sender_id: str,
-        health_report: AgentsHealthReport,
-    ) -> AgentStatus:
-        guild_status = self._guild_status_from_health(health_report.guild_health)
-        new_agent_status = self._heartbeat_to_agent_status(heartbeat.checkstatus)
-
-        heartbeat_resp = self.metastore.process_heartbeat(
-            guild_id=self.guild_id,
-            agent_id=sender_id,
-            agent_status=new_agent_status,
-            guild_status=guild_status,
-        )
-
-        if heartbeat_resp.get("agent_status"):
-            return AgentStatus(heartbeat_resp["agent_status"])
-        return new_agent_status
+    # Kept for callers of the earlier names; the mapping is the mixin's.
+    _guild_status_from_health = staticmethod(GuildLaunchMixin._guild_status)
+    _heartbeat_to_agent_status = staticmethod(GuildLaunchMixin._row_status)
 
     def _check_and_refresh_guild(
         self,
@@ -649,63 +594,6 @@ class GuildManagerAgent(Agent[GuildManagerAgentProps]):
                 payload=saved.model_dump(),
                 topics=[GuildTopics.STATE_TOPIC],
             )
-
-    @processor(Heartbeat, handle_essential=True)
-    def update_agent_status(self, ctx: ProcessContext[Heartbeat]) -> None:
-        heartbeat = ctx.payload
-        sender_id = ctx.message.sender.id
-
-        prev_raw = (self.agent_health.get(sender_id) or {}).get("checkstatus")  # type: ignore[union-attr]
-        prev_status: Optional[HeartbeatStatus] = None
-        if isinstance(prev_raw, HeartbeatStatus):
-            prev_status = prev_raw
-        elif isinstance(prev_raw, str):
-            try:
-                prev_status = HeartbeatStatus(prev_raw)
-            except ValueError:
-                prev_status = None
-
-        self.state_manager.update_state(
-            StateUpdateRequest(
-                state_owner=StateOwner.GUILD,
-                guild_id=self.guild_id,
-                agent_id=self.id,
-                update_path=f'agents.health["{sender_id}"]',
-                state_update=heartbeat.model_dump(),
-            )
-        )
-
-        agent_health_response = self.state_manager.get_state(
-            StateFetchRequest(
-                state_owner=StateOwner.GUILD,
-                guild_id=self.guild_id,
-                agent_id=self.id,
-                state_path="agents.health",
-            )
-        )
-
-        if agent_health_response.state:
-            health_report = AgentsHealthReport.model_validate(
-                {
-                    "agents": {
-                        k: Heartbeat.model_validate(v)
-                        for k, v in agent_health_response.state.items()
-                    }
-                }
-            )
-            new_agent_status = self._process_heartbeat_and_update_status(
-                heartbeat,
-                sender_id,
-                health_report,
-            )
-
-            ctx._direct_send(
-                priority=Priority.NORMAL,
-                format=get_qualified_class_name(AgentsHealthReport),
-                payload=health_report.model_dump(),
-                topics=[GuildTopics.GUILD_STATUS_TOPIC],
-            )
-            self._check_and_refresh_guild(ctx, sender_id, prev_status, new_agent_status)
 
     @processor(RunningAgentListRequest)
     def list_running_agents(self, ctx: ProcessContext[RunningAgentListRequest]) -> None:
@@ -768,75 +656,9 @@ class GuildManagerAgent(Agent[GuildManagerAgentProps]):
     def create_user_agent(
         self, ctx: agent.ProcessContext[UserAgentCreationRequest]
     ) -> None:
-        if self.guild is None:
-            raise RuntimeError("Guild is not initialized")
-
-        uacr = ctx.payload
-        user_agent_id = UserProxyAgent.get_user_agent_id(uacr.user_id)
-        if self.guild.get_agent(user_agent_id):
-            ctx.send(
-                ConflictResponse(
-                    error_field="user_id",
-                    message=f"Agent for user {uacr.user_id} already exists",
-                )
-            )
-            return
-
-        user_agent_spec = (
-            AgentBuilder(UserProxyAgent)
-            .set_id(user_agent_id)
-            .set_name(uacr.user_name)
-            .set_description(f"Agent for user {uacr.user_id}")
-            .set_properties(
-                UserProxyAgentProps(
-                    user_id=uacr.user_id,
-                    conversation_history_size=self.guild_spec.properties.get(
-                        "conversation_history_size", 0
-                    ),
-                )
-            )
-            .add_additional_topic(UserProxyAgent.get_user_inbox_topic(uacr.user_id))
-            .add_additional_topic(UserProxyAgent.get_user_outbox_topic(uacr.user_id))
-            .add_additional_topic(
-                UserProxyAgent.get_user_system_notifications_topic(uacr.user_id)
-            )
-            .add_additional_topic(
-                UserProxyAgent.get_user_system_requests_topic(uacr.user_id)
-            )
-            .add_additional_topic(GuildTopics.GUILD_STATUS_TOPIC)
-            .add_additional_topic(UserProxyAgent.BROADCAST_TOPIC)
-            .build_spec()
-        )
-
-        user_topic = UserProxyAgent.get_user_inbox_topic(uacr.user_id)
-        self._add_agent(user_agent_spec)
-
-        self.state_manager.update_state(
-            StateUpdateRequest(
-                state_owner=StateOwner.GUILD,
-                guild_id=self.guild_id,
-                agent_id=self.id,
-                update_path="agents.health",
-                state_update={
-                    user_agent_spec.id: Heartbeat(
-                        checktime=datetime.now(),
-                        checkstatus=HeartbeatStatus.STARTING,
-                        checkmeta={},
-                    ).model_dump()
-                },
-            )
-        )
-
-        ctx.send(
-            UserAgentCreationResponse(
-                user_id=uacr.user_id,
-                agent_id=user_agent_spec.id,
-                status_code=201,
-                status="Agent created successfully",
-                topic=user_topic,
-            )
-        )
-        self._announce_guild_refresh(ctx)
+        """Creates a user's proxy agent, or relaunches it if it isn't running."""
+        if self._create_or_relaunch_user_agent(ctx):
+            self._announce_guild_refresh(ctx)
 
     @processor(UserAgentGetRequest)
     def get_user_agent(self, ctx: ProcessContext[UserAgentGetRequest]) -> None:
@@ -912,7 +734,7 @@ class GuildManagerAgent(Agent[GuildManagerAgentProps]):
             topics=[GuildTopics.GUILD_STATUS_TOPIC],
         )
 
-        self._shutting_down = True
+        self._stop_launching()
 
         if self.guild is None:
             raise RuntimeError("Guild is not initialized")
@@ -949,7 +771,12 @@ class GuildManagerAgent(Agent[GuildManagerAgentProps]):
         checkmeta["observed_latency"] = msg_latency
 
         ctx.send(
-            Heartbeat(checktime=checktime, checkstatus=status, checkmeta=checkmeta)
+            Heartbeat(
+                checktime=checktime,
+                checkstatus=status,
+                checkmeta=checkmeta,
+                launch_id=getattr(self, "_launch_id", None),
+            )
         )
 
         if not self.launch_triggered:

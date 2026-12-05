@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"io"
@@ -87,6 +88,12 @@ func (s *Server) HandleManagerEnsureGuild(w http.ResponseWriter, r *http.Request
 	guildID := req.GuildSpec.ID
 	_, err := s.store.GetGuild(guildID)
 	if err == nil {
+		// A manager that starts clears the failure that kept the guild in error (its own
+		// failed launch); the agents' failures stay, and it reads them below.
+		if err := s.store.ClearLaunchFailures(guildID, []string{}); err != nil {
+			ReplyError(w, http.StatusInternalServerError, "failed to update guild status")
+			return
+		}
 		if err := s.store.UpdateGuildStatus(guildID, store.GuildStatusStarting); err != nil {
 			ReplyError(w, http.StatusInternalServerError, "failed to update guild status")
 			return
@@ -97,9 +104,10 @@ func (s *Server) HandleManagerEnsureGuild(w http.ResponseWriter, r *http.Request
 			return
 		}
 		ReplyJSON(w, http.StatusOK, EnsureGuildResponse{
-			GuildSpec:  store.ToGuildSpec(model),
-			WasCreated: false,
-			Status:     model.Status,
+			GuildSpec:     managerGuildSpec(model),
+			WasCreated:    false,
+			Status:        model.Status,
+			AgentFailures: agentFailures(model),
 		})
 		return
 	}
@@ -154,9 +162,10 @@ func (s *Server) HandleManagerGetGuildSpec(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	ReplyJSON(w, http.StatusOK, GuildSpecWithStatusResponse{
-		GuildSpec: store.ToGuildSpec(model),
+		GuildSpec: managerGuildSpec(model),
 		Status:    model.Status,
 		CreatedBy: model.CreatedBy,
+		LastError: json.RawMessage(model.LastError),
 	})
 }
 
@@ -250,18 +259,21 @@ func (s *Server) HandleManagerEnsureAgent(w http.ResponseWriter, r *http.Request
 
 	isManager := isGuildManagerAgent(guildID, &spec)
 	if isManager {
-		spec.Properties = withoutManagerCredentials(spec.Properties)
+		spec.Properties = withoutManagerSpecCopy(withoutManagerCredentials(spec.Properties))
 	}
 
 	if existing, err := s.store.GetAgent(guildID, spec.ID); err == nil {
 		if isManager {
-			// The guild manager's spec carries this run's manager API address
-			// and the guild spec it was spawned with, so it changes on every
-			// relaunch. Forge owns that row: keep it current instead of
-			// rejecting the manager, keeping its place and status.
+			// The guild manager's spec carries this run's manager API address,
+			// so it changes on every relaunch. Forge owns that row: keep it
+			// current instead of rejecting the manager, keeping its place,
+			// status and last failure. Rewriting it also heals a row an older
+			// manager stored with a copy of the guild spec (properties and
+			// spec data both come from the stripped spec).
 			model := store.FromAgentSpec(&spec, guildID)
 			model.Position = existing.Position
 			model.Status = existing.Status
+			model.LastError = existing.LastError
 			model.DependencyProfiles = append(store.JSONBStringList(nil), validatedProfiles...)
 			if err := s.store.UpdateAgent(model); err != nil {
 				ReplyError(w, http.StatusInternalServerError, "failed to update agent")
@@ -332,6 +344,33 @@ func withoutManagerCredentials(properties map[string]interface{}) map[string]int
 		}
 	}
 	return stored
+}
+
+// withoutManagerSpecCopy returns the manager agent's properties without the
+// copy of the guild spec older managers carried. The manager's row is part of
+// its guild, so a copy would be fed back into every agent's spec, and nested
+// one level deeper on every relaunch.
+func withoutManagerSpecCopy(properties map[string]interface{}) map[string]interface{} {
+	if _, ok := properties["guild_spec"]; !ok {
+		return properties
+	}
+	stored := make(map[string]interface{}, len(properties)-1)
+	for key, value := range properties {
+		if key != "guild_spec" {
+			stored[key] = value
+		}
+	}
+	return stored
+}
+
+// managerGuildSpec is the stored guild as its manager reads it, with the state
+// manager defaults a new guild gets at bootstrap, so a guild stored before a
+// default was configured still gets it (the manager no longer receives a copy
+// of the spec in its spawn request).
+func managerGuildSpec(model *store.GuildModel) *protocol.GuildSpec {
+	spec := store.ToGuildSpec(model)
+	guild.ApplyStateManagerDefaults(spec, model.OrganizationID)
+	return spec
 }
 
 func agentSpecsEquivalent(left, right *protocol.AgentSpec) bool {
@@ -518,12 +557,40 @@ func (s *Server) HandleManagerProcessHeartbeat(w http.ResponseWriter, r *http.Re
 	if !decodeJSONBody(w, r, &req) {
 		return
 	}
-	if req.AgentID == "" || req.AgentStatus == "" || req.GuildStatus == "" {
-		ReplyError(w, http.StatusUnprocessableEntity, "agent_id, agent_status and guild_status are required")
+	lastError := req.LastError
+	if string(bytes.TrimSpace(lastError)) == "null" {
+		lastError = nil
+	}
+	if req.AgentID == "" {
+		ReplyError(w, http.StatusUnprocessableEntity, "agent_id is required")
+		return
+	}
+	if req.AgentStatus == "" && req.GuildStatus == "" && len(lastError) == 0 && !req.ClearLastError {
+		ReplyError(w, http.StatusUnprocessableEntity, "agent_status, guild_status, last_error or clear_last_error is required")
+		return
+	}
+	if len(lastError) > 0 && req.ClearLastError {
+		ReplyError(w, http.StatusUnprocessableEntity, "last_error and clear_last_error are exclusive")
+		return
+	}
+	if len(lastError) > 0 && !json.Valid(lastError) {
+		ReplyError(w, http.StatusUnprocessableEntity, "last_error must be JSON")
 		return
 	}
 
-	effective, found, err := s.store.ProcessHeartbeatStatus(guildID, req.AgentID, req.AgentStatus, req.GuildStatus)
+	update := store.LaunchStatusUpdate{
+		LastError:    store.NullableJSON(lastError),
+		SetLastError: len(lastError) > 0 || req.ClearLastError,
+	}
+	if req.AgentStatus != "" {
+		agentStatus := req.AgentStatus
+		update.AgentStatus = &agentStatus
+	}
+	if req.GuildStatus != "" {
+		guildStatus := req.GuildStatus
+		update.GuildStatus = &guildStatus
+	}
+	effective, found, err := s.store.RecordLaunchStatus(guildID, req.AgentID, update)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			ReplyError(w, http.StatusNotFound, "guild not found")
@@ -539,4 +606,18 @@ func (s *Server) HandleManagerProcessHeartbeat(w http.ResponseWriter, r *http.Re
 		GuildStatus: req.GuildStatus,
 		AgentFound:  found,
 	})
+}
+
+// agentFailures maps each of the guild's agents that has a stored launch failure to it.
+func agentFailures(model *store.GuildModel) map[string]json.RawMessage {
+	failures := map[string]json.RawMessage{}
+	for _, agent := range model.Agents {
+		if !agent.LastError.IsNull() {
+			failures[agent.ID] = json.RawMessage(agent.LastError)
+		}
+	}
+	if len(failures) == 0 {
+		return nil
+	}
+	return failures
 }

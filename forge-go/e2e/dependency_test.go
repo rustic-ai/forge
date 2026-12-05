@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/rustic-ai/forge/forge-go/helper/envvars"
 	"github.com/rustic-ai/forge/forge-go/protocol"
 	"github.com/rustic-ai/forge/forge-go/registry"
 	"github.com/rustic-ai/forge/forge-go/supervisor"
@@ -130,7 +131,8 @@ func TestLevel2_FileDependencyIntegration(t *testing.T) {
 	defer cancelAgent()
 
 	go func() {
-		err := sup.Launch(agentCtx, guildSpec.ID, &agentSpec, r, env)
+		// The specs travel in the legacy variables above; a launch without specs has no manifest.
+		err := sup.Launch(agentCtx, guildSpec.ID, &agentSpec, r, envvars.AgentLaunch{Env: env})
 		if err != nil && !strings.Contains(err.Error(), "killed") {
 			t.Logf("Agent process exited with error: %v", err)
 		}

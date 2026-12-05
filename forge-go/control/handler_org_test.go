@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/rustic-ai/forge/forge-go/guild/store"
+	"github.com/rustic-ai/forge/forge-go/helper/envvars"
 	"github.com/rustic-ai/forge/forge-go/protocol"
 	"github.com/rustic-ai/forge/forge-go/registry"
 	"github.com/rustic-ai/forge/forge-go/secrets"
@@ -36,10 +37,10 @@ func newFakeSupervisor() *fakeSupervisor {
 	}
 }
 
-func (f *fakeSupervisor) Launch(ctx context.Context, guildID string, agentSpec *protocol.AgentSpec, reg *registry.Registry, env []string) error {
+func (f *fakeSupervisor) Launch(ctx context.Context, guildID string, agentSpec *protocol.AgentSpec, reg *registry.Registry, launch envvars.AgentLaunch) error {
 	_ = ctx
 	_ = reg
-	_ = env
+	_ = launch
 	key := guildID + "::" + agentSpec.ID
 	f.mu.Lock()
 	defer f.mu.Unlock()

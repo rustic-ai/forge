@@ -1,7 +1,10 @@
 import json
 import logging
 import os
+from pathlib import Path
 import sys
+import tempfile
+from typing import Any, Optional
 
 from rustic_ai.core.guild.agent import AgentSpec
 from rustic_ai.core.guild.dsl import GuildSpec
@@ -24,6 +27,113 @@ SUPERVISOR_ZMQ_BACKEND_CLASS = "SupervisorZmqMessagingBackend"
 SUPERVISOR_ZMQ_BACKEND_MODULE = "rustic_ai.forge.messaging.supervisor_backend"
 SUPERVISOR_ZMQ_ENDPOINT_ENV = "FORGE_SUPERVISOR_ZMQ_ENDPOINT"
 SUPERVISOR_ZMQ_CONFIG_ENV = "FORGE_SUPERVISOR_ZMQ_CONFIG_JSON"
+
+# The launch manifest: a file Forge writes for each launch, holding what used to be passed in
+# environment variables (Linux caps each one at 128 KiB). Credentials stay in the environment.
+LAUNCH_MANIFEST_ENV = "FORGE_LAUNCH_MANIFEST"
+LAUNCH_ID_ENV = "FORGE_LAUNCH_ID"
+LAUNCH_MANIFEST_SCHEMA_VERSION = 1
+LAUNCH_RESULT_DIR = ".forge"
+
+
+class LaunchManifest:
+    """What one launch of an agent needs, from Forge's manifest file or, failing that, the
+    environment variables older Forge versions set."""
+
+    def __init__(
+        self,
+        launch_id: Optional[str],
+        guild_spec_json: str,
+        agent_spec_json: str,
+        messaging: dict,
+    ) -> None:
+        self.launch_id = launch_id
+        self.guild_spec_json = guild_spec_json
+        self.agent_spec_json = agent_spec_json
+        self.messaging = messaging
+
+    @classmethod
+    def load(cls) -> "LaunchManifest":
+        launch_id = os.getenv(LAUNCH_ID_ENV) or None
+        path = os.getenv(LAUNCH_MANIFEST_ENV)
+        if path:
+            with open(path, "r", encoding="utf-8") as handle:
+                data = json.load(handle)
+            if not isinstance(data, dict):
+                raise ValueError(f"{LAUNCH_MANIFEST_ENV} must hold a JSON object.")
+            version = data.get("schema_version")
+            if version != LAUNCH_MANIFEST_SCHEMA_VERSION:
+                raise ValueError(
+                    f"Unsupported launch manifest schema_version {version!r}"
+                )
+            for key in ("guild_spec", "agent_spec"):
+                if not isinstance(data.get(key), dict):
+                    raise ValueError(f"The launch manifest has no {key}.")
+            messaging = data.get("messaging")
+            if messaging is None:
+                messaging = {}
+            if not isinstance(messaging, dict):
+                raise ValueError("The launch manifest's messaging must be an object.")
+            return cls(
+                launch_id=data.get("launch_id") or launch_id,
+                guild_spec_json=json.dumps(data["guild_spec"]),
+                agent_spec_json=json.dumps(data["agent_spec"]),
+                messaging=messaging,
+            )
+
+        guild_spec_json = os.getenv("FORGE_GUILD_JSON")
+        if not guild_spec_json:
+            raise ValueError(
+                f"Neither {LAUNCH_MANIFEST_ENV} nor FORGE_GUILD_JSON is set."
+            )
+        agent_spec_json = os.getenv("FORGE_AGENT_CONFIG_JSON")
+        if not agent_spec_json:
+            raise ValueError("FORGE_AGENT_CONFIG_JSON environment variable is missing.")
+        return cls(launch_id, guild_spec_json, agent_spec_json, {})
+
+    def messaging_settings(self) -> tuple[str, str, Any]:
+        """The messaging client's type, module and properties.
+
+        A client set in the environment (supervisor-zmq sets its own there) replaces the
+        manifest's as a whole: a module or properties belong to their client type.
+        """
+        env_type = os.getenv("FORGE_CLIENT_TYPE")
+        if env_type or not self.messaging:
+            return (
+                env_type or "InMemoryMessagingBackend",
+                os.getenv("FORGE_CLIENT_MODULE", ""),
+                os.getenv("FORGE_CLIENT_PROPERTIES_JSON", "{}"),
+            )
+        return (
+            self.messaging.get("client_type") or "InMemoryMessagingBackend",
+            self.messaging.get("client_module") or "",
+            self.messaging.get("client_properties") or {},
+        )
+
+
+def write_launch_result(
+    launch_id: Optional[str],
+    phase: str,
+    reason: Optional[str] = None,
+    reported: bool = False,
+) -> None:
+    """Tell the supervisor how this launch ended, in ``.forge/launch-result-<launch_id>.json``.
+
+    A terminal startup failure stops the supervisor's restarts; ``reported`` says whether the
+    agent published the failure itself, so the supervisor publishes it only if it did not.
+    """
+    if not launch_id:
+        return
+    try:
+        directory = Path(LAUNCH_RESULT_DIR)
+        directory.mkdir(mode=0o700, exist_ok=True)
+        payload = json.dumps({"phase": phase, "reason": reason, "reported": reported})
+        fd, tmp = tempfile.mkstemp(dir=directory, prefix=".launch-result-")
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(payload)
+        os.replace(tmp, directory / f"launch-result-{launch_id}.json")
+    except Exception:
+        logger.exception("Could not write the launch result for %s", launch_id)
 
 
 def _load_guild_spec(guild_spec_json: str) -> GuildSpec:
@@ -83,26 +193,29 @@ def _load_backend_config(client_props: dict, client_type_str: str) -> dict:
 
 
 def main():
+    # Read first, so an unreadable manifest is still reported under its launch.
+    launch_id: Optional[str] = os.getenv(LAUNCH_ID_ENV) or None
+    wrapper: Optional[ForgeAgentWrapper] = None
     try:
         logger.info("Starting Forge Agent Runner...")
 
-        guild_spec_json = os.getenv("FORGE_GUILD_JSON")
-        if not guild_spec_json:
-            raise ValueError("FORGE_GUILD_JSON environment variable is missing.")
+        manifest = LaunchManifest.load()
+        launch_id = manifest.launch_id
 
-        guild_spec = _load_guild_spec(guild_spec_json)
+        guild_spec = _load_guild_spec(manifest.guild_spec_json)
         logger.debug(f"Loaded GuildSpec: {guild_spec.id} ({guild_spec.name})")
 
-        agent_spec_json = os.getenv("FORGE_AGENT_CONFIG_JSON")
-        if not agent_spec_json:
-            raise ValueError("FORGE_AGENT_CONFIG_JSON environment variable is missing.")
-
-        agent_spec = _load_agent_spec(agent_spec_json)
+        agent_spec = _load_agent_spec(manifest.agent_spec_json)
         logger.info(f"Loaded AgentSpec: {agent_spec.id} ({agent_spec.name})")
 
-        client_type_str = os.getenv("FORGE_CLIENT_TYPE", "InMemoryMessagingBackend")
-        client_module_str = os.getenv("FORGE_CLIENT_MODULE", "")
-        client_props = json.loads(os.getenv("FORGE_CLIENT_PROPERTIES_JSON", "{}"))
+        client_type_str, client_module_str, raw_client_props = (
+            manifest.messaging_settings()
+        )
+        client_props = (
+            json.loads(raw_client_props)
+            if isinstance(raw_client_props, str)
+            else dict(raw_client_props)
+        )
         if not isinstance(client_props, dict):
             raise ValueError(
                 "FORGE_CLIENT_PROPERTIES_JSON must decode to a JSON object."
@@ -147,7 +260,9 @@ def main():
             messaging_config=messaging_config,
             machine_id=machine_id,
             organization_id=organization_id,
+            launch_id=launch_id,
         )
+        launch_id = wrapper.launch_id
 
         wrapper.run()
 
@@ -156,7 +271,27 @@ def main():
 
     except Exception as e:
         logger.critical(f"Forge Agent Runner crashed: {e}", exc_info=True)
+        if wrapper is not None and wrapper.launch_failure_reason is not None:
+            write_launch_result(
+                launch_id,
+                "failed",
+                wrapper.launch_failure_reason.value,
+                wrapper.launch_failure_reported,
+            )
+        elif wrapper is None:
+            # The launch config itself is unusable: no restart will fix it.
+            write_launch_result(launch_id, "failed", _config_failure_reason(e), False)
         sys.exit(1)
+
+
+def _config_failure_reason(error: BaseException) -> str:
+    from pydantic import ValidationError
+
+    from rustic_ai.core.agents.system.launch import LaunchFailureReason
+
+    if isinstance(error, (ValidationError, ValueError, OSError)):
+        return LaunchFailureReason.INVALID_SPEC.value
+    return LaunchFailureReason.INTERNAL_ERROR.value
 
 
 if __name__ == "__main__":

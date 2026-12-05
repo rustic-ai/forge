@@ -18,6 +18,10 @@ dist/
 /forge
 /forge-go/forge
 /forge-go/testutil/contract/contract_helper
+# `go build ./testutil/contract` run from forge-go
+/forge-go/contract
+# Lock the forge-python integration tests take while they build forge-go/forge
+.forge.build.lock
 vendor/
 coverage.txt
 coverage.out

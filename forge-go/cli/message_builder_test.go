@@ -143,8 +143,16 @@ func TestBuildUserProxyCreationRequest(t *testing.T) {
 	if msg.Format != "rustic_ai.core.agents.system.models.UserAgentCreationRequest" {
 		t.Errorf("format = %q", msg.Format)
 	}
-	if got := derefStr(msg.Sender.ID); got != "user_socket:alice" {
-		t.Errorf("sender ID = %q, want user_socket:alice", got)
+	// The platform, not the user, asks the manager for the user's proxy.
+	if got := derefStr(msg.Sender.ID); got != "platform_cli" {
+		t.Errorf("sender ID = %q, want platform_cli", got)
+	}
+	var creation map[string]any
+	if err := json.Unmarshal(msg.Payload, &creation); err != nil {
+		t.Fatalf("unmarshal payload: %v", err)
+	}
+	if creation["user_id"] != "alice" || creation["user_name"] != "Alice" {
+		t.Errorf("payload = %v, want the user", creation)
 	}
 	if topics := msg.Topics.ToSlice(); len(topics) != 1 || topics[0] != "system_topic" {
 		t.Errorf("topics = %v, want [system_topic]", topics)

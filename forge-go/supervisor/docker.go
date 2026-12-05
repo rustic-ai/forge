@@ -17,6 +17,8 @@ import (
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/client"
 
+	"github.com/rustic-ai/forge/forge-go/helper/envvars"
+	"github.com/rustic-ai/forge/forge-go/launchevents"
 	"github.com/rustic-ai/forge/forge-go/messaging"
 	"github.com/rustic-ai/forge/forge-go/protocol"
 	"github.com/rustic-ai/forge/forge-go/registry"
@@ -32,8 +34,15 @@ type DockerAgent struct {
 	StartedAt    time.Time
 	LastExitAt   time.Time
 	LastError    error
-	stopCh       chan struct{}
-	stopOnce     sync.Once
+	// LaunchID is the launch this agent runs; LaunchFile its manifest on the host and
+	// WorkDir the host directory bound as its working directory.
+	LaunchID   string
+	LaunchFile string
+	WorkDir    string
+	// Attempt is the placement attempt of the launch, recorded in the statuses it reports.
+	Attempt  int
+	stopCh   chan struct{}
+	stopOnce sync.Once
 }
 
 func (a *DockerAgent) RequestStop() {
@@ -58,9 +67,20 @@ type DockerSupervisor struct {
 	msgBackend       messaging.Backend
 	defaultTransport protocol.AgentTransportMode
 	zmqBridgeMode    BridgeTransportMode
+	launchPublisher  *launchevents.Publisher
+	dataDir          string
+	orgID            string
+	nodeID           string
+	launchFiles      launchFiles
 }
 
 const (
+	// containerLaunchDir holds the launch manifest inside a container, bound read-only.
+	containerLaunchDir = "/forge/launch"
+	// containerWorkDir is the agent's working directory inside a container, bound writable
+	// from the host so the supervisor reads the runner's launch result.
+	containerWorkDir = "/forge/work"
+
 	containerUVCacheDir         = "/tmp/forge-uv-cache"
 	containerUVPythonInstallDir = "/tmp/forge-python"
 )
@@ -103,6 +123,38 @@ func WithDockerZMQBridgeMode(mode BridgeTransportMode) DockerSupervisorOption {
 	}
 }
 
+// WithDockerDataDir sets the node's data directory, which holds launch manifests and agents'
+// working directories.
+func WithDockerDataDir(dataDir string) DockerSupervisorOption {
+	return func(d *DockerSupervisor) {
+		d.dataDir = dataDir
+	}
+}
+
+// WithDockerNodeID scopes this supervisor's launch files to the node that runs it.
+func WithDockerNodeID(nodeID string) DockerSupervisorOption {
+	return func(d *DockerSupervisor) {
+		d.nodeID = nodeID
+	}
+}
+
+// WithDockerOrganizationID sets the organization whose agents this supervisor runs.
+func WithDockerOrganizationID(orgID string) DockerSupervisorOption {
+	return func(d *DockerSupervisor) {
+		if strings.TrimSpace(orgID) != "" {
+			d.orgID = orgID
+		}
+	}
+}
+
+// WithDockerLaunchEventPublisher publishes the typed launch events of failures found after
+// Launch returns.
+func WithDockerLaunchEventPublisher(pub *launchevents.Publisher) DockerSupervisorOption {
+	return func(d *DockerSupervisor) {
+		d.launchPublisher = pub
+	}
+}
+
 func NewDockerSupervisor(statusStore AgentStatusStore, opts ...DockerSupervisorOption) (*DockerSupervisor, error) {
 	cli, err := client.New(client.FromEnv, client.WithAPIVersion("1.44"))
 	if err != nil {
@@ -123,13 +175,80 @@ func NewDockerSupervisor(statusStore AgentStatusStore, opts ...DockerSupervisorO
 		bridges:          make(map[string]*AgentMessagingBridge),
 		defaultTransport: protocol.AgentTransportDirect,
 		zmqBridgeMode:    BridgeTransportIPC,
+		orgID:            "default-org",
 	}
 	for _, opt := range opts {
 		if opt != nil {
 			opt(d)
 		}
 	}
+	d.launchFiles = newLaunchFiles(d.dataDir, d.nodeID, d.orgID)
 	return d, nil
+}
+
+func (d *DockerSupervisor) reporter() launchReporter {
+	return launchReporter{statusStore: d.statusStore, publisher: d.launchPublisher, nodeID: "local-docker"}
+}
+
+func (d *DockerSupervisor) failLaunch(agent *DockerAgent, err error) {
+	d.mu.Lock()
+	agent.State = StateFailed
+	agent.LastError = err
+	d.mu.Unlock()
+	removeLaunchFile(agent.LaunchFile)
+}
+
+// endStoppedLaunch ends a launch that a stop overtook before its container ran.
+func (d *DockerSupervisor) endStoppedLaunch(agent *DockerAgent) {
+	d.mu.Lock()
+	agent.State = StateStopped
+	d.mu.Unlock()
+	removeLaunchFile(agent.LaunchFile)
+}
+
+// checkLaunchFileForBind refuses a manifest path that is not a regular file. Binding a missing
+// path would make Docker create a root-owned directory in its place.
+func checkLaunchFileForBind(path string) error {
+	if path == "" {
+		return nil
+	}
+	info, err := os.Lstat(path)
+	if err != nil {
+		return fmt.Errorf("launch manifest %s is missing: %w", path, err)
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("launch manifest %s is not a regular file", path)
+	}
+	return nil
+}
+
+func containerManifestPath(launchID string) string {
+	return containerLaunchDir + "/launch-" + sanitizePathComponent(launchID) + ".json"
+}
+
+// ensureAgentWorkDir creates the host directory bound as the agent's working directory.
+func (d *DockerSupervisor) ensureAgentWorkDir(guildID, agentID string) (string, error) {
+	workDir := filepath.Join(resolveProcessWorkDirBase(d.dataDir), sanitizePathComponent(d.orgID), sanitizePathComponent(guildID), sanitizePathComponent(agentID))
+	if err := os.MkdirAll(workDir, 0o755); err != nil {
+		return "", err
+	}
+	return workDir, nil
+}
+
+// applyLaunchMounts binds the launch manifest read-only and the agent's working directory
+// writable. Agents run by Forge's runner start in that directory, where the runner writes its
+// launch result; a custom image keeps its own working directory.
+func applyLaunchMounts(containerCfg *container.Config, hostCfg *container.HostConfig, entry *registry.AgentRegistryEntry, agent *DockerAgent) {
+	if agent.LaunchFile != "" {
+		hostCfg.Binds = append(hostCfg.Binds, fmt.Sprintf("%s:%s:ro,z", agent.LaunchFile, containerManifestPath(agent.LaunchID)))
+	}
+	if agent.WorkDir != "" {
+		hostCfg.Binds = append(hostCfg.Binds, fmt.Sprintf("%s:%s:rw,z", agent.WorkDir, containerWorkDir))
+		containerCfg.Env = append(containerCfg.Env, "FORGE_AGENT_WORKDIR="+containerWorkDir)
+		if entry.Runtime != registry.RuntimeDocker {
+			containerCfg.WorkingDir = containerWorkDir
+		}
+	}
 }
 
 func (d *DockerSupervisor) Available() bool {
@@ -207,22 +326,41 @@ func BuildContainerConfig(agentSpec *protocol.AgentSpec, entry *registry.AgentRe
 	return containerCfg, hostCfg
 }
 
-func (d *DockerSupervisor) Launch(ctx context.Context, guildID string, agentSpec *protocol.AgentSpec, reg *registry.Registry, env []string) error {
+func (d *DockerSupervisor) Launch(ctx context.Context, guildID string, agentSpec *protocol.AgentSpec, reg *registry.Registry, launch envvars.AgentLaunch) error {
 	guildID = normalizeGuildID(guildID)
+	launch = ensureLaunchID(launch)
 	key := scopedAgentKey(guildID, agentSpec.ID)
 	d.mu.Lock()
 	if existing, exists := d.managed[key]; exists {
 		if existing.State != StateStopped && existing.State != StateFailed {
 			d.mu.Unlock()
-			return fmt.Errorf("agent %s is already managed in guild %s", agentSpec.ID, normalizeGuildID(guildID))
+			return &AlreadyManagedError{GuildID: guildID, AgentID: agentSpec.ID, LaunchID: existing.LaunchID}
 		}
 		delete(d.managed, key)
 	}
+	agent := &DockerAgent{
+		ID:       agentSpec.ID,
+		GuildID:  guildID,
+		State:    StateStarting,
+		LaunchID: launch.LaunchID,
+		Attempt:  launch.Attempt,
+		stopCh:   make(chan struct{}),
+	}
+	d.managed[key] = agent
+	manifestPath, err := d.launchFiles.write(guildID, agentSpec.ID, launch)
+	if err != nil {
+		agent.State = StateFailed
+		agent.LastError = err
+		d.mu.Unlock()
+		return newLaunchError(launchevents.ReasonInternalError, fmt.Errorf("failed to write launch manifest for agent %s: %w", agentSpec.ID, err))
+	}
+	agent.LaunchFile = manifestPath
 	d.mu.Unlock()
 
 	entry, err := reg.LookupFor(agentSpec.ClassName, agentSpec.App())
 	if err != nil {
-		return err
+		d.failLaunch(agent, err)
+		return newLaunchError(launchevents.ReasonAgentClassNotFound, err)
 	}
 
 	imageRef := entry.Image
@@ -231,9 +369,22 @@ func (d *DockerSupervisor) Launch(ctx context.Context, guildID string, agentSpec
 	}
 
 	if err := d.ensureImage(ctx, imageRef); err != nil {
-		return fmt.Errorf("failed to resolve container image: %w", err)
+		d.failLaunch(agent, err)
+		return newLaunchError(launchevents.ReasonImageUnavailable, fmt.Errorf("failed to resolve container image: %w", err))
 	}
 
+	workDir, err := d.ensureAgentWorkDir(guildID, agentSpec.ID)
+	if err != nil {
+		d.failLaunch(agent, err)
+		return newLaunchError(launchevents.ReasonInternalError, fmt.Errorf("failed to prepare working directory for agent %s: %w", agentSpec.ID, err))
+	}
+	agent.WorkDir = workDir
+
+	manifestInContainer := ""
+	if agent.LaunchFile != "" {
+		manifestInContainer = containerManifestPath(launch.LaunchID)
+	}
+	env := launchEnvironment(launch, manifestInContainer, entry.Runtime == registry.RuntimeDocker)
 	env = append(env, "UV_PROJECT_ENVIRONMENT=/tmp/.venv")
 
 	// Host UV paths are not necessarily valid inside the container. Preserve the
@@ -250,7 +401,8 @@ func (d *DockerSupervisor) Launch(ctx context.Context, guildID string, agentSpec
 	} else {
 		resolved, err := resolveContainerCommand(entry, agentSpec)
 		if err != nil {
-			return err
+			d.failLaunch(agent, err)
+			return newLaunchError(launchevents.ReasonDependencyInstall, err)
 		}
 		cmd = resolved
 	}
@@ -267,19 +419,23 @@ func (d *DockerSupervisor) Launch(ctx context.Context, guildID string, agentSpec
 	transport := transportFromEnv(env, d.defaultTransport)
 	if transport == protocol.AgentTransportSupervisorZMQ {
 		if d.msgBackend == nil {
-			return fmt.Errorf("supervisor-zmq transport requires a messaging backend")
+			err := fmt.Errorf("supervisor-zmq transport requires a messaging backend")
+			d.failLaunch(agent, err)
+			return newLaunchError(launchevents.ReasonInternalError, err)
 		}
 
 		var bridgeErr error
 		bridge, bridgeErr = NewAgentMessagingBridgeWithMode(ctx, guildID, agentSpec.ID, "", d.msgBackend, d.zmqBridgeMode)
 		if bridgeErr != nil {
-			return fmt.Errorf("failed to create agent messaging bridge: %w", bridgeErr)
+			d.failLaunch(agent, bridgeErr)
+			return newLaunchError(launchevents.ReasonInternalError, fmt.Errorf("failed to create agent messaging bridge: %w", bridgeErr))
 		}
 
-		env, err = applySupervisorTransportEnv(env, bridge)
+		env, err = applySupervisorTransportEnv(env, bridge, launch.MessagingProperties())
 		if err != nil {
 			bridge.Close()
-			return fmt.Errorf("failed to configure supervisor transport env: %w", err)
+			d.failLaunch(agent, err)
+			return newLaunchError(launchevents.ReasonInternalError, fmt.Errorf("failed to configure supervisor transport env: %w", err))
 		}
 	}
 
@@ -307,12 +463,59 @@ func (d *DockerSupervisor) Launch(ctx context.Context, guildID string, agentSpec
 		}
 	}
 
+	applyLaunchMounts(containerCfg, hostCfg, entry, agent)
+
+	// The agent runs on Linux inside the container, whatever the host.
+	if err := checkLaunchSizeFor("linux", containerCfg.Cmd, containerCfg.Env); err != nil {
+		if bridge != nil {
+			bridge.Close()
+		}
+		d.failLaunch(agent, err)
+		return fmt.Errorf("agent %s not started: %w", agentSpec.ID, err)
+	}
+
+	// A stop that arrived while the image was pulled (or the launch prepared) ends the launch
+	// here: no container is created for an agent that was stopped.
+	if agent.IsStopRequested() || ctx.Err() != nil {
+		if bridge != nil {
+			bridge.Close()
+		}
+		d.endStoppedLaunch(agent)
+		return fmt.Errorf("agent %s not started: %w", agentSpec.ID, ErrLaunchStopped)
+	}
+	// Docker creates a missing bind source as a root-owned directory: bind the manifest only
+	// while it is the regular file this launch wrote.
+	if err := checkLaunchFileForBind(agent.LaunchFile); err != nil {
+		if bridge != nil {
+			bridge.Close()
+		}
+		d.failLaunch(agent, err)
+		return newLaunchError(launchevents.ReasonInternalError, fmt.Errorf("agent %s not started: %w", agentSpec.ID, err))
+	}
+
+	beforeExec(ctx)
 	resp, err := d.cli.ContainerCreate(ctx, client.ContainerCreateOptions{Config: containerCfg, HostConfig: hostCfg})
 	if err != nil {
 		if bridge != nil {
 			bridge.Close()
 		}
-		return fmt.Errorf("failed to create container: %w", err)
+		d.failLaunch(agent, err)
+		return newLaunchError(launchevents.ReasonContainerCreateFailed, fmt.Errorf("failed to create container: %w", err))
+	}
+
+	// Record the container before starting it, under the lock Stop reads it with: a Stop either
+	// sees the container and removes it, or this launch sees the stop and does.
+	d.mu.Lock()
+	agent.ContainerID = resp.ID
+	stopped := agent.IsStopRequested()
+	d.mu.Unlock()
+	if stopped {
+		if bridge != nil {
+			bridge.Close()
+		}
+		_, _ = d.cli.ContainerRemove(context.WithoutCancel(ctx), resp.ID, client.ContainerRemoveOptions{Force: true})
+		d.endStoppedLaunch(agent)
+		return fmt.Errorf("agent %s not started: %w", agentSpec.ID, ErrLaunchStopped)
 	}
 
 	startBootTime := time.Now()
@@ -320,28 +523,35 @@ func (d *DockerSupervisor) Launch(ctx context.Context, guildID string, agentSpec
 		if bridge != nil {
 			bridge.Close()
 		}
-		return fmt.Errorf("failed to start container: %w", err)
+		_, _ = d.cli.ContainerRemove(ctx, resp.ID, client.ContainerRemoveOptions{Force: true})
+		d.failLaunch(agent, err)
+		return newLaunchError(launchevents.ReasonContainerCreateFailed, fmt.Errorf("failed to start container: %w", err))
 	}
 	telemetry.ObserveSupervisorBootDuration("local-node", "docker", time.Since(startBootTime))
 
 	d.mu.Lock()
-	agent := &DockerAgent{
-		ID:          agentSpec.ID,
-		GuildID:     guildID,
-		ContainerID: resp.ID,
-		State:       StateRunning,
-		StartedAt:   time.Now(),
-		stopCh:      make(chan struct{}),
+	stopped = agent.IsStopRequested()
+	if !stopped {
+		agent.State = StateRunning
+		agent.StartedAt = time.Now()
 	}
-	d.managed[key] = agent
 	d.mu.Unlock()
+	if stopped {
+		// Stopped while the container started: Stop saw the container id and removes it.
+		if bridge != nil {
+			bridge.Close()
+		}
+		_, _ = d.cli.ContainerRemove(context.WithoutCancel(ctx), resp.ID, client.ContainerRemoveOptions{Force: true})
+		d.endStoppedLaunch(agent)
+		return fmt.Errorf("agent %s not started: %w", agentSpec.ID, ErrLaunchStopped)
+	}
 
 	if bridge != nil {
 		d.setBridge(guildID, agentSpec.ID, bridge)
 	}
 
 	if d.statusStore != nil {
-		_ = d.statusStore.WriteStatus(ctx, normalizeGuildID(guildID), agentSpec.ID, &AgentStatusJSON{State: "running", NodeID: "local-docker", PID: -1, Timestamp: time.Now()}, 30*time.Second)
+		_ = d.statusStore.WriteStatus(ctx, normalizeGuildID(guildID), agentSpec.ID, &AgentStatusJSON{State: "running", NodeID: "local-docker", PID: -1, Timestamp: time.Now(), LaunchID: agent.LaunchID}, 30*time.Second)
 	}
 
 	go d.streamLogs(context.Background(), guildID, agentSpec.ID, resp.ID)
@@ -383,29 +593,43 @@ func (d *DockerSupervisor) monitorContainer(ctx context.Context, guildID string,
 		return
 	}
 
+	launchID := agent.LaunchID
+	result, _ := readLaunchResult(agent.WorkDir, launchID)
+	if reason, terminal := terminalStartupFailure(result); terminal {
+		_, _ = d.cli.ContainerRemove(ctx, agent.ContainerID, client.ContainerRemoveOptions{Force: true})
+		d.failLaunch(agent, fmt.Errorf("agent startup failed: %s", reason))
+		d.reporter().forAttempt(agent.Attempt).failed(ctx, guildID, agent.ID, launchID, reason, fmt.Sprintf("agent startup failed (%s)", reason), !result.Reported, nil)
+		logger.Error("agent startup failed; not restarting", "reason", reason)
+		return
+	}
+
 	d.mu.Lock()
 	agent.State = StateRestarting
 	d.mu.Unlock()
 
 	if d.statusStore != nil {
-		_ = d.statusStore.WriteStatus(ctx, guildID, agent.ID, &AgentStatusJSON{State: "restarting", Timestamp: time.Now()}, 30*time.Second)
+		_ = d.statusStore.WriteStatus(ctx, guildID, agent.ID, &AgentStatusJSON{State: "restarting", Timestamp: time.Now(), LaunchID: launchID}, RestartingStatusTTL)
 	}
 
-	if time.Since(agent.StartedAt) > StableTime {
+	if shouldResetRestarts(ctx, d.msgBackend, guildID, agent.ID, launchID, agent.StartedAt) {
 		agent.RestartCount = 0
 	}
 	agent.RestartCount++
 
 	delay := ComputeBackoff(agent.RestartCount)
 	if delay == 0 {
-		d.mu.Lock()
-		agent.State = StateFailed
-		d.mu.Unlock()
-		if d.statusStore != nil {
-			_ = d.statusStore.WriteStatus(ctx, guildID, agent.ID, &AgentStatusJSON{State: "failed", Timestamp: time.Now()}, 300*time.Second)
-		}
+		d.failLaunch(agent, fmt.Errorf("agent exceeded max restart attempts"))
+		attempt := agent.RestartCount
+		d.reporter().forAttempt(agent.Attempt).failed(ctx, guildID, agent.ID, launchID, launchevents.ReasonCrashLoop, fmt.Sprintf("agent exited %d times before it stayed up", attempt-1), true, &attempt)
 		logger.Error("agent exceeded max restart attempts, giving up")
 		return
+	}
+	if result != nil && result.Phase == string(launchevents.PhaseFailed) {
+		reason := result.Reason
+		if reason == "" {
+			reason = launchevents.ReasonAgentInitFailed
+		}
+		d.reporter().retrying(ctx, guildID, agent.ID, launchID, reason, fmt.Sprintf("agent startup failed (%s); restarting", reason), agent.RestartCount, delay)
 	}
 
 	logger.Info("container crashed, restarting", "delay", delay, "attempt", agent.RestartCount)
@@ -419,10 +643,9 @@ func (d *DockerSupervisor) monitorContainer(ctx context.Context, guildID string,
 
 		if err := d.relaunchContainer(ctx, guildID, agent, agentSpec, reg, env); err != nil {
 			logger.Error("failed to restart container", "error", err)
-			d.mu.Lock()
-			agent.State = StateFailed
-			agent.LastError = err
-			d.mu.Unlock()
+			d.failLaunch(agent, err)
+			attempt := agent.RestartCount
+			d.reporter().forAttempt(agent.Attempt).failed(ctx, guildID, agent.ID, launchID, LaunchFailureReason(err, launchevents.ReasonContainerCreateFailed), err.Error(), true, &attempt)
 		}
 
 	case <-agent.stopCh:
@@ -475,7 +698,7 @@ func (d *DockerSupervisor) relaunchContainer(ctx context.Context, guildID string
 		if err != nil {
 			return fmt.Errorf("failed to create agent messaging bridge: %w", err)
 		}
-		env, err = applySupervisorTransportEnv(env, bridge)
+		env, err = applySupervisorTransportEnv(env, bridge, nil)
 		if err != nil {
 			bridge.Close()
 			return fmt.Errorf("failed to configure supervisor transport env: %w", err)
@@ -483,6 +706,13 @@ func (d *DockerSupervisor) relaunchContainer(ctx context.Context, guildID string
 	}
 
 	containerCfg, hostCfg := BuildContainerConfig(agentSpec, entry, guildID, imageRef, cmd, env)
+	applyLaunchMounts(containerCfg, hostCfg, entry, agent)
+	if err := checkLaunchSizeFor("linux", containerCfg.Cmd, containerCfg.Env); err != nil {
+		if bridge != nil {
+			bridge.Close()
+		}
+		return err
+	}
 
 	if bridge != nil {
 		if bridge.Mode() == BridgeTransportIPC {
@@ -497,14 +727,15 @@ func (d *DockerSupervisor) relaunchContainer(ctx context.Context, guildID string
 		if bridge != nil {
 			bridge.Close()
 		}
-		return fmt.Errorf("failed to create container: %w", err)
+		return newLaunchError(launchevents.ReasonContainerCreateFailed, fmt.Errorf("failed to create container: %w", err))
 	}
 
 	if _, err := d.cli.ContainerStart(ctx, resp.ID, client.ContainerStartOptions{}); err != nil {
 		if bridge != nil {
 			bridge.Close()
 		}
-		return fmt.Errorf("failed to start container: %w", err)
+		_, _ = d.cli.ContainerRemove(ctx, resp.ID, client.ContainerRemoveOptions{Force: true})
+		return newLaunchError(launchevents.ReasonContainerCreateFailed, fmt.Errorf("failed to start container: %w", err))
 	}
 
 	d.mu.Lock()
@@ -518,7 +749,7 @@ func (d *DockerSupervisor) relaunchContainer(ctx context.Context, guildID string
 	}
 
 	if d.statusStore != nil {
-		_ = d.statusStore.WriteStatus(ctx, guildID, agent.ID, &AgentStatusJSON{State: "running", NodeID: "local-docker", PID: -1, Timestamp: time.Now()}, 30*time.Second)
+		_ = d.statusStore.WriteStatus(ctx, guildID, agent.ID, &AgentStatusJSON{State: "running", NodeID: "local-docker", PID: -1, Timestamp: time.Now(), LaunchID: agent.LaunchID}, 30*time.Second)
 	}
 
 	go d.streamLogs(context.Background(), guildID, agent.ID, resp.ID)
@@ -610,15 +841,21 @@ func (d *DockerSupervisor) Stop(ctx context.Context, guildID, agentID string) er
 
 	agent.RequestStop()
 
-	timeout := 5
-	_, err := d.cli.ContainerStop(ctx, agent.ContainerID, client.ContainerStopOptions{Timeout: &timeout})
-	if err != nil {
-		slog.Warn("failed to stop container", "container_id", agent.ContainerID, "error", err)
+	d.mu.RLock()
+	containerID := agent.ContainerID
+	d.mu.RUnlock()
+	if containerID != "" {
+		timeout := 5
+		_, err := d.cli.ContainerStop(ctx, containerID, client.ContainerStopOptions{Timeout: &timeout})
+		if err != nil {
+			slog.Warn("failed to stop container", "container_id", containerID, "error", err)
+		}
+
+		_, _ = d.cli.ContainerRemove(ctx, containerID, client.ContainerRemoveOptions{Force: true})
 	}
 
-	_, _ = d.cli.ContainerRemove(ctx, agent.ContainerID, client.ContainerRemoveOptions{Force: true})
-
 	d.stopBridge(guildID, agentID)
+	removeLaunchFile(agent.LaunchFile)
 
 	d.mu.Lock()
 	agent.State = StateStopped
@@ -629,6 +866,17 @@ func (d *DockerSupervisor) Stop(ctx context.Context, guildID, agentID string) er
 	}
 
 	return nil
+}
+
+// ManagedLaunch implements LaunchTracker.
+func (d *DockerSupervisor) ManagedLaunch(guildID, agentID string) (string, bool) {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	agent, exists := d.managed[scopedAgentKey(normalizeGuildID(guildID), agentID)]
+	if !exists || agent.State == StateStopped || agent.State == StateFailed {
+		return "", false
+	}
+	return agent.LaunchID, true
 }
 
 func (d *DockerSupervisor) Status(ctx context.Context, guildID, agentID string) (string, error) {

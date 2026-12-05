@@ -14,6 +14,24 @@ import (
 	openapi_types "github.com/oapi-codegen/runtime/types"
 )
 
+// Defines values for AgentLaunchFailureLifecycle.
+const (
+	Crashed      AgentLaunchFailureLifecycle = "crashed"
+	LaunchFailed AgentLaunchFailureLifecycle = "launch_failed"
+)
+
+// Valid indicates whether the value is a known member of the AgentLaunchFailureLifecycle enum.
+func (e AgentLaunchFailureLifecycle) Valid() bool {
+	switch e {
+	case Crashed:
+		return true
+	case LaunchFailed:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for AppAgentInfoSource.
 const (
 	AppAgentInfoSourceApp    AppAgentInfoSource = "app"
@@ -305,6 +323,27 @@ func (e FunctionalTransformerStyle) Valid() bool {
 	case FunctionalTransformerStyleContentBasedRouter:
 		return true
 	case FunctionalTransformerStyleSimple:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for GuildActionResponseMode.
+const (
+	GuildActionResponseModeRelaunched GuildActionResponseMode = "relaunched"
+	GuildActionResponseModeRequested  GuildActionResponseMode = "requested"
+	GuildActionResponseModeStopped    GuildActionResponseMode = "stopped"
+)
+
+// Valid indicates whether the value is a known member of the GuildActionResponseMode enum.
+func (e GuildActionResponseMode) Valid() bool {
+	switch e {
+	case GuildActionResponseModeRelaunched:
+		return true
+	case GuildActionResponseModeRequested:
+		return true
+	case GuildActionResponseModeStopped:
 		return true
 	default:
 		return false
@@ -779,6 +818,25 @@ type AgentEntryOutput struct {
 	// QualifiedClassName The qualified class name of the agent.
 	QualifiedClassName string `json:"qualified_class_name"`
 }
+
+// AgentLaunchFailure rustic-ai core's AgentLaunchFailure: why the last launch failed.
+type AgentLaunchFailure struct {
+	At          string                      `json:"at"`
+	Attempt     *int                        `json:"attempt,omitempty"`
+	LaunchId    string                      `json:"launch_id"`
+	Lifecycle   AgentLaunchFailureLifecycle `json:"lifecycle"`
+	MaxAttempts *int                        `json:"max_attempts,omitempty"`
+	Message     string                      `json:"message"`
+	NextRetryAt *string                     `json:"next_retry_at,omitempty"`
+
+	// Reason A LaunchFailureReason code, e.g. launch_config_too_large, credential_missing, crash_loop.
+	Reason   string `json:"reason"`
+	Source   string `json:"source"`
+	Terminal bool   `json:"terminal"`
+}
+
+// AgentLaunchFailureLifecycle defines model for AgentLaunchFailure.Lifecycle.
+type AgentLaunchFailureLifecycle string
 
 // AgentNameWithIcon defines model for AgentNameWithIcon.
 type AgentNameWithIcon struct {
@@ -1377,8 +1435,14 @@ type BasicGuildInfo struct {
 	CreatedBy   string  `json:"created_by"`
 	Icon        *string `json:"icon,omitempty"`
 	Id          string  `json:"id"`
-	Name        string  `json:"name"`
-	Status      string  `json:"status"`
+
+	// LastError Why the guild's manager could not start; null unless the guild is in error.
+	LastError *AgentLaunchFailure `json:"last_error,omitempty"`
+	Name      string              `json:"name"`
+	Status    string              `json:"status"`
+
+	// UserAgentStatus The status of the caller's own user proxy agent in the guild (listing a user's guilds only); null when it has none.
+	UserAgentStatus *string `json:"user_agent_status,omitempty"`
 }
 
 // BlueprintAgentsIconReqRes defines model for BlueprintAgentsIconReqRes.
@@ -1621,6 +1685,14 @@ type GatewayConfig struct {
 	ReturnedFormats *[]string `json:"returned_formats,omitempty"`
 }
 
+// GuildActionResponse How the request was carried out: sent to the running guild manager, or done directly.
+type GuildActionResponse struct {
+	Mode GuildActionResponseMode `json:"mode"`
+}
+
+// GuildActionResponseMode defines model for GuildActionResponse.Mode.
+type GuildActionResponseMode string
+
 // GuildApp The app version a chat runs and the version it can move to.
 type GuildApp struct {
 	AppId       string  `json:"app_id"`
@@ -1695,8 +1767,11 @@ type GuildSpecResponse struct {
 	Description   string                     `json:"description"`
 	Gateway       *GatewayConfig             `json:"gateway,omitempty"`
 	Id            *string                    `json:"id,omitempty"`
-	Name          string                     `json:"name"`
-	Properties    *map[string]interface{}    `json:"properties,omitempty"`
+
+	// LastError Why the guild's manager could not start; null unless the guild is in error.
+	LastError  *AgentLaunchFailure     `json:"last_error,omitempty"`
+	Name       string                  `json:"name"`
+	Properties *map[string]interface{} `json:"properties,omitempty"`
 
 	// Routes Represents a routing slip for a message.
 	//
@@ -2173,6 +2248,12 @@ type ResourceSpec_NumGpus struct {
 	union json.RawMessage
 }
 
+// RetryGuildReq Relaunch agents whose launch failed. With no agent_ids, every failed agent and the requester's own proxy.
+type RetryGuildReq struct {
+	AgentIds    *[]string `json:"agent_ids,omitempty"`
+	RequestedBy string    `json:"requested_by"`
+}
+
 // RoutingDestination Represents a destination for a message in a routing slip.
 //
 // Attributes:
@@ -2389,6 +2470,11 @@ type StateTransformer struct {
 // If using JSON Patch, ensure that the paths provided in operations you are updating already exist in the state.
 // If you are not sure whether a path exists, provide the patch to the State Update Request instead of in the operations.
 type StateUpdateFormat string
+
+// StopGuildReq defines model for StopGuildReq.
+type StopGuildReq struct {
+	UserId string `json:"user_id"`
+}
 
 // TypeEqualsPredicate defines model for TypeEqualsPredicate.
 type TypeEqualsPredicate struct {
@@ -2929,6 +3015,12 @@ type UploadFileForAgentMultipartRequestBody = BodyUploadFileForAgent
 
 // UploadFileForGuildMultipartRequestBody defines body for UploadFileForGuild for multipart/form-data ContentType.
 type UploadFileForGuildMultipartRequestBody = BodyUploadFileForGuild
+
+// RetryGuildLaunchJSONRequestBody defines body for RetryGuildLaunch for application/json ContentType.
+type RetryGuildLaunchJSONRequestBody = RetryGuildReq
+
+// StopGuildJSONRequestBody defines body for StopGuild for application/json ContentType.
+type StopGuildJSONRequestBody = StopGuildReq
 
 // StartGuildUpgradeJSONRequestBody defines body for StartGuildUpgrade for application/json ContentType.
 type StartGuildUpgradeJSONRequestBody = StartUpgradeRequest
@@ -3988,9 +4080,15 @@ type ServerInterface interface {
 	// RelaunchGuild Relaunch Guild
 	// (POST /api/guilds/{guild_id}/relaunch)
 	RelaunchGuild(c *gin.Context, guildId string, params RelaunchGuildParams)
+	// RetryGuildLaunch Retry Guild Launch
+	// (POST /api/guilds/{guild_id}/retry)
+	RetryGuildLaunch(c *gin.Context, guildId string)
 	// GetGuildSBOM Get Guild Runtime SBOM
 	// (GET /api/guilds/{guild_id}/sbom)
 	GetGuildSBOM(c *gin.Context, guildId string)
+	// StopGuild Stop Guild
+	// (POST /api/guilds/{guild_id}/stop)
+	StopGuild(c *gin.Context, guildId string)
 	// StartGuildUpgrade Start Guild Upgrade
 	// (POST /api/guilds/{guild_id}/upgrade)
 	StartGuildUpgrade(c *gin.Context, guildId string, params StartGuildUpgradeParams)
@@ -4994,6 +5092,31 @@ func (siw *ServerInterfaceWrapper) RelaunchGuild(c *gin.Context) {
 	siw.Handler.RelaunchGuild(c, guildId, params)
 }
 
+// RetryGuildLaunch operation middleware
+func (siw *ServerInterfaceWrapper) RetryGuildLaunch(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "guild_id" -------------
+	var guildId string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "guild_id", c.Param("guild_id"), &guildId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter guild_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.RetryGuildLaunch(c, guildId)
+}
+
 // GetGuildSBOM operation middleware
 func (siw *ServerInterfaceWrapper) GetGuildSBOM(c *gin.Context) {
 
@@ -5017,6 +5140,31 @@ func (siw *ServerInterfaceWrapper) GetGuildSBOM(c *gin.Context) {
 	}
 
 	siw.Handler.GetGuildSBOM(c, guildId)
+}
+
+// StopGuild operation middleware
+func (siw *ServerInterfaceWrapper) StopGuild(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "guild_id" -------------
+	var guildId string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "guild_id", c.Param("guild_id"), &guildId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter guild_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.StopGuild(c, guildId)
 }
 
 // StartGuildUpgrade operation middleware
@@ -7766,7 +7914,9 @@ func RegisterHandlersWithOptions(router gin.IRouter, si ServerInterface, options
 	router.DELETE(options.BaseURL+"/api/guilds/:guild_id/files/:filename", wrapper.DeleteGuildFile)
 	router.GET(options.BaseURL+"/api/guilds/:guild_id/files/:filename", wrapper.GetFileForGuild)
 	router.POST(options.BaseURL+"/api/guilds/:guild_id/relaunch", wrapper.RelaunchGuild)
+	router.POST(options.BaseURL+"/api/guilds/:guild_id/retry", wrapper.RetryGuildLaunch)
 	router.GET(options.BaseURL+"/api/guilds/:guild_id/sbom", wrapper.GetGuildSBOM)
+	router.POST(options.BaseURL+"/api/guilds/:guild_id/stop", wrapper.StopGuild)
 	router.POST(options.BaseURL+"/api/guilds/:guild_id/upgrade", wrapper.StartGuildUpgrade)
 	router.POST(options.BaseURL+"/api/guilds/:guild_id/upgrade/plan", wrapper.PlanGuildUpgrade)
 	router.GET(options.BaseURL+"/api/guilds/:guild_id/upgrades", wrapper.ListGuildUpgrades)

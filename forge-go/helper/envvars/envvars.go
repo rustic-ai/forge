@@ -7,8 +7,10 @@ import (
 	"fmt"
 	"os"
 	"sort"
+	"strings"
 
 	"github.com/rustic-ai/forge/forge-go/forgepath"
+	"github.com/rustic-ai/forge/forge-go/launchevents"
 	"github.com/rustic-ai/forge/forge-go/oauth"
 	"github.com/rustic-ai/forge/forge-go/protocol"
 	"github.com/rustic-ai/forge/forge-go/secrets"
@@ -25,32 +27,75 @@ func (e *MissingCredentialError) Error() string {
 	return fmt.Sprintf("mandatory %s credential %q is not configured", e.Kind, e.Name)
 }
 
-// BuildAgentEnv constructs the allowlisted environment for a Forge agent
-// process. Only Forge runtime settings and credentials resolved from the
-// authoritative requirement set are included.
-func BuildAgentEnv(
+// BuildAgentLaunch prepares one launch of an agent. The guild and agent specs and the
+// messaging settings go in the launch manifest, a file the supervisor writes for the launch;
+// only credentials (resolved secrets and OAuth tokens, the manager API token, messaging
+// credentials) and Forge's runtime settings stay in the environment. Linux caps each
+// environment string at 128 KiB, which a large guild's spec exceeds.
+//
+// An empty launchID mints a new one.
+func BuildAgentLaunch(
 	ctx context.Context,
+	launchID string,
 	guildSpec *protocol.GuildSpec,
 	agentSpec *protocol.AgentSpec,
 	requirements protocol.CredentialRequirements,
 	secretProvider secrets.SecretProvider,
 	orgID string,
-) ([]string, error) {
+) (AgentLaunch, error) {
+	if guildSpec == nil || agentSpec == nil {
+		return AgentLaunch{}, fmt.Errorf("guild spec and agent spec are required")
+	}
+	if launchID == "" {
+		launchID = launchevents.NewLaunchID()
+	}
 
 	envMap := make(map[string]string)
+	envMap[EnvLaunchID] = launchID
 
-	guildBytes, err := json.Marshal(guildSpec)
-	if err != nil {
-		return nil, fmt.Errorf("failed to marshal guild spec: %w", err)
+	manifestAgent, managerToken := withoutAgentCredentials(agentSpec)
+	if managerToken != "" {
+		envMap[EnvManagerAPIToken] = managerToken
 	}
-	envMap["FORGE_GUILD_JSON"] = string(guildBytes)
 
-	agentBytes, err := json.Marshal(agentSpec)
-	if err != nil {
-		return nil, fmt.Errorf("failed to marshal agent spec: %w", err)
+	messaging := buildMessaging(guildSpec, orgID)
+	manifest := LaunchManifest{
+		SchemaVersion: ManifestSchemaVersion,
+		LaunchID:      launchID,
+		GuildSpec:     withoutGuildCredentials(guildSpec),
+		AgentSpec:     manifestAgent,
 	}
-	envMap["FORGE_AGENT_CONFIG_JSON"] = string(agentBytes)
+	if containsCredential(messaging.ClientProperties) {
+		// Messaging credentials stay out of the file; the runner reads a client set in
+		// the environment in place of the manifest's.
+		if err := putMessagingEnv(envMap, messaging); err != nil {
+			return AgentLaunch{}, err
+		}
+	} else {
+		manifest.Messaging = &messaging
+	}
 
+	if err := resolveSecrets(ctx, agentSpec, requirements, secretProvider, orgID, envMap); err != nil {
+		return AgentLaunch{}, err
+	}
+	putRuntimeEnv(envMap)
+
+	keys := make([]string, 0, len(envMap))
+	for k := range envMap {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	result := make([]string, 0, len(keys))
+	for _, k := range keys {
+		result = append(result, k+"="+envMap[k])
+	}
+
+	return AgentLaunch{LaunchID: launchID, Env: result, Manifest: manifest}, nil
+}
+
+// buildMessaging resolves the messaging client an agent connects with, from the guild's
+// messaging properties, the node's environment and Forge's defaults.
+func buildMessaging(guildSpec *protocol.GuildSpec, orgID string) ManifestMessaging {
 	backendModule := "rustic_ai.redis.messaging.backend"
 	backendClass := "RedisMessagingBackend"
 	backendConfig := map[string]interface{}{}
@@ -63,7 +108,10 @@ func BuildAgentEnv(
 				backendClass = bc
 			}
 			if bcfg, ok := msgMap["backend_config"].(map[string]interface{}); ok && bcfg != nil {
-				backendConfig = bcfg
+				backendConfig = make(map[string]interface{}, len(bcfg))
+				for k, v := range bcfg {
+					backendConfig[k] = v
+				}
 			}
 		}
 	}
@@ -71,7 +119,7 @@ func BuildAgentEnv(
 	// Preserve existing FORGE_CLIENT_PROPERTIES_JSON if no backend config was found in the guild spec
 	if osProps := os.Getenv("FORGE_CLIENT_PROPERTIES_JSON"); osProps != "" && len(backendConfig) == 0 {
 		var osConfig map[string]interface{}
-		if err := json.Unmarshal([]byte(osProps), &osConfig); err == nil {
+		if err := json.Unmarshal([]byte(osProps), &osConfig); err == nil && osConfig != nil {
 			backendConfig = osConfig
 		}
 	}
@@ -109,22 +157,36 @@ func BuildAgentEnv(
 		}
 	}
 
-	envMap["FORGE_CLIENT_MODULE"] = backendModule
-	envMap["FORGE_CLIENT_TYPE"] = backendClass
-	if len(backendConfig) > 0 {
-		backendBytes, err := json.Marshal(backendConfig)
-		if err != nil {
-			return nil, fmt.Errorf("failed to marshal backend config: %w", err)
-		}
-		envMap["FORGE_CLIENT_PROPERTIES_JSON"] = string(backendBytes)
-	} else {
-		envMap["FORGE_CLIENT_PROPERTIES_JSON"] = "{}"
+	// The runner takes organization_id out of the client properties.
+	if strings.TrimSpace(orgID) != "" {
+		backendConfig["organization_id"] = orgID
 	}
 
-	if err := resolveSecrets(ctx, agentSpec, requirements, secretProvider, orgID, envMap); err != nil {
-		return nil, err
+	return ManifestMessaging{
+		ClientType:       backendClass,
+		ClientModule:     backendModule,
+		ClientProperties: backendConfig,
 	}
+}
 
+func putMessagingEnv(envMap map[string]string, messaging ManifestMessaging) error {
+	envMap["FORGE_CLIENT_MODULE"] = messaging.ClientModule
+	envMap["FORGE_CLIENT_TYPE"] = messaging.ClientType
+	props := messaging.ClientProperties
+	if props == nil {
+		props = map[string]interface{}{}
+	}
+	backendBytes, err := json.Marshal(props)
+	if err != nil {
+		return fmt.Errorf("failed to marshal backend config: %w", err)
+	}
+	envMap["FORGE_CLIENT_PROPERTIES_JSON"] = string(backendBytes)
+	return nil
+}
+
+// putRuntimeEnv adds Forge's runtime settings: uv's directories and the connection settings
+// spawned agents share with this node.
+func putRuntimeEnv(envMap map[string]string) {
 	uvCacheDir := os.Getenv("FORGE_UV_CACHE_DIR")
 	if uvCacheDir == "" {
 		uvCacheDir = forgepath.Resolve("uv_cache")
@@ -161,13 +223,6 @@ func BuildAgentEnv(
 			envMap[key] = val
 		}
 	}
-
-	var result []string
-	for k, v := range envMap {
-		result = append(result, fmt.Sprintf("%s=%s", k, v))
-	}
-
-	return result, nil
 }
 
 func envOrDefault(key, fallback string) string {

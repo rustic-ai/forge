@@ -236,3 +236,9 @@ func TestProxyBaseOrigin_EnvOverrideThenFallbackHost(t *testing.T) {
 	t.Setenv("FORGE_RUSTIC_THIS_SERVER", " ")
 	require.Equal(t, "http://localhost:3001", ProxyBaseOrigin(req))
 }
+
+func TestStopGuildRequestAliasExpands(t *testing.T) {
+	const stopFmt = "rustic_ai.core.agents.system.models.StopGuildRequest"
+	require.Equal(t, stopFmt, proxyNormalizeIncomingFormat("stopGuildRequest"))
+	require.Equal(t, stopFmt, normalizeIncomingFormat("stopGuildRequest"))
+}

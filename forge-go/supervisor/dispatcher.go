@@ -9,7 +9,9 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/rustic-ai/forge/forge-go/helper/envvars"
 	"github.com/rustic-ai/forge/forge-go/helper/logging"
+	"github.com/rustic-ai/forge/forge-go/launchevents"
 	"github.com/rustic-ai/forge/forge-go/protocol"
 	"github.com/rustic-ai/forge/forge-go/registry"
 )
@@ -57,37 +59,56 @@ func hasSupervisor(sup AgentSupervisor) bool {
 }
 
 func (d *DispatchingSupervisor) selectSupervisor(entry *registry.AgentRegistryEntry) (AgentSupervisor, error) {
-	if d.nodeDefault == "docker" && hasSupervisor(d.dockerSup) {
-		return d.dockerSup, nil
-	}
-	if d.nodeDefault == "bwrap" && hasSupervisor(d.bwrapSup) {
-		return d.bwrapSup, nil
-	}
-	if d.nodeDefault == "process" && hasSupervisor(d.processSup) {
-		return d.processSup, nil
+	// A node forced onto a sandbox runs nothing outside it: when that sandbox is not
+	// available the launch fails as sandbox_unavailable instead of running unsandboxed.
+	switch d.nodeDefault {
+	case "docker":
+		if hasSupervisor(d.dockerSup) {
+			return d.dockerSup, nil
+		}
+		return nil, sandboxUnavailable("this node runs agents in docker, which is not available")
+	case "bwrap":
+		if hasSupervisor(d.bwrapSup) {
+			return d.bwrapSup, nil
+		}
+		return nil, sandboxUnavailable("this node runs agents in bubblewrap, which is not available")
+	case "process":
+		if hasSupervisor(d.processSup) {
+			return d.processSup, nil
+		}
 	}
 
 	requested := entry.Runtime
-	if requested == registry.RuntimeDocker && hasSupervisor(d.dockerSup) {
-		return d.dockerSup, nil
+	if requested == registry.RuntimeDocker {
+		if hasSupervisor(d.dockerSup) {
+			return d.dockerSup, nil
+		}
+		return nil, sandboxUnavailable(fmt.Sprintf("agent class %s runs in docker, which is not available on this node", entry.ClassName))
 	}
-	if requested == "bwrap" && hasSupervisor(d.bwrapSup) {
-		return d.bwrapSup, nil
+	if requested == "bwrap" {
+		if hasSupervisor(d.bwrapSup) {
+			return d.bwrapSup, nil
+		}
+		return nil, sandboxUnavailable(fmt.Sprintf("agent class %s runs in bubblewrap, which is not available on this node", entry.ClassName))
 	}
 
 	if hasSupervisor(d.processSup) {
 		return d.processSup, nil
 	}
 
-	return nil, fmt.Errorf("no suitable supervisor found for requested runtime: %s", requested)
+	return nil, sandboxUnavailable(fmt.Sprintf("no suitable supervisor found for requested runtime: %s", requested))
 }
 
-func (d *DispatchingSupervisor) Launch(ctx context.Context, guildID string, agentSpec *protocol.AgentSpec, reg *registry.Registry, env []string) error {
+func sandboxUnavailable(message string) error {
+	return &LaunchError{Reason: launchevents.ReasonSandboxUnavailable, Err: errors.New(message)}
+}
+
+func (d *DispatchingSupervisor) Launch(ctx context.Context, guildID string, agentSpec *protocol.AgentSpec, reg *registry.Registry, launch envvars.AgentLaunch) error {
 	log := logging.FromContext(ctx, slog.Default())
 
 	entry, err := reg.LookupFor(agentSpec.ClassName, agentSpec.App())
 	if err != nil {
-		return err
+		return newLaunchError(launchevents.ReasonAgentClassNotFound, err)
 	}
 
 	sup, err := d.selectSupervisor(entry)
@@ -97,7 +118,7 @@ func (d *DispatchingSupervisor) Launch(ctx context.Context, guildID string, agen
 
 	log.Debug("Dispatching agent launch", "agent_id", agentSpec.ID, "runtime", entry.Runtime, "supervisor", fmt.Sprintf("%T", sup))
 
-	if err := sup.Launch(ctx, guildID, agentSpec, reg, env); err != nil {
+	if err := sup.Launch(ctx, guildID, agentSpec, reg, launch); err != nil {
 		return err
 	}
 
@@ -139,6 +160,16 @@ func (d *DispatchingSupervisor) Status(ctx context.Context, guildID, agentID str
 	}
 
 	return sup.Status(ctx, guildID, agentID)
+}
+
+// ManagedLaunch implements LaunchTracker by asking every backing supervisor.
+func (d *DispatchingSupervisor) ManagedLaunch(guildID, agentID string) (string, bool) {
+	for _, sup := range []AgentSupervisor{d.processSup, d.dockerSup, d.bwrapSup} {
+		if launchID, ok := ManagedLaunch(sup, guildID, agentID); ok {
+			return launchID, true
+		}
+	}
+	return "", false
 }
 
 func (d *DispatchingSupervisor) StopAll(ctx context.Context) error {

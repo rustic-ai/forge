@@ -67,9 +67,13 @@ func TestNATSUserCommsIngressMutation(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, systemMsgs, 1)
 	announce := systemMsgs[0]
-	assert.Equal(t, "user_socket:u1", *announce.Sender.ID)
-	assert.Equal(t, "Alice", *announce.Sender.Name)
+	// The platform, not the user, asks the manager for the user's proxy.
+	assert.Equal(t, "gateway", *announce.Sender.ID)
 	assert.Equal(t, "rustic_ai.core.agents.system.models.UserAgentCreationRequest", announce.Format)
+	var creation map[string]interface{}
+	require.NoError(t, json.Unmarshal(announce.Payload, &creation))
+	assert.Equal(t, "u1", creation["user_id"])
+	assert.Equal(t, "Alice", creation["user_name"])
 
 	// Send browser-shaped payload (camelCase + data + valid history)
 	customGen, _ := protocol.NewGemstoneGenerator(7)

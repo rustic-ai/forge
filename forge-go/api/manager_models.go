@@ -1,6 +1,8 @@
 package api
 
 import (
+	"encoding/json"
+
 	"github.com/rustic-ai/forge/forge-go/guild/store"
 	"github.com/rustic-ai/forge/forge-go/protocol"
 )
@@ -15,12 +17,17 @@ type EnsureGuildResponse struct {
 	GuildSpec  *protocol.GuildSpec `json:"guild_spec"`
 	WasCreated bool                `json:"was_created"`
 	Status     store.GuildStatus   `json:"status"`
+	// AgentFailures holds each agent's stored launch failure (rusticai-core's
+	// AgentLaunchFailure), so a restarted manager does not relaunch an agent whose
+	// failure was terminal.
+	AgentFailures map[string]json.RawMessage `json:"agent_failures,omitempty"`
 }
 
 type GuildSpecWithStatusResponse struct {
 	GuildSpec *protocol.GuildSpec `json:"guild_spec"`
 	Status    store.GuildStatus   `json:"status"`
 	CreatedBy string              `json:"created_by"`
+	LastError json.RawMessage     `json:"last_error,omitempty"`
 }
 
 type UpdateGuildStatusRequest struct {
@@ -65,10 +72,16 @@ type RemoveRouteResponse struct {
 	Deleted bool `json:"deleted"`
 }
 
+// HeartbeatStatusUpdateRequest records what the manager learned about one agent's launch.
+// An empty status leaves the stored one as it is. LastError records the agent's launch
+// failure; ClearLastError clears it when a new launch starts (an agent in error goes back
+// to pending launch).
 type HeartbeatStatusUpdateRequest struct {
-	AgentID     string            `json:"agent_id"`
-	AgentStatus store.AgentStatus `json:"agent_status"`
-	GuildStatus store.GuildStatus `json:"guild_status"`
+	AgentID        string            `json:"agent_id"`
+	AgentStatus    store.AgentStatus `json:"agent_status,omitempty"`
+	GuildStatus    store.GuildStatus `json:"guild_status,omitempty"`
+	LastError      json.RawMessage   `json:"last_error,omitempty"`
+	ClearLastError bool              `json:"clear_last_error,omitempty"`
 }
 
 type HeartbeatStatusUpdateResponse struct {

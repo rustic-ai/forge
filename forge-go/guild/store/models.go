@@ -109,6 +109,9 @@ type AgentModel struct {
 	// guild. rusticai-core 1.5 reads both from the shared metastore.
 	SpecData RawJSON `gorm:"type:jsonb"`
 	Position int     `gorm:"not null;default:0"`
+	// LastError is the agent's last launch failure (rusticai-core's AgentLaunchFailure), kept
+	// until a new launch of the agent starts.
+	LastError NullableJSON `gorm:"type:jsonb"`
 
 	Guild *GuildModel `gorm:"foreignKey:GuildID;references:ID"` // Back reference
 }
@@ -146,6 +149,8 @@ type GuildModel struct {
 	// which have their own rows. rusticai-core 1.5 reads it from the shared
 	// metastore.
 	SpecData RawJSON `gorm:"type:jsonb" json:"-"`
+	// LastError is the failure that put the guild in error (its manager could not start).
+	LastError NullableJSON `gorm:"type:jsonb" json:"last_error,omitempty"`
 
 	Routes []GuildRoutes `gorm:"foreignKey:GuildID;references:ID;constraint:OnUpdate:CASCADE,OnDelete:CASCADE;"`
 	Agents []AgentModel  `gorm:"foreignKey:GuildID;references:ID;constraint:OnUpdate:CASCADE,OnDelete:CASCADE;"`

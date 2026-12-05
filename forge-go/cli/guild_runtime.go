@@ -673,30 +673,65 @@ func (r *GuildRuntime) waitForGuildRunning(guildID string, timeout time.Duration
 }
 
 // guildStatus returns the guild's store-level status ("not_launched",
-// "starting", "running", …) via the server's HTTP API. Unlike GetAgentStatuses
-// (which reports process liveness, set the moment an agent process spawns), this
-// reflects whether the manager has actually initialized the guild.
-func (r *GuildRuntime) guildStatus(guildID string) (string, error) {
+// "starting", "running", "error", …) and, for a guild in error, the failure that
+// put it there (rusticai-core's AgentLaunchFailure, or null), via the server's
+// HTTP API. Unlike GetAgentStatuses (which reports process liveness, set the
+// moment an agent process spawns), this reflects whether the manager has
+// actually initialized the guild.
+func (r *GuildRuntime) guildStatus(guildID string) (string, json.RawMessage, error) {
 	url := fmt.Sprintf("%s/api/guilds/%s", r.serverBase, guildID)
 	resp, err := http.Get(url)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	defer func() {
 		_ = resp.Body.Close()
 	}()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		body, _ := io.ReadAll(resp.Body)
-		return "", fmt.Errorf("HTTP %d: %s", resp.StatusCode, string(body))
+		return "", nil, fmt.Errorf("HTTP %d: %s", resp.StatusCode, string(body))
 	}
 
 	var out struct {
-		Status string `json:"status"`
+		Status    string          `json:"status"`
+		LastError json.RawMessage `json:"last_error"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
-		return "", err
+		return "", nil, err
 	}
-	return out.Status, nil
+	return out.Status, out.LastError, nil
+}
+
+// GuildLaunchError reports a guild that will not become ready: it is in error.
+type GuildLaunchError struct {
+	GuildID string
+	// Reason and Message come from the guild's last_error, when it has one.
+	Reason  string
+	Message string
+}
+
+func (e *GuildLaunchError) Error() string {
+	text := fmt.Sprintf("guild %s failed to start", e.GuildID)
+	if e.Reason != "" {
+		text += " (" + e.Reason + ")"
+	}
+	if e.Message != "" {
+		text += ": " + e.Message
+	}
+	return text
+}
+
+func newGuildLaunchError(guildID string, lastError json.RawMessage) *GuildLaunchError {
+	launchErr := &GuildLaunchError{GuildID: guildID}
+	var failure struct {
+		Reason  string `json:"reason"`
+		Message string `json:"message"`
+	}
+	if len(lastError) > 0 && json.Unmarshal(lastError, &failure) == nil {
+		launchErr.Reason = failure.Reason
+		launchErr.Message = failure.Message
+	}
+	return launchErr
 }
 
 // WaitForGuildReady blocks until the guild manager has finished initializing the
@@ -706,13 +741,19 @@ func (r *GuildRuntime) guildStatus(guildID string) (string, error) {
 // spawn time — well before the guild is initialized — so it cannot be used as
 // the gate. This mirrors rustic-ui, which polls a guild health check and only
 // creates the UserProxyAgent / enables messaging once the guild reports healthy.
-// Returns nil once ready, or an error on timeout.
+// Returns nil once ready, a *GuildLaunchError (with the guild's last_error) as
+// soon as the guild is in error, or an error on timeout.
 func (r *GuildRuntime) WaitForGuildReady(guildID string, timeout time.Duration) error {
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
-		status, err := r.guildStatus(guildID)
-		if err == nil && status == string(store.GuildStatusRunning) {
-			return nil
+		status, lastError, err := r.guildStatus(guildID)
+		if err == nil {
+			switch status {
+			case string(store.GuildStatusRunning):
+				return nil
+			case string(store.GuildStatusError):
+				return newGuildLaunchError(guildID, lastError)
+			}
 		}
 		time.Sleep(500 * time.Millisecond)
 	}

@@ -24,6 +24,7 @@ import (
 	"github.com/rustic-ai/forge/forge-go/forgepath"
 	"github.com/rustic-ai/forge/forge-go/guild"
 	"github.com/rustic-ai/forge/forge-go/guild/store"
+	"github.com/rustic-ai/forge/forge-go/launchevents"
 	"github.com/rustic-ai/forge/forge-go/messaging"
 	"github.com/rustic-ai/forge/forge-go/protocol"
 	"github.com/rustic-ai/forge/forge-go/registry"
@@ -229,21 +230,36 @@ func StartServer(ctx context.Context, cfg *ServerConfig) error {
 	queueListener := control.NewControlQueueListener(controlPlane)
 	responder := control.NewControlQueueResponder(controlPlane)
 
+	// Reports typed launch events (rusticai-core's launch protocol) to guilds.
+	launchPublisher, err := launchevents.NewPublisher(msgBackend)
+	if err != nil {
+		return fmt.Errorf("failed to create launch event publisher: %w", err)
+	}
+
 	queueListener.OnSpawn = func(ctx context.Context, req *protocol.SpawnRequest) {
 		agentID := req.AgentSpec.ID
+		// Every launch carries an id: its status, events and placement name it.
+		if req.LaunchID == "" {
+			req.LaunchID = launchevents.NewLaunchID()
+		}
 		// Dependency profile placement is Forge-owned. Never trust a profile list
 		// supplied by a spawn caller; reload the persisted launch metadata below.
 		req.DependencyProfiles = nil
 
-		// IDEMPOTENCY GATE: skip if already actively tracked in PlacementMap
-		if scheduler.GlobalPlacementMap.IsActivelyTracked(req.GuildID, agentID) {
-			slog.Default().Info("Skipping duplicate spawn, agent already tracked",
-				"guild", req.GuildID, "agent", agentID)
+		// The same launch again is a no-op; a new launch replaces a placement unless the old
+		// launch is still live, in which case the new one is refused with a typed event.
+		switch scheduler.AdmitSpawn(ctx, scheduler.GlobalPlacementMap, statusStore, launchPublisher, req) {
+		case scheduler.SpawnDuplicate:
+			slog.Default().Info("Skipping duplicate spawn, launch already tracked",
+				"guild", req.GuildID, "agent", agentID, "launch_id", req.LaunchID)
 			_ = responder.SendResponse(ctx, req.RequestID, &protocol.SpawnResponse{
 				RequestID: req.RequestID,
 				Success:   true,
 				Message:   "spawn request already accepted",
 			})
+			return
+		case scheduler.SpawnRefused:
+			_ = responder.SendError(ctx, req.RequestID, "spawn_rejected: agent has a live launch")
 			return
 		}
 
@@ -379,7 +395,8 @@ func StartServer(ctx context.Context, cfg *ServerConfig) error {
 		}
 	}()
 
-	reconciler := scheduler.NewReconciler(scheduler.GlobalNodeRegistry, scheduler.GlobalPlacementMap, controlPlane, elector, statusStore, scheduler.DefaultReconcilerConfig())
+	reconciler := scheduler.NewReconciler(scheduler.GlobalNodeRegistry, scheduler.GlobalPlacementMap, controlPlane, elector, statusStore, scheduler.DefaultReconcilerConfig(),
+		scheduler.WithLaunchPublisher(launchPublisher), scheduler.WithGuildStore(db))
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
@@ -584,9 +601,14 @@ func dispatchAcceptedSpawn(ctx context.Context, controlPlane control.ControlPlan
 	}
 
 	attempts := placements.MarkDispatched(req.GuildID, req.AgentSpec.ID, nodeID, placement.Payload)
+	// MarkDispatched writes this attempt's number into the payload; send that one.
+	payload := placement.Payload
+	if dispatched, found := placements.Find(guildID, agentID); found && len(dispatched.Payload) > 0 {
+		payload = dispatched.Payload
+	}
 	wrapper := control.ControlMessageWrapper{
 		Command: "spawn",
-		Payload: placement.Payload,
+		Payload: payload,
 	}
 	wrapperBytes, _ := json.Marshal(wrapper)
 	if err := controlPlane.Push(ctx, "forge:control:node:"+nodeID, wrapperBytes); err != nil {

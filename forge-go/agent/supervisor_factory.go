@@ -3,6 +3,7 @@ package agent
 import (
 	"github.com/rustic-ai/forge/forge-go/control"
 	"github.com/rustic-ai/forge/forge-go/infraevents"
+	"github.com/rustic-ai/forge/forge-go/launchevents"
 	"github.com/rustic-ai/forge/forge-go/messaging"
 	"github.com/rustic-ai/forge/forge-go/supervisor"
 )
@@ -13,7 +14,9 @@ func buildOrgSupervisorFactory(
 	defaultTransport string,
 	msgBackend messaging.Backend,
 	infraPublisher *infraevents.Publisher,
+	launchPublisher *launchevents.Publisher,
 	dataDir string,
+	nodeID string,
 	attachProcessTree bool,
 	zmqBridgeMode string,
 ) control.SupervisorFactory {
@@ -23,9 +26,11 @@ func buildOrgSupervisorFactory(
 		opts := []supervisor.ProcessSupervisorOption{
 			supervisor.WithOrganizationID(orgID),
 			supervisor.WithWorkDirBase(dataDir),
+			supervisor.WithNodeID(nodeID),
 			supervisor.WithDefaultAgentTransport(defaultTransport),
 			supervisor.WithMessagingBackend(msgBackend),
 			supervisor.WithInfraEventPublisher(infraPublisher),
+			supervisor.WithLaunchEventPublisher(launchPublisher),
 		}
 		if attachProcessTree {
 			opts = append(opts, supervisor.WithAttachedProcessTree())
@@ -37,6 +42,10 @@ func buildOrgSupervisorFactory(
 			supervisor.WithDockerDefaultTransport(defaultTransport),
 			supervisor.WithDockerMessagingBackend(msgBackend),
 			supervisor.WithDockerZMQBridgeMode(bridgeMode),
+			supervisor.WithDockerDataDir(dataDir),
+			supervisor.WithDockerNodeID(nodeID),
+			supervisor.WithDockerOrganizationID(orgID),
+			supervisor.WithDockerLaunchEventPublisher(launchPublisher),
 		); err == nil && ds.Available() {
 			dockerSup = ds
 		}
@@ -46,6 +55,10 @@ func buildOrgSupervisorFactory(
 			supervisor.WithBubblewrapDefaultTransport(defaultTransport),
 			supervisor.WithBubblewrapMessagingBackend(msgBackend),
 			supervisor.WithBubblewrapZMQBridgeMode(bridgeMode),
+			supervisor.WithBubblewrapDataDir(dataDir),
+			supervisor.WithBubblewrapNodeID(nodeID),
+			supervisor.WithBubblewrapOrganizationID(orgID),
+			supervisor.WithBubblewrapLaunchEventPublisher(launchPublisher),
 		)
 		if bs.Available() {
 			bwrapSup = bs

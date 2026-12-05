@@ -19,6 +19,7 @@ import (
 	"github.com/rustic-ai/forge/forge-go/app"
 	"github.com/rustic-ai/forge/forge-go/guild"
 	"github.com/rustic-ai/forge/forge-go/guild/store"
+	"github.com/rustic-ai/forge/forge-go/launchevents"
 	"github.com/rustic-ai/forge/forge-go/protocol"
 	"github.com/rustic-ai/forge/forge-go/registry"
 	"github.com/rustic-ai/forge/forge-go/supervisor"
@@ -39,6 +40,13 @@ type upgradeTestPusher struct {
 	failing map[string]bool // agent names that fail to start
 	// crashing are agent names that start, then crash and are restarted.
 	crashing map[string]bool
+	// launchIDs gives the statuses launch ids: the manager's from its spawn request, each
+	// agent's a new one, as the manager mints them.
+	launchIDs bool
+	// beforeSpawn runs on a manager spawn before any status is written.
+	beforeSpawn func(req protocol.SpawnRequest)
+	// startDelay delays the new statuses, so what was there before is seen first.
+	startDelay time.Duration
 }
 
 func (p *upgradeTestPusher) Push(ctx context.Context, _ string, payload []byte) error {
@@ -65,32 +73,56 @@ func (p *upgradeTestPusher) Push(ctx context.Context, _ string, payload []byte) 
 			return err
 		}
 		p.spawns++
-		running := &supervisor.AgentStatusJSON{State: "running", Timestamp: time.Now()}
-		if err := p.status.WriteStatus(ctx, req.GuildID, req.GuildID+"#manager_agent", running, time.Hour); err != nil {
-			return err
+		if p.beforeSpawn != nil {
+			p.beforeSpawn(req)
 		}
-		model, err := p.db.GetGuild(req.GuildID)
-		if err != nil {
+		if p.startDelay > 0 {
+			delay := p.startDelay
+			time.AfterFunc(delay, func() {
+				p.mu.Lock()
+				defer p.mu.Unlock()
+				_ = p.startGuild(context.Background(), req)
+			})
 			return nil
 		}
-		for _, agent := range model.Agents {
-			if agent.Status == store.AgentStatusDeleted {
-				continue
-			}
-			state := running
-			if p.failing[agent.Name] {
-				state = &supervisor.AgentStatusJSON{State: "failed", Timestamp: time.Now()}
-			}
-			if err := p.status.WriteStatus(ctx, req.GuildID, agent.ID, state, time.Hour); err != nil {
-				return err
-			}
-			if p.crashing[agent.Name] {
-				guildID, agentID := req.GuildID, agent.ID
-				time.AfterFunc(50*time.Millisecond, func() {
-					restarting := &supervisor.AgentStatusJSON{State: "restarting", Timestamp: time.Now()}
-					_ = p.status.WriteStatus(context.Background(), guildID, agentID, restarting, time.Hour)
-				})
-			}
+		return p.startGuild(ctx, req)
+	}
+	return nil
+}
+
+// startGuild writes the statuses a started manager and its agents would.
+func (p *upgradeTestPusher) startGuild(ctx context.Context, req protocol.SpawnRequest) error {
+	running := &supervisor.AgentStatusJSON{State: "running", Timestamp: time.Now()}
+	if p.launchIDs {
+		running.LaunchID = req.LaunchID
+	}
+	if err := p.status.WriteStatus(ctx, req.GuildID, req.GuildID+"#manager_agent", running, time.Hour); err != nil {
+		return err
+	}
+	model, err := p.db.GetGuild(req.GuildID)
+	if err != nil {
+		return nil
+	}
+	for _, agent := range model.Agents {
+		if agent.Status == store.AgentStatusDeleted {
+			continue
+		}
+		state := &supervisor.AgentStatusJSON{State: "running", Timestamp: time.Now()}
+		if p.failing[agent.Name] {
+			state = &supervisor.AgentStatusJSON{State: "failed", Timestamp: time.Now()}
+		}
+		if p.launchIDs {
+			state.LaunchID = launchevents.NewLaunchID()
+		}
+		if err := p.status.WriteStatus(ctx, req.GuildID, agent.ID, state, time.Hour); err != nil {
+			return err
+		}
+		if p.crashing[agent.Name] {
+			guildID, agentID := req.GuildID, agent.ID
+			time.AfterFunc(50*time.Millisecond, func() {
+				restarting := &supervisor.AgentStatusJSON{State: "restarting", Timestamp: time.Now()}
+				_ = p.status.WriteStatus(context.Background(), guildID, agentID, restarting, time.Hour)
+			})
 		}
 	}
 	return nil
@@ -545,6 +577,123 @@ func TestGuildUpgradeRollsBackAnAgentThatCrashesAfterStarting(t *testing.T) {
 	after, err := env.db.GetGuild(model.ID)
 	require.NoError(t, err)
 	require.Equal(t, "0.1.0", readGuildAppRecord(after.Properties).Version)
+}
+
+// launchFailureJSON is a stored AgentLaunchFailure of the given launch.
+func launchFailureJSON(t *testing.T, launchID, reason, message string) store.NullableJSON {
+	t.Helper()
+	raw, err := json.Marshal(launchevents.FailureFrom(launchevents.Failed("g", "a", launchID, launchevents.Reason(reason), message)))
+	require.NoError(t, err)
+	return store.NullableJSON(raw)
+}
+
+// Statuses and failures an earlier launch left behind (a late write from a stopped node, a failure
+// recorded before the update) neither abort the update nor stand in for the new launch.
+func TestGuildUpgradeIgnoresAStaleLaunchStatus(t *testing.T) {
+	env := newUpgradeTestEnv(t)
+	shortUpgradeTimings(env)
+	env.pusher.launchIDs = true
+	v1 := env.install(t, buildUpgradeTestApp(t, "0.1.0", []string{"Assistant"}, "helper-1", ""))
+	model := env.launch(t, v1, "stale-guild")
+	assistant := liveAgents(model)["Assistant"].ID
+	env.install(t, buildUpgradeTestApp(t, "0.2.0", []string{"Assistant", "Researcher"}, "helper-2", ""))
+
+	old := launchevents.NewLaunchIDAt(time.Now().Add(-time.Hour))
+	env.pusher.startDelay = 400 * time.Millisecond
+	env.pusher.beforeSpawn = func(req protocol.SpawnRequest) {
+		ctx := context.Background()
+		failed := &supervisor.AgentStatusJSON{State: "failed", Timestamp: time.Now(), LaunchID: old, Reason: "crashed", Terminal: true}
+		require.NoError(t, env.status.WriteStatus(ctx, req.GuildID, req.GuildID+"#manager_agent", failed, time.Hour))
+		require.NoError(t, env.status.WriteStatus(ctx, req.GuildID, assistant, failed, time.Hour))
+		_, _, err := env.db.RecordLaunchStatus(req.GuildID, assistant, store.LaunchStatusUpdate{
+			LastError: launchFailureJSON(t, old, "crashed", "the old launch crashed"), SetLastError: true,
+		})
+		require.NoError(t, err)
+		require.NoError(t, env.db.SetGuildError(req.GuildID, launchFailureJSON(t, old, "crash_loop", "the old manager crashed")))
+	}
+
+	id := env.start(t, model.ID, env.plan(t, model.ID), upgradeApplyRestartNow)
+	upgrade := env.waitStatus(t, id, store.UpgradeDone, store.UpgradeRolledBack, store.UpgradeFailed)
+	require.Equal(t, store.UpgradeDone, upgrade.Status, upgrade.Problem)
+
+	// The new launch, not the stale status, passed it.
+	status, err := env.status.GetStatus(context.Background(), model.ID, assistant)
+	require.NoError(t, err)
+	require.NotNil(t, status)
+	require.Equal(t, "running", status.State)
+	require.NotEqual(t, old, status.LaunchID)
+}
+
+// A stale status doesn't pass an update either: the update waits for the new launch's own status.
+func TestGuildUpgradeWaitsPastAStaleRunningStatus(t *testing.T) {
+	env := newUpgradeTestEnv(t)
+	shortUpgradeTimings(env)
+	env.pusher.launchIDs = true
+	v1 := env.install(t, buildUpgradeTestApp(t, "0.1.0", []string{"Assistant"}, "helper-1", ""))
+	model := env.launch(t, v1, "stale-running-guild")
+	assistant := liveAgents(model)["Assistant"].ID
+	env.install(t, buildUpgradeTestApp(t, "0.2.0", []string{"Assistant"}, "helper-2", ""))
+
+	old := launchevents.NewLaunchIDAt(time.Now().Add(-time.Hour))
+	// Everything looks running, but as earlier launches; the new launch never starts.
+	env.pusher.startDelay = time.Hour
+	env.pusher.beforeSpawn = func(req protocol.SpawnRequest) {
+		ctx := context.Background()
+		running := &supervisor.AgentStatusJSON{State: "running", Timestamp: time.Now(), LaunchID: old}
+		require.NoError(t, env.status.WriteStatus(ctx, req.GuildID, req.GuildID+"#manager_agent", running, time.Hour))
+		require.NoError(t, env.status.WriteStatus(ctx, req.GuildID, assistant, running, time.Hour))
+	}
+
+	id := env.start(t, model.ID, env.plan(t, model.ID), upgradeApplyRestartNow)
+	upgrade := env.waitStatus(t, id, store.UpgradeDone, store.UpgradeRolledBack, store.UpgradeFailed)
+	require.Equal(t, store.UpgradeRolledBack, upgrade.Status, upgrade.Problem)
+	require.Contains(t, upgrade.Problem, "didn't start in time")
+}
+
+// A failure the new launch records ends the update at once, with the failure's reason.
+func TestGuildUpgradeRollsBackOnAFailureOfTheNewLaunch(t *testing.T) {
+	for _, tc := range []struct {
+		name, want string
+		record     func(t *testing.T, env *upgradeTestEnv, req protocol.SpawnRequest, researcher string)
+	}{
+		{
+			name: "agent",
+			want: "failed to start (credential_missing): OPENAI_API_KEY is not set",
+			record: func(t *testing.T, env *upgradeTestEnv, req protocol.SpawnRequest, researcher string) {
+				_, _, err := env.db.RecordLaunchStatus(req.GuildID, researcher, store.LaunchStatusUpdate{
+					LastError:    launchFailureJSON(t, launchevents.NewLaunchID(), "credential_missing", "OPENAI_API_KEY is not set"),
+					SetLastError: true,
+				})
+				require.NoError(t, err)
+			},
+		},
+		{
+			name: "manager",
+			want: "the chat's manager failed to start (launch_config_too_large)",
+			record: func(t *testing.T, env *upgradeTestEnv, req protocol.SpawnRequest, _ string) {
+				require.NoError(t, env.db.SetGuildError(req.GuildID, launchFailureJSON(t, req.LaunchID, "launch_config_too_large", "FORGE_GUILD_JSON is 300000 bytes")))
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env := newUpgradeTestEnv(t)
+			shortUpgradeTimings(env)
+			env.pusher.launchIDs = true
+			v1 := env.install(t, buildUpgradeTestApp(t, "0.1.0", []string{"Assistant"}, "helper-1", ""))
+			model := env.launch(t, v1, "fresh-failure-"+tc.name)
+			env.install(t, buildUpgradeTestApp(t, "0.2.0", []string{"Assistant", "Researcher"}, "helper-2", ""))
+			env.pusher.beforeSpawn = func(req protocol.SpawnRequest) {
+				current, err := env.db.GetGuild(req.GuildID)
+				require.NoError(t, err)
+				tc.record(t, env, req, liveAgents(current)["Researcher"].ID)
+			}
+
+			id := env.start(t, model.ID, env.plan(t, model.ID), upgradeApplyRestartNow)
+			upgrade := env.waitStatus(t, id, store.UpgradeDone, store.UpgradeRolledBack, store.UpgradeFailed)
+			require.Equal(t, store.UpgradeRolledBack, upgrade.Status, upgrade.Problem)
+			require.Contains(t, upgrade.Problem, tc.want)
+		})
+	}
 }
 
 func ptr[T any](value T) *T { return &value }

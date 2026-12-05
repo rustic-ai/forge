@@ -24,3 +24,18 @@ func TestComputeBackoff(t *testing.T) {
 		t.Errorf("expected 0 for attempt > MaxRetries, got %v", d11)
 	}
 }
+
+// The "restarting" status must outlive the longest backoff, or it expires while the agent waits
+// to restart and the agent looks gone.
+func TestRestartingStatusTTLExceedsMaxBackoff(t *testing.T) {
+	if RestartingStatusTTL <= MaxBackoff {
+		t.Fatalf("RestartingStatusTTL %v must exceed MaxBackoff %v", RestartingStatusTTL, MaxBackoff)
+	}
+	for attempt := 1; attempt <= MaxRetries; attempt++ {
+		for i := 0; i < 200; i++ {
+			if d := ComputeBackoff(attempt); d > MaxBackoff {
+				t.Fatalf("attempt %d: backoff %v exceeds MaxBackoff %v", attempt, d, MaxBackoff)
+			}
+		}
+	}
+}
