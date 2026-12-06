@@ -48,7 +48,7 @@ func callHandler(t *testing.T, handler http.HandlerFunc, method, target string, 
 func TestDependencyProfilesAndBindingsAPI(t *testing.T) {
 	db := newFixtureStore(t)
 	deptest.Implementation(t, db, dependencies.Implementation{
-		ID: "ai.rustic.search", ClassName: "search.Resolver", ProvidedType: testSearchType, Package: "search-resolver==1.0.0",
+		ID: "com.example.search", ClassName: "search.Resolver", ProvidedType: testSearchType, Package: "search-resolver==1.0.0",
 		PropertiesSchema: map[string]interface{}{
 			"type": "object", "required": []interface{}{"endpoint"},
 			"properties": map[string]interface{}{"endpoint": map[string]interface{}{"type": "string"}},
@@ -60,7 +60,7 @@ func TestDependencyProfilesAndBindingsAPI(t *testing.T) {
 
 	// A profile from a preset takes the preset's properties.
 	rr := callHandler(t, s.handleSaveDependencyProfile(), http.MethodPut, "/catalog/dependency-profiles/search"+q,
-		SaveDependencyProfileRequest{ImplementationID: "ai.rustic.search", Preset: "search"}, map[string]string{"profile_id": "search"})
+		SaveDependencyProfileRequest{ImplementationID: "com.example.search", Preset: "search"}, map[string]string{"profile_id": "search"})
 	require.Equal(t, http.StatusCreated, rr.Code, rr.Body.String())
 	saved := decodeJSON[DependencyProfileResponse](t, rr)
 	require.Equal(t, "http://search.test", saved.Properties["endpoint"])
@@ -68,7 +68,7 @@ func TestDependencyProfilesAndBindingsAPI(t *testing.T) {
 
 	// Properties that don't fit the implementation's schema are refused.
 	rr = callHandler(t, s.handleSaveDependencyProfile(), http.MethodPut, "/catalog/dependency-profiles/bad"+q,
-		SaveDependencyProfileRequest{ImplementationID: "ai.rustic.search", Properties: map[string]interface{}{"endpoint": 3}}, map[string]string{"profile_id": "bad"})
+		SaveDependencyProfileRequest{ImplementationID: "com.example.search", Properties: map[string]interface{}{"endpoint": 3}}, map[string]string{"profile_id": "bad"})
 	require.Equal(t, http.StatusUnprocessableEntity, rr.Code, rr.Body.String())
 
 	// A binding of the wrong type is refused; the right one is stored.
@@ -93,9 +93,9 @@ func TestDependencyProfilesAndBindingsAPI(t *testing.T) {
 	require.Empty(t, usage.Chats)
 
 	// A profile can't change the type its bindings name.
-	deptest.Implementation(t, db, dependencies.Implementation{ID: "ai.rustic.other", ClassName: "other.Resolver", ProvidedType: "test.Other"})
+	deptest.Implementation(t, db, dependencies.Implementation{ID: "com.example.other", ClassName: "other.Resolver", ProvidedType: "test.Other"})
 	rr = callHandler(t, s.handleSaveDependencyProfile(), http.MethodPut, "/catalog/dependency-profiles/search"+q,
-		SaveDependencyProfileRequest{ImplementationID: "ai.rustic.other"}, map[string]string{"profile_id": "search"})
+		SaveDependencyProfileRequest{ImplementationID: "com.example.other"}, map[string]string{"profile_id": "search"})
 	require.Equal(t, http.StatusConflict, rr.Code, rr.Body.String())
 
 	// Deleting a bound profile without rebind_to deletes its bindings.
@@ -112,7 +112,7 @@ func TestDependencyProfilesAndBindingsAPI(t *testing.T) {
 
 func TestDependencyAdminKeepsOrganizationsApart(t *testing.T) {
 	db := newFixtureStore(t)
-	deptest.Implementation(t, db, dependencies.Implementation{ID: "ai.rustic.search", ClassName: "search.Resolver", ProvidedType: testSearchType})
+	deptest.Implementation(t, db, dependencies.Implementation{ID: "com.example.search", ClassName: "search.Resolver", ProvidedType: testSearchType})
 	require.NoError(t, db.SaveDependencyImplementation(&store.DependencyImplementation{
 		OrgID: "org-other", ID: "ai.example.private", Version: "1.0.0", ClassName: "private.Resolver", ProvidedType: testSearchType,
 	}))
@@ -142,7 +142,7 @@ func TestDependencyAdminKeepsOrganizationsApart(t *testing.T) {
 
 	// Nor can an app another organization installed be bound here.
 	rr = callHandler(t, s.handleSaveDependencyProfile(), http.MethodPut, "/catalog/dependency-profiles/p"+q,
-		SaveDependencyProfileRequest{ImplementationID: "ai.rustic.search"}, map[string]string{"profile_id": "p"})
+		SaveDependencyProfileRequest{ImplementationID: "com.example.search"}, map[string]string{"profile_id": "p"})
 	require.Equal(t, http.StatusCreated, rr.Code, rr.Body.String())
 	rr = callHandler(t, s.handleSaveDependencyBinding(), http.MethodPut, "/catalog/dependency-bindings"+q,
 		DependencyBindingRequest{Level: "app", AppID: "com.example.theirs", Key: "search", ProvidedType: testSearchType, ProfileID: "p"}, nil)
@@ -370,8 +370,8 @@ func TestEnsureAgentPinsToTheAppAndBindsNeeds(t *testing.T) {
 	status, _ = ensureAgent(t, ts, guildID, agent)
 	require.Equal(t, http.StatusUnprocessableEntity, status)
 
-	deptest.Implementation(t, db, dependencies.Implementation{ID: "ai.rustic.search", ClassName: "search.Resolver", ProvidedType: testSearchType, Package: "search-resolver==1.0.0"})
-	deptest.Profile(t, db, testOrgID, "search", "ai.rustic.search", map[string]interface{}{"endpoint": "x"}, nil)
+	deptest.Implementation(t, db, dependencies.Implementation{ID: "com.example.search", ClassName: "search.Resolver", ProvidedType: testSearchType, Package: "search-resolver==1.0.0"})
+	deptest.Profile(t, db, testOrgID, "search", "com.example.search", map[string]interface{}{"endpoint": "x"}, nil)
 	deptest.AppBinding(t, db, testOrgID, app.ID, "search", testSearchType, "search")
 	status, _ = ensureAgent(t, ts, guildID, agent)
 	require.Equal(t, http.StatusCreated, status)
@@ -398,7 +398,7 @@ func TestEnsureAgentPinsToTheAppAndBindsNeeds(t *testing.T) {
 		{AppID: app.ID, Version: app.Version, ClassName: testSearcherClass, Entry: store.RawJSON(`{}`), Catalog: store.RawJSON(`{}`)},
 		{AppID: app.ID, Version: app.Version, ClassName: agentSearcher, Entry: store.RawJSON(`{}`), Catalog: store.RawJSON(`{}`)},
 	}))
-	deptest.Profile(t, db, testOrgID, "search-y", "ai.rustic.search", map[string]interface{}{"endpoint": "y"}, nil)
+	deptest.Profile(t, db, testOrgID, "search-y", "com.example.search", map[string]interface{}{"endpoint": "y"}, nil)
 	chosenSpec := protocol.DependencySpec{ClassName: "search.Resolver", Properties: map[string]interface{}{"endpoint": "y"}}
 	ensure := func(id string, profiles []string) EnsureAgentResponse {
 		spec := agent

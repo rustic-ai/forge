@@ -574,7 +574,7 @@ func TestParseLock(t *testing.T) {
 
 func TestEnsureInstallsResolversConstrainedByTheLock(t *testing.T) {
 	lock, fake := setup(t, testLock)
-	lock.Resolvers = []string{"rusticai-litellm==1.5.1"}
+	lock.Resolvers = []string{"example-resolver==1.5.1"}
 	fake.freeze = "httpx==0.28.1\nanyio==4.9.0\nrusticai-core==1.5.0\n-e file:///src/local\n"
 	dir, err := Ensure(context.Background(), lock, nil)
 	if err != nil {
@@ -590,7 +590,7 @@ func TestEnsureInstallsResolversConstrainedByTheLock(t *testing.T) {
 	}
 	var constrained string
 	for _, call := range fake.joined() {
-		if strings.Contains(call, "rusticai-litellm==1.5.1") {
+		if strings.Contains(call, "example-resolver==1.5.1") {
 			constrained = call
 		}
 	}
@@ -601,9 +601,9 @@ func TestEnsureInstallsResolversConstrainedByTheLock(t *testing.T) {
 	// A resolver whose requirements clash with the lock fails the build and
 	// says which packages don't fit.
 	other, fake := setup(t, testLock)
-	other.Resolvers = []string{"rusticai-litellm==1.5.1"}
+	other.Resolvers = []string{"example-resolver==1.5.1"}
 	fake.failOn = " -c "
-	fake.failErr = "exit status 1: × No solution found when resolving dependencies: Because rusticai-litellm==1.5.1 depends on httpx>=1 and you require httpx==0.28.1, we can conclude that your requirements are unsatisfiable."
+	fake.failErr = "exit status 1: × No solution found when resolving dependencies: Because example-resolver==1.5.1 depends on httpx>=1 and you require httpx==0.28.1, we can conclude that your requirements are unsatisfiable."
 	_, err = Ensure(context.Background(), other, nil)
 	if err == nil || !strings.Contains(err.Error(), "don't fit the locked packages of ai.example.chat 1.0.0 or the platform") || !errors.Is(err, ErrResolversDontFit) {
 		t.Fatalf("err = %v", err)
@@ -615,9 +615,9 @@ func TestEnsureInstallsResolversConstrainedByTheLock(t *testing.T) {
 
 func TestResolverInstallFailingOnTheNetworkIsNotAConflict(t *testing.T) {
 	lock, fake := setup(t, testLock)
-	lock.Resolvers = []string{"rusticai-litellm==1.5.1"}
+	lock.Resolvers = []string{"example-resolver==1.5.1"}
 	fake.failOn = " -c "
-	fake.failErr = "exit status 2: error: Failed to fetch: `https://pypi.org/simple/rusticai-litellm/`: Could not connect, are you offline? (dns error: failed to lookup address information)"
+	fake.failErr = "exit status 2: error: Failed to fetch: `https://pypi.org/simple/example-resolver/`: Could not connect, are you offline? (dns error: failed to lookup address information)"
 	_, err := Ensure(context.Background(), lock, nil)
 	if err == nil || errors.Is(err, ErrResolversDontFit) || !strings.Contains(err.Error(), "Could not connect") {
 		t.Fatalf("a network failure must come back as it is, not as a conflict: %v", err)
@@ -666,9 +666,9 @@ func TestKeyChangesWithResolvers(t *testing.T) {
 	lock, _ := setup(t, testLock)
 	plain := Key(lock)
 	withResolver := *lock
-	withResolver.Resolvers = []string{"rusticai-litellm==1.5.1"}
+	withResolver.Resolvers = []string{"example-resolver==1.5.1"}
 	reordered := withResolver
-	reordered.Resolvers = []string{" rusticai-litellm==1.5.1", "rusticai-litellm==1.5.1"}
+	reordered.Resolvers = []string{" example-resolver==1.5.1", "example-resolver==1.5.1"}
 	if Key(&withResolver) == plain {
 		t.Fatal("an environment with resolver packages shares the key of one without")
 	}
@@ -683,8 +683,8 @@ func TestPythonMismatchKeepsTheLockPinsWithResolvers(t *testing.T) {
 	// the lock's pins for the packages it shares with the lock.
 	lock, fake := setup(t, testLock)
 	lock.Python = "3.12"
-	lock.Resolvers = []string{"rusticai-litellm==1.5.1"}
-	fake.freeze = "httpx==0.28.1\nanyio==4.9.0\nrusticai-litellm==1.5.1\n"
+	lock.Resolvers = []string{"example-resolver==1.5.1"}
+	fake.freeze = "httpx==0.28.1\nanyio==4.9.0\nexample-resolver==1.5.1\n"
 	dir, err := Ensure(context.Background(), lock, []string{"example-chat"})
 	if err != nil {
 		t.Fatal(err)
@@ -695,8 +695,8 @@ func TestPythonMismatchKeepsTheLockPinsWithResolvers(t *testing.T) {
 
 	moved, fake := setup(t, testLock)
 	moved.Python = "3.12"
-	moved.Resolvers = []string{"rusticai-litellm==1.5.1"}
-	fake.freeze = "httpx==0.27.0\nanyio==4.9.0\nrusticai-litellm==1.5.1\n"
+	moved.Resolvers = []string{"example-resolver==1.5.1"}
+	fake.freeze = "httpx==0.27.0\nanyio==4.9.0\nexample-resolver==1.5.1\n"
 	_, err = Ensure(context.Background(), moved, []string{"example-chat"})
 	if !errors.Is(err, ErrResolversDontFit) || !strings.Contains(err.Error(), "httpx 0.28.1 -> 0.27.0") {
 		t.Fatalf("err = %v", err)

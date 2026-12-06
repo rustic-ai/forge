@@ -39,9 +39,9 @@ func agentInput(id string, needs ...registry.Need) AgentInput {
 
 func TestResolvePrecedenceLaunchAppOrg(t *testing.T) {
 	catalog := testCatalog([]*Profile{
-		testProfile("org-llm", "ai.rustic.org", "t.LLM", "org-pkg==1"),
-		testProfile("app-llm", "ai.rustic.app", "t.LLM", "app-pkg==1"),
-		testProfile("launch-llm", "ai.rustic.launch", "t.LLM", ""),
+		testProfile("org-llm", "com.example.org", "t.LLM", "org-pkg==1"),
+		testProfile("app-llm", "com.example.app", "t.LLM", "app-pkg==1"),
+		testProfile("launch-llm", "com.example.launch", "t.LLM", ""),
 	}, orgBinding("llm", "t.LLM", "org-llm"), appBinding("com.example.a", "llm", "t.LLM", "app-llm"))
 	need := registry.Need{Key: "llm", Type: "t.LLM", Scopes: []string{registry.ScopeAgent}}
 
@@ -73,7 +73,7 @@ func TestResolvePrecedenceLaunchAppOrg(t *testing.T) {
 }
 
 func TestResolveReportsTypeMismatchAsUnbound(t *testing.T) {
-	catalog := testCatalog([]*Profile{testProfile("kv", "ai.rustic.kv", "t.KV", "")}, orgBinding("llm", "", "kv"))
+	catalog := testCatalog([]*Profile{testProfile("kv", "com.example.kv", "t.KV", "")}, orgBinding("llm", "", "kv"))
 	res, err := Resolve(catalog, Input{Agents: []AgentInput{agentInput("a", registry.Need{Key: "llm", Type: "t.LLM"})}})
 	if err != nil {
 		t.Fatal(err)
@@ -83,7 +83,7 @@ func TestResolveReportsTypeMismatchAsUnbound(t *testing.T) {
 	}
 
 	res, err = Resolve(testCatalog(nil), Input{
-		Preferred: map[string]string{"llm": "ai.rustic.litellm"},
+		Preferred: map[string]string{"llm": "com.example.chat-resolver"},
 		Agents: []AgentInput{
 			agentInput("a", registry.Need{Key: "llm", Type: "t.LLM", Scopes: []string{registry.ScopeGuild}}),
 			agentInput("b", registry.Need{Key: "llm", Type: "t.LLM", Scopes: []string{registry.ScopeAgent}}),
@@ -96,7 +96,7 @@ func TestResolveReportsTypeMismatchAsUnbound(t *testing.T) {
 		t.Fatalf("one need shared by two agents is one unbound need: %+v", res.Unbound)
 	}
 	unbound := res.Unbound[0]
-	if strings.Join(unbound.AgentIDs, ",") != "a,b" || strings.Join(unbound.Need.Scopes, ",") != "agent,guild" || unbound.PreferredImplementation != "ai.rustic.litellm" {
+	if strings.Join(unbound.AgentIDs, ",") != "a,b" || strings.Join(unbound.Need.Scopes, ",") != "agent,guild" || unbound.PreferredImplementation != "com.example.chat-resolver" {
 		t.Fatalf("unbound = %+v", unbound)
 	}
 	if err := res.Error(); err == nil || !strings.Contains(err.Error(), "llm (t.LLM), needed by a, b") {
@@ -137,7 +137,7 @@ func TestResolveWalksResolverNeedsAndRefusesCycles(t *testing.T) {
 	agent := ImplementationNeed{KeyFromProperty: "llm_key", Type: "t.LLM"}
 	reactor := testProfile("agentic", "ai.rustic.agentic", "t.Agentic", "agentic==1", agent)
 	reactor.Properties["llm_key"] = "brain"
-	catalog := testCatalog([]*Profile{reactor, testProfile("llm", "ai.rustic.llm", "t.LLM", "llm==1")},
+	catalog := testCatalog([]*Profile{reactor, testProfile("llm", "com.example.llm", "t.LLM", "llm==1")},
 		orgBinding("agentic", "t.Agentic", "agentic"), orgBinding("brain", "t.LLM", "llm"))
 	res, err := Resolve(catalog, Input{Agents: []AgentInput{agentInput("a", registry.Need{Key: "agentic", Type: "t.Agentic"})}})
 	if err != nil {
@@ -273,13 +273,13 @@ func newTestStore(t *testing.T) store.Store {
 }
 
 func TestResolveNeverBindsOptionalResolverNeeds(t *testing.T) {
-	splitter := testProfile("splitter", "ai.rustic.splitter", "t.Splitter", "split==1",
-		ImplementationNeed{Key: "embeddings", Type: "t.Embeddings", Optional: true})
-	splitter.DisplayName = "Text splitter"
-	embeddings := testProfile("bge", "ai.rustic.embed", "t.Embeddings", "embed==1")
-	need := registry.Need{Key: "textsplitter", Type: "t.Splitter", Scopes: []string{registry.ScopeGuild}}
+	primary := testProfile("primary", "com.example.primary", "t.Primary", "primary==1",
+		ImplementationNeed{Key: "extra", Type: "t.Extra", Optional: true})
+	primary.DisplayName = "Primary"
+	extra := testProfile("extra", "com.example.extra", "t.Extra", "extra==1")
+	need := registry.Need{Key: "primary", Type: "t.Primary", Scopes: []string{registry.ScopeGuild}}
 
-	res, err := Resolve(testCatalog([]*Profile{splitter, embeddings}, orgBinding("textsplitter", "t.Splitter", "splitter")),
+	res, err := Resolve(testCatalog([]*Profile{primary, extra}, orgBinding("primary", "t.Primary", "primary")),
 		Input{Agents: []AgentInput{agentInput("a", need)}})
 	if err != nil {
 		t.Fatal(err)
@@ -289,46 +289,46 @@ func TestResolveNeverBindsOptionalResolverNeeds(t *testing.T) {
 	}
 
 	// An organization default for the type doesn't bind it either: the
-	// splitter would bring that profile's credentials and packages into an
-	// agent that never embeds.
-	catalog := testCatalog([]*Profile{splitter, embeddings},
-		orgBinding("textsplitter", "t.Splitter", "splitter"), orgBinding("embeddings", "t.Embeddings", "bge"))
+	// resolver would bring that profile's credentials and packages into an
+	// agent that never asked for it.
+	catalog := testCatalog([]*Profile{primary, extra},
+		orgBinding("primary", "t.Primary", "primary"), orgBinding("extra", "t.Extra", "extra"))
 	res, err = Resolve(catalog, Input{Agents: []AgentInput{agentInput("a", need)}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(res.Bound) != 1 || res.Bound[0].ProfileID != "splitter" {
+	if len(res.Bound) != 1 || res.Bound[0].ProfileID != "primary" {
 		t.Fatalf("an optional need was bound from a default: %+v", res.Bound)
 	}
-	if pkgs := res.PackagesByAgent()["a"]; strings.Join(pkgs, ",") != "split==1" {
+	if pkgs := res.PackagesByAgent()["a"]; strings.Join(pkgs, ",") != "primary==1" {
 		t.Fatalf("packages = %v", pkgs)
 	}
 
 	// When the agent needs the key itself, it is bound once, for that need,
-	// and the splitter finds it beside it.
+	// and the resolver finds it beside it.
 	res, err = Resolve(catalog, Input{Agents: []AgentInput{agentInput("a", need,
-		registry.Need{Key: "embeddings", Type: "t.Embeddings", Scopes: []string{registry.ScopeGuild}})}})
+		registry.Need{Key: "extra", Type: "t.Extra", Scopes: []string{registry.ScopeGuild}})}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(res.Bound) != 2 || res.Bound[1].ProfileID != "bge" || res.Bound[1].Via != "" {
+	if len(res.Bound) != 2 || res.Bound[1].ProfileID != "extra" || res.Bound[1].Via != "" {
 		t.Fatalf("the agent's own need isn't bound: %+v", res.Bound)
 	}
-	if pkgs := res.PackagesByAgent()["a"]; strings.Join(pkgs, ",") != "embed==1,split==1" {
+	if pkgs := res.PackagesByAgent()["a"]; strings.Join(pkgs, ",") != "extra==1,primary==1" {
 		t.Fatalf("packages = %v", pkgs)
 	}
 }
 
 func TestResolveReportsOneUnboundNeedForEveryoneThatNeedsTheKey(t *testing.T) {
-	store := testProfile("chroma", "ai.rustic.chroma", "t.Store", "", ImplementationNeed{Key: "embeddings", Type: "t.Embeddings"})
-	store.DisplayName = "Chroma Vector Store"
-	other := testProfile("other", "ai.rustic.other", "t.Other", "", ImplementationNeed{Key: "embeddings", Type: "t.Embeddings"})
+	store := testProfile("store", "com.example.store", "t.Store", "", ImplementationNeed{Key: "helper", Type: "t.Helper"})
+	store.DisplayName = "Example Store"
+	other := testProfile("other", "com.example.other", "t.Other", "", ImplementationNeed{Key: "helper", Type: "t.Helper"})
 	catalog := testCatalog([]*Profile{store, other},
-		orgBinding("vectorstore", "t.Store", "chroma"), orgBinding("other", "t.Other", "other"))
+		orgBinding("store", "t.Store", "store"), orgBinding("other", "t.Other", "other"))
 	res, err := Resolve(catalog, Input{Agents: []AgentInput{
-		agentInput("a", registry.Need{Key: "vectorstore", Type: "t.Store", Scopes: []string{registry.ScopeAgent}},
+		agentInput("a", registry.Need{Key: "store", Type: "t.Store", Scopes: []string{registry.ScopeAgent}},
 			registry.Need{Key: "other", Type: "t.Other", Scopes: []string{registry.ScopeAgent}}),
-		agentInput("b", registry.Need{Key: "embeddings", Type: "t.Embeddings", Scopes: []string{registry.ScopeAgent}}),
+		agentInput("b", registry.Need{Key: "helper", Type: "t.Helper", Scopes: []string{registry.ScopeAgent}}),
 	}})
 	if err != nil {
 		t.Fatal(err)
@@ -337,21 +337,21 @@ func TestResolveReportsOneUnboundNeedForEveryoneThatNeedsTheKey(t *testing.T) {
 		t.Fatalf("one key is one unbound need: %+v", res.Unbound)
 	}
 	unbound := res.Unbound[0]
-	if strings.Join(unbound.Via, ",") != "chroma,other" || strings.Join(unbound.ViaNames, ",") != "Chroma Vector Store,other" ||
+	if strings.Join(unbound.Via, ",") != "store,other" || strings.Join(unbound.ViaNames, ",") != "Example Store,other" ||
 		strings.Join(unbound.AgentIDs, ",") != "a,b" {
 		t.Fatalf("unbound = %+v", unbound)
 	}
-	if !unbound.BoundOnce() || !unbound.NeededVia("chroma") || unbound.NeededVia("b") {
+	if !unbound.BoundOnce() || !unbound.NeededVia("store") || unbound.NeededVia("b") {
 		t.Fatalf("a need a resolver injects is bound once, not at launch: %+v", unbound)
 	}
-	if err := res.Error(); err == nil || !strings.Contains(err.Error(), "for profiles chroma, other") {
+	if err := res.Error(); err == nil || !strings.Contains(err.Error(), "for profiles store, other") {
 		t.Fatalf("error = %v", err)
 	}
 }
 
 func TestValidateAcceptsOptionalNeeds(t *testing.T) {
-	impl := Implementation{ID: "ai.rustic.splitter", Version: "1.0.0", DisplayName: "Splitter", ClassName: "x.Resolver",
-		ProvidedType: "t.Splitter", Needs: []ImplementationNeed{{Key: "embeddings", Type: "t.Embeddings", Optional: true}}}
+	impl := Implementation{ID: "com.example.primary", Version: "1.0.0", DisplayName: "Primary", ClassName: "x.Resolver",
+		ProvidedType: "t.Primary", Needs: []ImplementationNeed{{Key: "extra", Type: "t.Extra", Optional: true}}}
 	if err := impl.Validate(); err != nil {
 		t.Fatal(err)
 	}

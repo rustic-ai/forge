@@ -383,8 +383,8 @@ func TestParseAndResolveDependencies(t *testing.T) {
 		return `{"version":"` + v + `","provided_type":"` + providedType + `","url":"` + url + `","sha256":"` + sum + `","size":10}`
 	}
 	data := []byte(`{"schema":1,"name":"Test store","apps":[],"dependencies":[
-		{"id":"ai.rustic.litellm-chat","publisher":"Rustic AI","versions":[` +
-		version("1.0.0", "t.LLM", "dependencies/ai.rustic.litellm-chat-1.0.0.rdep", strings.ToUpper(validSHA)) + `,` +
+		{"id":"com.example.chat-resolver","publisher":"Rustic AI","versions":[` +
+		version("1.0.0", "t.LLM", "dependencies/com.example.chat-resolver-1.0.0.rdep", strings.ToUpper(validSHA)) + `,` +
 		version("1.0.0", "t.LLM", "dup", validSHA) + `,` +
 		version("1.1.0", "", "x", validSHA) + `,` +
 		version("1.2.0", "t.LLM", "x", "short") + `]},
@@ -399,11 +399,11 @@ func TestParseAndResolveDependencies(t *testing.T) {
 	}
 	base, _ := url.Parse("https://apps.example.com/store/rustic-store.json")
 	catalog.Resolve(base)
-	dep := catalog.Dependency("ai.rustic.litellm-chat", "1.0.0")
-	if dep == nil || dep.SHA256 != validSHA || dep.Publisher != "Rustic AI" || dep.URL != "https://apps.example.com/store/dependencies/ai.rustic.litellm-chat-1.0.0.rdep" {
+	dep := catalog.Dependency("com.example.chat-resolver", "1.0.0")
+	if dep == nil || dep.SHA256 != validSHA || dep.Publisher != "Rustic AI" || dep.URL != "https://apps.example.com/store/dependencies/com.example.chat-resolver-1.0.0.rdep" {
 		t.Fatalf("dependency = %+v", dep)
 	}
-	if catalog.Dependency("ai.rustic.litellm-chat", "2.0.0") != nil {
+	if catalog.Dependency("com.example.chat-resolver", "2.0.0") != nil {
 		t.Fatal("found a version the store doesn't list")
 	}
 }

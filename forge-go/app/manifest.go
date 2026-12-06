@@ -54,7 +54,7 @@ const (
 var appIDPattern = regexp.MustCompile(`^[a-z0-9]+(\.[a-z0-9][a-z0-9-]*)+$`)
 
 // ValidAppID reports whether id is a reverse-DNS app id such as
-// "ai.rustic.chat".
+// "com.example.app".
 func ValidAppID(id string) bool { return appIDPattern.MatchString(id) }
 
 // Manifest describes an app. In a source folder it is rustic-app.yaml; in a
@@ -207,7 +207,7 @@ func (m *Manifest) Validate() error {
 	}
 	for key, id := range m.PreferredImplementation {
 		if strings.TrimSpace(key) == "" || !appIDPattern.MatchString(id) {
-			problems = append(problems, fmt.Sprintf("preferred_implementation.%s must name an implementation id such as ai.rustic.litellm-chat", key))
+			problems = append(problems, fmt.Sprintf("preferred_implementation.%s must name an implementation id such as com.example.resolver", key))
 		}
 	}
 	problems = append(problems, m.Needs.validate()...)

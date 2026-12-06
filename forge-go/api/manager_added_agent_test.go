@@ -128,11 +128,11 @@ func TestAddedAgentWithAnotherImplementationGetsItsOwnEnvironment(t *testing.T) 
 	require.NoError(t, db.ReplaceAppAgentEntries(app.ID, app.Version, []store.AppAgentEntry{{
 		AppID: app.ID, Version: app.Version, ClassName: className, Entry: store.RawJSON(`{}`), Catalog: store.RawJSON(`{}`),
 	}}))
-	deptest.Implementation(t, db, dependencies.Implementation{ID: "ai.rustic.litellm-chat", ClassName: "litellm.Resolver", ProvidedType: "test.LLM", Package: "rusticai-litellm==1.5.1"})
-	deptest.Implementation(t, db, dependencies.Implementation{ID: "ai.rustic.local-chat", ClassName: "local.Resolver", ProvidedType: "test.LLM", Package: "rusticai-local==1.0.0"})
-	deptest.Profile(t, db, testOrgID, "gpt", "ai.rustic.litellm-chat", map[string]interface{}{"model": "gpt"}, nil)
-	deptest.Profile(t, db, testOrgID, "mini", "ai.rustic.litellm-chat", map[string]interface{}{"model": "gpt-mini"}, nil)
-	deptest.Profile(t, db, testOrgID, "local", "ai.rustic.local-chat", map[string]interface{}{"model": "llama"}, nil)
+	deptest.Implementation(t, db, dependencies.Implementation{ID: "com.example.chat-resolver", ClassName: "chat.Resolver", ProvidedType: "test.LLM", Package: "example-resolver==1.5.1"})
+	deptest.Implementation(t, db, dependencies.Implementation{ID: "com.example.local-resolver", ClassName: "local.Resolver", ProvidedType: "test.LLM", Package: "example-local-resolver==1.0.0"})
+	deptest.Profile(t, db, testOrgID, "gpt", "com.example.chat-resolver", map[string]interface{}{"model": "model-a"}, nil)
+	deptest.Profile(t, db, testOrgID, "mini", "com.example.chat-resolver", map[string]interface{}{"model": "model-mini"}, nil)
+	deptest.Profile(t, db, testOrgID, "local", "com.example.local-resolver", map[string]interface{}{"model": "local-model"}, nil)
 
 	add := func(name, profileID string) *protocol.AgentSpec {
 		profile, err := dependencies.LoadProfile(db, testOrgID, profileID)
@@ -155,8 +155,8 @@ func TestAddedAgentWithAnotherImplementationGetsItsOwnEnvironment(t *testing.T) 
 	}
 
 	gpt, mini, local := add("GPT", "gpt"), add("Mini", "mini"), add("Local", "local")
-	require.Equal(t, []string{"rusticai-litellm==1.5.1"}, gpt.ForgeLock.Resolvers)
-	require.Equal(t, []string{"rusticai-local==1.0.0"}, local.ForgeLock.Resolvers)
+	require.Equal(t, []string{"example-resolver==1.5.1"}, gpt.ForgeLock.Resolvers)
+	require.Equal(t, []string{"example-local-resolver==1.0.0"}, local.ForgeLock.Resolvers)
 	require.Equal(t, key(gpt), key(mini), "models of one implementation share an environment")
 	require.NotEqual(t, key(gpt), key(local), "a model of another implementation gets its own environment")
 	require.Equal(t, gpt.ForgeLock.File, local.ForgeLock.File, "both use the class's lock")

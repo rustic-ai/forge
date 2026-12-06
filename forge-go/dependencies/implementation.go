@@ -59,8 +59,7 @@ type ImplementationNeed struct {
 	Type            string `yaml:"type" json:"type"`
 	// Optional needs are never bound for the resolver: it uses the key
 	// when another need of the agent or guild binds it, and works without
-	// it otherwise (a text splitter fits its chunks to the embeddings a
-	// vector store binds beside it, if any).
+	// it otherwise.
 	Optional bool `yaml:"optional,omitempty" json:"optional,omitempty"`
 }
 
@@ -101,7 +100,7 @@ func ParseImplementation(data []byte, source string) (*Implementation, error) {
 func (impl *Implementation) Validate() error {
 	var problems []string
 	if !ValidImplementationID(impl.ID) {
-		problems = append(problems, fmt.Sprintf("id %q must be reverse-DNS, such as ai.rustic.litellm-chat", impl.ID))
+		problems = append(problems, fmt.Sprintf("id %q must be reverse-DNS, such as com.example.resolver", impl.ID))
 	}
 	if strings.TrimSpace(impl.Version) == "" {
 		problems = append(problems, "version is required")

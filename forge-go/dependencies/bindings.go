@@ -445,10 +445,10 @@ func (r *resolver) bind(agent AgentInput, need registry.Need, profile *Profile, 
 	}
 	chain = append(append([]string(nil), chain...), profile.ImplementationID)
 	for _, child := range profile.Needs {
-		// An optional need is never bound for the resolver's sake: it uses
-		// the key when another need of the agent or guild binds it (a text
-		// splitter fits its chunks to the embeddings a vector store binds),
-		// so it brings no profile, credentials or packages of its own.
+		// An optional need is never bound for the resolver's sake: the
+		// resolver uses the key only when another need of the agent or
+		// guild binds it, so it brings no profile, credentials or packages
+		// of its own.
 		if child.Optional {
 			continue
 		}

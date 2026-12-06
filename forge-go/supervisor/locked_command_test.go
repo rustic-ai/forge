@@ -122,10 +122,10 @@ func TestResolveAgentCommandConstrainsUnlockedExtraPackages(t *testing.T) {
 
 	// An unlocked agent's resolver packages come through its extra packages;
 	// they resolve under the platform's installed versions.
-	cmd, err := resolveAgentCommand(context.Background(), entry, &protocol.AgentSpec{ID: "a1", ForgeExtraDeps: []string{"rusticai-litellm==1.5.1"}})
+	cmd, err := resolveAgentCommand(context.Background(), entry, &protocol.AgentSpec{ID: "a1", ForgeExtraDeps: []string{"example-resolver==1.5.1"}})
 	require.NoError(t, err)
 	require.Equal(t, []string{"--constraints", "/forge/envs/platform-x/forge-constraints.txt"}, cmd[1:3])
-	require.Contains(t, strings.Join(cmd, " "), "--with rusticai-litellm==1.5.1")
+	require.Contains(t, strings.Join(cmd, " "), "--with example-resolver==1.5.1")
 
 	// Without extra packages nothing changes.
 	cmd, err = resolveAgentCommand(context.Background(), entry, &protocol.AgentSpec{ID: "a2"})

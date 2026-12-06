@@ -93,7 +93,7 @@ func readDepPackage(data []byte) (*dependencies.DepPackage, error) {
 func checkDepIdentity(pkg *dependencies.DepPackage) error {
 	id, version := pkg.Manifest.ID, pkg.Manifest.Version
 	if !app.ValidAppID(id) {
-		return fmt.Errorf("implementation id %q must be reverse-DNS, such as ai.rustic.litellm-chat", id)
+		return fmt.Errorf("implementation id %q must be reverse-DNS, such as com.example.resolver", id)
 	}
 	if !app.ValidAppVersion(version) || strings.ContainsAny(version, `/\`) || strings.Contains(version, "..") {
 		return fmt.Errorf("implementation %s has version %q; it must be a semantic version such as 1.0.0", id, version)

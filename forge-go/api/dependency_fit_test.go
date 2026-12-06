@@ -40,7 +40,7 @@ func fitTestLock(t *testing.T, version string) protocol.AgentLock {
 		joined := strings.Join(args, " ")
 		switch {
 		case strings.Contains(joined, " -c "):
-			return []byte("No solution found when resolving dependencies: Because rusticai-litellm needs httpx>=1, your requirements are unsatisfiable"), errors.New("exit status 1")
+			return []byte("No solution found when resolving dependencies: Because example-resolver needs httpx>=1, your requirements are unsatisfiable"), errors.New("exit status 1")
 		case args[0] == "venv":
 			return nil, os.MkdirAll(args[len(args)-1], 0o755)
 		case args[0] == "pip" && args[1] == "freeze":
@@ -55,7 +55,7 @@ func fitTestLock(t *testing.T, version string) protocol.AgentLock {
 func TestFitCheckReportsResolversThatDontFitALock(t *testing.T) {
 	lock := fitTestLock(t, "1.0.0")
 	clashing := lock
-	clashing.Resolvers = []string{"rusticai-litellm==1.5.1"}
+	clashing.Resolvers = []string{"example-resolver==1.5.1"}
 	jobs := []fitJob{
 		{app: protocol.AppRef{ID: "com.example.chat", Version: "1.0.0"}, lock: clashing, agents: []string{"B", "A"}},
 		{app: protocol.AppRef{ID: "com.example.chat", Version: "1.0.0"}, lock: lock, agents: []string{"C"}},
@@ -64,7 +64,7 @@ func TestFitCheckReportsResolversThatDontFitALock(t *testing.T) {
 	require.False(t, timedOut)
 	require.Len(t, conflicts, 1)
 	require.Equal(t, []string{"A", "B"}, conflicts[0].AgentNames)
-	require.Equal(t, []string{"rusticai-litellm==1.5.1"}, conflicts[0].Resolvers)
+	require.Equal(t, []string{"example-resolver==1.5.1"}, conflicts[0].Resolvers)
 	require.Contains(t, fitDetail("llm", conflicts), "com.example.chat 1.0.0")
 
 	// A check that runs out of time says so rather than passing.
@@ -81,13 +81,13 @@ func TestFitCheckDoesNotHoldANetworkFailureAgainstAChange(t *testing.T) {
 	previous := lockedenv.Run
 	lockedenv.Run = func(ctx context.Context, executable string, args, env []string) ([]byte, error) {
 		if strings.Contains(strings.Join(args, " "), " -c ") {
-			return nil, errors.New("exit status 2: error: Failed to fetch: `https://pypi.org/simple/rusticai-litellm/`: Could not connect, are you offline?")
+			return nil, errors.New("exit status 2: error: Failed to fetch: `https://pypi.org/simple/example-resolver/`: Could not connect, are you offline?")
 		}
 		return previous(ctx, executable, args, env)
 	}
 	t.Cleanup(func() { lockedenv.Run = previous })
 	offline := lock
-	offline.Resolvers = []string{"rusticai-litellm==1.5.1"}
+	offline.Resolvers = []string{"example-resolver==1.5.1"}
 	conflicts, timedOut := runFitJobs(context.Background(), []fitJob{{app: protocol.AppRef{ID: "com.example.chat", Version: "1.0.0"}, lock: offline, agents: []string{"A"}}})
 	require.False(t, timedOut)
 	require.Empty(t, conflicts, "a build that fails to reach the index says nothing about whether the packages fit")

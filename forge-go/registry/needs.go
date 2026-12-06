@@ -167,7 +167,7 @@ func IsPlatformClass(className string) bool {
 }
 
 // RequirementName returns the normalized distribution name of a Python
-// requirement such as "rusticai-litellm==1.5.2" or "pkg[extra]>=1".
+// requirement such as "example-resolver==1.5.2" or "pkg[extra]>=1".
 func RequirementName(requirement string) string {
 	name := strings.TrimSpace(requirement)
 	if i := strings.IndexAny(name, " ;[<>=!~@("); i >= 0 {

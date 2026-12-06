@@ -11,7 +11,7 @@ import (
 
 func TestAddDependencyImplementationRefusesOtherContent(t *testing.T) {
 	db := newUpgradeTestStore(t)
-	builtin := DependencyImplementation{ID: "ai.rustic.kv", Version: "1.0.0", ClassName: "kv.Resolver", ProvidedType: "t.KV", Source: "builtin"}
+	builtin := DependencyImplementation{ID: "com.example.kv", Version: "1.0.0", ClassName: "kv.Resolver", ProvidedType: "t.KV", Source: "builtin"}
 	require.NoError(t, db.SaveDependencyImplementation(&builtin))
 
 	// An organization can't replace a built-in version with other content.
@@ -37,7 +37,7 @@ func TestAddDependencyImplementationRefusesOtherContent(t *testing.T) {
 	require.Len(t, listA, 2)
 	_, err = db.GetOrgDependencyImplementation("org-c", "ai.example.search", "1.0.0")
 	require.True(t, errors.Is(err, ErrNotFound))
-	got, err := db.GetOrgDependencyImplementation("org-c", "ai.rustic.kv", "1.0.0")
+	got, err := db.GetOrgDependencyImplementation("org-c", "com.example.kv", "1.0.0")
 	require.NoError(t, err)
 	require.Equal(t, "kv.Resolver", got.ClassName)
 }
@@ -66,15 +66,15 @@ func TestSavesReplaceRowsWithEmptyKeyParts(t *testing.T) {
 	require.JSONEq(t, `{"package":"x-2"}`, string(overrides[0].Entry))
 
 	// A built-in implementation has no organization.
-	impl := DependencyImplementation{ID: "ai.rustic.kv", Version: "1.0.0", ClassName: "kv.Resolver", ProvidedType: "t.KV", Source: "builtin"}
+	impl := DependencyImplementation{ID: "com.example.kv", Version: "1.0.0", ClassName: "kv.Resolver", ProvidedType: "t.KV", Source: "builtin"}
 	require.NoError(t, db.SaveDependencyImplementation(&impl))
 	impl.DisplayName = "KV"
 	require.NoError(t, db.SaveDependencyImplementation(&impl))
-	got, err := db.GetOrgDependencyImplementation("org-a", "ai.rustic.kv", "1.0.0")
+	got, err := db.GetOrgDependencyImplementation("org-a", "com.example.kv", "1.0.0")
 	require.NoError(t, err)
 	require.Equal(t, "KV", got.DisplayName)
 
-	profile := DependencyProfile{OrgID: "org-a", ID: "kv", ImplementationID: "ai.rustic.kv", ImplementationVersion: "1.0.0"}
+	profile := DependencyProfile{OrgID: "org-a", ID: "kv", ImplementationID: "com.example.kv", ImplementationVersion: "1.0.0"}
 	require.NoError(t, db.SaveDependencyProfile(&profile))
 	created := profile.CreatedAt
 	profile.DisplayName = "Renamed"

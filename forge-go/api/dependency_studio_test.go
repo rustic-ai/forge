@@ -36,12 +36,12 @@ func profileState(t *testing.T, db store.Store) ([]string, []store.DependencyBin
 
 func TestDeleteDependencyProfileRebindsAtomically(t *testing.T) {
 	db := newFixtureStore(t)
-	deptest.Implementation(t, db, dependencies.Implementation{ID: "ai.rustic.search", ClassName: "search.Resolver", ProvidedType: testSearchType})
-	deptest.Implementation(t, db, dependencies.Implementation{ID: "ai.rustic.other", ClassName: "other.Resolver", ProvidedType: "test.Other"})
+	deptest.Implementation(t, db, dependencies.Implementation{ID: "com.example.search", ClassName: "search.Resolver", ProvidedType: testSearchType})
+	deptest.Implementation(t, db, dependencies.Implementation{ID: "com.example.other", ClassName: "other.Resolver", ProvidedType: "test.Other"})
 	for _, id := range []string{"old", "new", "used"} {
-		deptest.Profile(t, db, testOrgID, id, "ai.rustic.search", nil, nil)
+		deptest.Profile(t, db, testOrgID, id, "com.example.search", nil, nil)
 	}
-	deptest.Profile(t, db, testOrgID, "wrong", "ai.rustic.other", nil, nil)
+	deptest.Profile(t, db, testOrgID, "wrong", "com.example.other", nil, nil)
 	require.NoError(t, db.CreateAppInstall(&store.AppInstall{AppID: "com.example.app", Version: "1.0.0", OrgID: testOrgID, BlueprintID: "bp"}))
 	deptest.OrgDefault(t, db, testOrgID, "search", testSearchType, "old")
 	deptest.AppBinding(t, db, testOrgID, "com.example.app", "search", testSearchType, "old")
@@ -125,11 +125,11 @@ func useVectorRegistry(t *testing.T) {
 func TestProfileUpdateChecksTheResolverNeedsStillBind(t *testing.T) {
 	useVectorRegistry(t)
 	db := newFixtureStore(t)
-	deptest.Implementation(t, db, dependencies.Implementation{ID: "ai.rustic.vector", ClassName: "vector.Resolver", ProvidedType: "test.Vector"})
+	deptest.Implementation(t, db, dependencies.Implementation{ID: "com.example.vector", ClassName: "vector.Resolver", ProvidedType: "test.Vector"})
 	// Version 2 of the resolver injects an embeddings dependency of its own.
-	deptest.Implementation(t, db, dependencies.Implementation{ID: "ai.rustic.vector", Version: "2.0.0", ClassName: "vector.Resolver", ProvidedType: "test.Vector",
+	deptest.Implementation(t, db, dependencies.Implementation{ID: "com.example.vector", Version: "2.0.0", ClassName: "vector.Resolver", ProvidedType: "test.Vector",
 		Needs: []dependencies.ImplementationNeed{{Key: "embeddings", Type: "test.Embeddings"}}})
-	deptest.Profile(t, db, testOrgID, "vectors", "ai.rustic.vector", nil, nil)
+	deptest.Profile(t, db, testOrgID, "vectors", "com.example.vector", nil, nil)
 	deptest.OrgDefault(t, db, testOrgID, "vectorstore", "test.Vector", "vectors")
 	bp, err := db.CreateBlueprint(&store.Blueprint{Name: "Vectors", Exposure: store.ExposurePublic, AuthorID: "u", Spec: store.JSONB{
 		"agents": []interface{}{map[string]interface{}{"id": "v", "name": "Vector", "class_name": "test.VectorUser"}},
@@ -245,10 +245,10 @@ func toolUserApp(t *testing.T) (store.Store, *Server) {
 	}}}))
 	t.Setenv(registry.OverridesEnv, path)
 	db := newFixtureStore(t)
-	deptest.Implementation(t, db, dependencies.Implementation{ID: "ai.rustic.llm", ClassName: "llm.Resolver", ProvidedType: "test.LLM",
+	deptest.Implementation(t, db, dependencies.Implementation{ID: "com.example.llm", ClassName: "llm.Resolver", ProvidedType: "test.LLM",
 		Capabilities: []string{"tools", "vision"},
 		Presets:      []dependencies.Preset{{ID: "audio", DisplayName: "Audio", Capabilities: []string{"audio"}}}})
-	deptest.Profile(t, db, testOrgID, "llm", "ai.rustic.llm", nil, nil)
+	deptest.Profile(t, db, testOrgID, "llm", "com.example.llm", nil, nil)
 	deptest.OrgDefault(t, db, testOrgID, "llm", "test.LLM", "llm")
 	bp, err := db.CreateBlueprint(&store.Blueprint{Name: "Tools", Exposure: store.ExposurePublic, AuthorID: "u", Spec: store.JSONB{
 		"agents": []interface{}{map[string]interface{}{"id": "t", "name": "Tooler", "class_name": "test.ToolUser"}},
@@ -265,21 +265,21 @@ func TestProfileCapabilitiesMustBeTheImplementations(t *testing.T) {
 		return callHandler(t, s.handleSaveDependencyProfile(), http.MethodPut, "/catalog/dependency-profiles/"+id+q, req, map[string]string{"profile_id": id})
 	}
 	// A capability neither the implementation nor the preset has is refused.
-	rr := save("claims", SaveDependencyProfileRequest{ImplementationID: "ai.rustic.llm", Capabilities: []string{"tools", "audio"}})
+	rr := save("claims", SaveDependencyProfileRequest{ImplementationID: "com.example.llm", Capabilities: []string{"tools", "audio"}})
 	require.Equal(t, http.StatusUnprocessableEntity, rr.Code, rr.Body.String())
 	require.Contains(t, rr.Body.String(), "audio")
 	// The preset's own capabilities are allowed with it; a narrower list too.
-	rr = save("audio", SaveDependencyProfileRequest{ImplementationID: "ai.rustic.llm", Preset: "audio", Capabilities: []string{"audio", "vision"}})
+	rr = save("audio", SaveDependencyProfileRequest{ImplementationID: "com.example.llm", Preset: "audio", Capabilities: []string{"audio", "vision"}})
 	require.Equal(t, http.StatusCreated, rr.Code, rr.Body.String())
-	rr = save("narrow", SaveDependencyProfileRequest{ImplementationID: "ai.rustic.llm", Capabilities: []string{"VISION"}})
+	rr = save("narrow", SaveDependencyProfileRequest{ImplementationID: "com.example.llm", Capabilities: []string{"VISION"}})
 	require.Equal(t, http.StatusCreated, rr.Code, rr.Body.String())
 
 	// Dropping a capability a bound need wants leaves the need unbound: 409,
 	// and the profile is unchanged.
-	rr = save("llm", SaveDependencyProfileRequest{ImplementationID: "ai.rustic.llm", Capabilities: []string{"vision"}})
+	rr = save("llm", SaveDependencyProfileRequest{ImplementationID: "com.example.llm", Capabilities: []string{"vision"}})
 	require.Equal(t, http.StatusConflict, rr.Code, rr.Body.String())
 	require.Contains(t, rr.Body.String(), "com.example.tools 1.0.0: llm (test.LLM)")
-	rr = save("llm", SaveDependencyProfileRequest{ImplementationID: "ai.rustic.llm", Capabilities: []string{"tools"}})
+	rr = save("llm", SaveDependencyProfileRequest{ImplementationID: "com.example.llm", Capabilities: []string{"tools"}})
 	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
 }
 
@@ -287,7 +287,7 @@ func TestBindingSaveRefusesLeavingANeedUnbound(t *testing.T) {
 	db, s := toolUserApp(t)
 	q := "?organization_id=" + testOrgID
 	rr := callHandler(t, s.handleSaveDependencyProfile(), http.MethodPut, "/catalog/dependency-profiles/viewer"+q,
-		SaveDependencyProfileRequest{ImplementationID: "ai.rustic.llm", Capabilities: []string{"vision"}}, map[string]string{"profile_id": "viewer"})
+		SaveDependencyProfileRequest{ImplementationID: "com.example.llm", Capabilities: []string{"vision"}}, map[string]string{"profile_id": "viewer"})
 	require.Equal(t, http.StatusCreated, rr.Code, rr.Body.String())
 	bind := func(profileID string) *httptest.ResponseRecorder {
 		return callHandler(t, s.handleSaveDependencyBinding(), http.MethodPut, "/catalog/dependency-bindings"+q,
@@ -306,7 +306,7 @@ func TestBindingSaveRefusesLeavingANeedUnbound(t *testing.T) {
 	// Saving the org default (no app id) again, and changing it, replaces
 	// the row.
 	rr = callHandler(t, s.handleSaveDependencyProfile(), http.MethodPut, "/catalog/dependency-profiles/other"+q,
-		SaveDependencyProfileRequest{ImplementationID: "ai.rustic.llm"}, map[string]string{"profile_id": "other"})
+		SaveDependencyProfileRequest{ImplementationID: "com.example.llm"}, map[string]string{"profile_id": "other"})
 	require.Equal(t, http.StatusCreated, rr.Code, rr.Body.String())
 	for _, profileID := range []string{"llm", "other", "other"} {
 		rr = bind(profileID)
@@ -320,11 +320,11 @@ func TestBindingSaveRefusesLeavingANeedUnbound(t *testing.T) {
 
 func TestImplementationUpdateActivatesOAuthBeforeSaving(t *testing.T) {
 	db := newFixtureStore(t)
-	deptest.Implementation(t, db, dependencies.Implementation{ID: "ai.rustic.mail", ClassName: "mail.Resolver", ProvidedType: "test.Mail"})
+	deptest.Implementation(t, db, dependencies.Implementation{ID: "com.example.mail", ClassName: "mail.Resolver", ProvidedType: "test.Mail"})
 	// Version 2 needs an OAuth provider the host doesn't configure.
-	deptest.Implementation(t, db, dependencies.Implementation{ID: "ai.rustic.mail", Version: "2.0.0", ClassName: "mail.Resolver", ProvidedType: "test.Mail",
+	deptest.Implementation(t, db, dependencies.Implementation{ID: "com.example.mail", Version: "2.0.0", ClassName: "mail.Resolver", ProvidedType: "test.Mail",
 		Requirements: protocol.CredentialRequirements{OAuth: []protocol.OAuthNeed{{Provider: "unknown-provider", Env: "MAIL_TOKEN", Scopes: []string{"mail.read"}}}}})
-	deptest.Profile(t, db, testOrgID, "mail", "ai.rustic.mail", nil, nil)
+	deptest.Profile(t, db, testOrgID, "mail", "com.example.mail", nil, nil)
 	s := NewServer(db, nil, nil, nil, nil, ":0")
 	s.oauthManager = oauth.NewManager(&oauth.ProvidersConfig{})
 	rr := callHandler(t, s.handleUpdateProfileImplementation(), http.MethodPut, "/catalog/dependency-profiles/mail/implementation?organization_id="+testOrgID,
