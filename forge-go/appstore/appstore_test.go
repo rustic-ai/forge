@@ -407,3 +407,17 @@ func TestParseAndResolveDependencies(t *testing.T) {
 		t.Fatal("found a version the store doesn't list")
 	}
 }
+
+func TestAddDependencyVersionListsTheNewestVersionsDetails(t *testing.T) {
+	var catalog Catalog
+	catalog.AddDependencyVersion(CatalogDependency{ID: "com.example.search", Publisher: "Signer", DisplayName: "Old"},
+		CatalogDependencyVersion{Version: "1.1.0"})
+	catalog.AddDependencyVersion(CatalogDependency{ID: "com.example.search", Publisher: "Example", DisplayName: "New"},
+		CatalogDependencyVersion{Version: "1.1.1"})
+	catalog.AddDependencyVersion(CatalogDependency{ID: "com.example.search", Publisher: "Older", DisplayName: "Oldest"},
+		CatalogDependencyVersion{Version: "1.0.0"})
+	dep := catalog.Dependencies[0]
+	if dep.Publisher != "Example" || dep.DisplayName != "New" || dep.Versions[0].Version != "1.1.1" {
+		t.Fatalf("dependency = %+v", dep)
+	}
+}

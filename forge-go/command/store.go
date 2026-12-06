@@ -897,7 +897,7 @@ func exportDependencies(ctx context.Context, w *siteWriter, config *appstore.Con
 				return 0, err
 			}
 			catalog.AddDependencyVersion(appstore.CatalogDependency{
-				ID: pkg.Manifest.ID, Publisher: trust.Publisher,
+				ID: pkg.Manifest.ID, Publisher: dependencyPublisher(pkg.Implementation.Publisher, trust.Publisher),
 				DisplayName: pkg.Implementation.DisplayName, Description: pkg.Implementation.Description,
 			}, appstore.CatalogDependencyVersion{
 				Version: pkg.Manifest.Version, URL: rel, SHA256: digest, Size: int64(len(data)),
@@ -908,4 +908,13 @@ func exportDependencies(ctx context.Context, w *siteWriter, config *appstore.Con
 		}
 	}
 	return count, nil
+}
+
+// dependencyPublisher is the publisher a store lists for an implementation:
+// the one it names, as an app's manifest does, or else the trusted signer's.
+func dependencyPublisher(named, signer string) string {
+	if named = strings.TrimSpace(named); named != "" {
+		return named
+	}
+	return signer
 }

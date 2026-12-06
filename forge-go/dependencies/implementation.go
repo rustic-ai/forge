@@ -29,10 +29,14 @@ const SourceBuiltin = "builtin"
 // implementation.yaml holds in a .rdep package and what each file of
 // --implementations-dir holds.
 type Implementation struct {
-	ID           string `yaml:"id" json:"id"`
-	Version      string `yaml:"version" json:"version"`
-	DisplayName  string `yaml:"display_name" json:"display_name"`
-	Description  string `yaml:"description,omitempty" json:"description,omitempty"`
+	ID          string `yaml:"id" json:"id"`
+	Version     string `yaml:"version" json:"version"`
+	DisplayName string `yaml:"display_name" json:"display_name"`
+	Description string `yaml:"description,omitempty" json:"description,omitempty"`
+	// Publisher is who publishes the implementation, as an app's manifest
+	// names its publisher. A store shows it; trust still comes from the
+	// signature.
+	Publisher    string `yaml:"publisher,omitempty" json:"publisher,omitempty"`
 	ClassName    string `yaml:"class_name" json:"class_name"`
 	ProvidedType string `yaml:"provided_type" json:"provided_type"`
 	// Package is the resolver's Python package, pinned exactly. Empty for a

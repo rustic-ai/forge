@@ -185,6 +185,11 @@ func (c *Catalog) AddDependencyVersion(dep CatalogDependency, version CatalogDep
 			entry := &c.Dependencies[i]
 			entry.Versions = append(entry.Versions, version)
 			sortDependencyVersions(entry.Versions)
+			// The newest version names, describes and publishes the
+			// implementation, whatever order the packages were read in.
+			if entry.Versions[0].Version == version.Version {
+				entry.Publisher, entry.DisplayName, entry.Description = dep.Publisher, dep.DisplayName, dep.Description
+			}
 			return
 		}
 	}

@@ -410,9 +410,10 @@ func TestStoreExportGitHubReleases(t *testing.T) {
 	}
 }
 
-func writeDepPackage(t *testing.T, dir, id string, key ed25519.PrivateKey) string {
+// writeDepPackage packs a dependency; extra is more implementation YAML.
+func writeDepPackage(t *testing.T, dir, id string, key ed25519.PrivateKey, extra ...string) string {
 	t.Helper()
-	pkg, err := dependencies.NewDepPackage([]byte("id: "+id+"\nversion: 1.0.0\ndisplay_name: Search\nclass_name: search.Resolver\nprovided_type: test.Search\npackage: search-resolver==1.0.0\n"), "Example")
+	pkg, err := dependencies.NewDepPackage([]byte("id: "+id+"\nversion: 1.0.0\ndisplay_name: Search\nclass_name: search.Resolver\nprovided_type: test.Search\npackage: search-resolver==1.0.0\n"+strings.Join(extra, "")), "Example")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -466,6 +467,25 @@ func TestStoreExportListsSignedDependencies(t *testing.T) {
 	}
 	if _, err := dependencies.ReadDepPackage([]byte(f.read(t, dep.URL))); err != nil {
 		t.Fatalf("the copied package doesn't read: %v", err)
+	}
+	if got := catalog.Dependencies[0].Publisher; got != "Example Inc" {
+		t.Fatalf("an implementation naming no publisher is listed under its signer's, got %q", got)
+	}
+
+	// One that names its publisher is listed under it, as an app is.
+	writeDepPackage(t, filepath.Join(f.dir, "deps"), "com.example.named", f.key, "publisher: Example Labs\n")
+	if _, err := f.export(t, formatJSON, "signed"); err != nil {
+		t.Fatal(err)
+	}
+	catalog, _, err = appstore.Parse([]byte(f.read(t, "rustic-store.json")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, listed := range catalog.Dependencies {
+		want := map[string]string{"com.example.search": "Example Inc", "com.example.named": "Example Labs"}[listed.ID]
+		if listed.Publisher != want {
+			t.Fatalf("%s publisher = %q, want %q", listed.ID, listed.Publisher, want)
+		}
 	}
 
 	// An unsigned one is refused when signatures are required.
