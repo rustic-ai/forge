@@ -5,6 +5,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/rustic-ai/forge/forge-go/guild/store"
 	"github.com/rustic-ai/forge/forge-go/protocol"
 	"github.com/rustic-ai/forge/forge-go/registry"
 )
@@ -58,12 +59,8 @@ func resolveGuildCredentialRequirements(
 	spec *protocol.GuildSpec,
 	dependencyProfiles map[string][]string,
 	reg *registry.Registry,
-	configPath string,
+	profiles map[string]configuredDependencyProfile,
 ) ([]resolvedAgentCredentialRequirements, error) {
-	profiles, err := loadConfiguredDependencyProfilesFor(configPath, spec.App())
-	if err != nil {
-		return nil, err
-	}
 	resolved := make([]resolvedAgentCredentialRequirements, 0, len(spec.Agents))
 	for index := range spec.Agents {
 		agent := &spec.Agents[index]
@@ -78,15 +75,8 @@ func resolveGuildCredentialRequirements(
 
 // ResolveAgentCredentialRequirements resolves one agent against the supplied
 // Forge registry and dependency profile configuration.
-func ResolveAgentCredentialRequirements(agent *protocol.AgentSpec, dependencyProfiles []string, reg *registry.Registry, configPath string) (protocol.CredentialRequirements, error) {
-	if strings.TrimSpace(configPath) == "" {
-		configPath = dependencyConfigPath()
-	}
-	var app *protocol.AppRef
-	if agent != nil {
-		app = agent.App()
-	}
-	profiles, err := loadConfiguredDependencyProfilesFor(configPath, app)
+func ResolveAgentCredentialRequirements(agent *protocol.AgentSpec, dependencyProfiles []string, reg *registry.Registry, db store.DependencyStore, orgID string) (protocol.CredentialRequirements, error) {
+	profiles, err := newProfileSource(db, orgID).load()
 	if err != nil {
 		return protocol.CredentialRequirements{}, err
 	}

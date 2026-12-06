@@ -16,25 +16,26 @@ import (
 	"time"
 
 	"github.com/rustic-ai/forge/forge-go/app"
-	"github.com/rustic-ai/forge/forge-go/forgepath"
+	"github.com/rustic-ai/forge/forge-go/dependencies"
 	"github.com/rustic-ai/forge/forge-go/protocol"
+	"github.com/rustic-ai/forge/forge-go/registry"
 	"github.com/spf13/cobra"
 )
 
 var (
-	appInitTemplate   string
-	appInitID         string
-	appInitName       string
-	appInitPublisher  string
-	appHostRegistry   string
-	appHostDeps       []string
-	appPackOutput     string
-	appPackNoLock     bool
-	appPackNoLicenses bool
-	appInstallServer  string
-	appInstallJSONOut bool
-	appInstallUser    string
-	appInstallOrg     string
+	appInitTemplate    string
+	appInitID          string
+	appInitName        string
+	appInitPublisher   string
+	appHostRegistry    string
+	appImplementations string
+	appPackOutput      string
+	appPackNoLock      bool
+	appPackNoLicenses  bool
+	appInstallServer   string
+	appInstallJSONOut  bool
+	appInstallUser     string
+	appInstallOrg      string
 )
 
 // AppCmd groups the commands that build and install .rustic app packages.
@@ -88,17 +89,17 @@ var appPackCmd = &cobra.Command{
 		if !report.OK() {
 			return fmt.Errorf("not packed: fix the problems above")
 		}
+		_, _ = fmt.Fprintln(cmd.OutOrStdout(), "  Installing agent environments with uv to read their classes...")
+		result, err := app.Lock(cmd.Context(), pkg, host, app.LockOptions{Licenses: !appPackNoLicenses && !appPackNoLock, Introspect: true})
+		if err != nil {
+			return fmt.Errorf("lock: %w", err)
+		}
+		for _, warning := range result.Warnings {
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  warning: %s\n", warning)
+		}
 		if appPackNoLock {
 			_, _ = fmt.Fprintln(cmd.OutOrStdout(), "  Not locked (--no-lock): agents will resolve their packages at launch.")
 		} else {
-			_, _ = fmt.Fprintln(cmd.OutOrStdout(), "  Locking agent environments with uv...")
-			result, err := app.Lock(cmd.Context(), pkg, host, app.LockOptions{Licenses: !appPackNoLicenses})
-			if err != nil {
-				return fmt.Errorf("lock: %w (use --no-lock to pack without locks)", err)
-			}
-			for _, warning := range result.Warnings {
-				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  warning: %s\n", warning)
-			}
 			if pkg, err = pkg.WithLocks(result); err != nil {
 				return err
 			}
@@ -110,6 +111,14 @@ var appPackCmd = &cobra.Command{
 			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Locked %d agent environment(s); the SBOM lists %d packages (%d provided by the host).\n",
 				len(uniqueValues(result.Set.Environments)), summary.Packages, summary.HostProvided)
 		}
+		var platform map[string]registry.AgentRegistryEntry
+		if host != nil {
+			platform = host.Registry
+		}
+		if pkg, err = pkg.WithIntrospection(result.Read, pkg.Manifest.Needs, platform); err != nil {
+			return fmt.Errorf("read agent classes: %w", err)
+		}
+		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Read needs and catalog entries from %d agent class(es).\n", len(result.Read))
 		data, err := pkg.Pack()
 		if err != nil {
 			return err
@@ -168,12 +177,6 @@ var appInspectCmd = &cobra.Command{
 			_, _ = fmt.Fprintln(out, "  Agents added:")
 			for _, entry := range entries {
 				_, _ = fmt.Fprintf(out, "    %s (%s %s)\n", entry.ClassName, entry.Runtime, valueOr(entry.Package, entry.Image+entry.Executable))
-			}
-		}
-		if profiles, err := pkg.Profiles(); err == nil && len(profiles) > 0 {
-			_, _ = fmt.Fprintln(out, "  Profiles added:")
-			for _, key := range sortedKeys(profiles) {
-				_, _ = fmt.Fprintf(out, "    %s\n", key)
 			}
 		}
 		_, _ = fmt.Fprintln(out, "  Files:")
@@ -269,14 +272,24 @@ func buildApp(cmd *cobra.Command, dir string) (*app.Package, app.Report, *app.Ho
 	if registryPath == "" {
 		registryPath = os.Getenv("FORGE_AGENT_REGISTRY")
 	}
-	deps := appHostDeps
-	if len(deps) == 0 {
-		deps = []string{forgepath.Resolve(forgepath.DependencyConfigFile)}
-		if configured := os.Getenv("FORGE_DEPENDENCY_CONFIG"); configured != "" {
-			deps = append(deps, configured)
+	host, warnings := app.LoadHost(registryPath)
+	implementationsDir := appImplementations
+	if implementationsDir == "" {
+		implementationsDir = os.Getenv("FORGE_IMPLEMENTATIONS_DIR")
+	}
+	if implementationsDir != "" {
+		impls, err := dependencies.LoadDir(implementationsDir)
+		if err != nil {
+			warnings = append(warnings, fmt.Sprintf("dependency implementations %s not read: %v", implementationsDir, err))
+		} else {
+			host.Resolvers = map[string][]app.HostResolver{}
+			for _, impl := range impls {
+				if name := impl.PackageName(); name != "" {
+					host.Resolvers[name] = append(host.Resolvers[name], app.HostResolver{ID: impl.ID, ProvidedType: impl.ProvidedType})
+				}
+			}
 		}
 	}
-	host, warnings := app.LoadHost(registryPath, deps...)
 	for _, warning := range warnings {
 		_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "warning: %s\n", warning)
 	}
@@ -337,10 +350,10 @@ func init() {
 	appInitCmd.Flags().StringVar(&appInitPublisher, "publisher", "", "publisher name")
 	for _, cmd := range []*cobra.Command{appValidateCmd, appPackCmd} {
 		cmd.Flags().StringVar(&appHostRegistry, "registry", "", "host agent registry to check against (default $FORGE_AGENT_REGISTRY)")
-		cmd.Flags().StringArrayVar(&appHostDeps, "dependency-config", nil, "host dependency profiles to check against, highest priority first (default FORGE_HOME's file, then $FORGE_DEPENDENCY_CONFIG)")
+		cmd.Flags().StringVar(&appImplementations, "implementations", "", "folder of dependency implementations whose packages an app may not ship (default $FORGE_IMPLEMENTATIONS_DIR)")
 	}
 	appPackCmd.Flags().StringVarP(&appPackOutput, "output", "o", "", "output file or folder (default <id>-<version>.rustic)")
-	appPackCmd.Flags().BoolVar(&appPackNoLock, "no-lock", false, "don't lock agent packages or write an SBOM (offline builds); agents then resolve packages at launch")
+	appPackCmd.Flags().BoolVar(&appPackNoLock, "no-lock", false, "don't write locks or an SBOM; agents then resolve packages at launch (pack still installs each environment to read its classes)")
 	appPackCmd.Flags().BoolVar(&appPackNoLicenses, "no-licenses", false, "skip installing each environment to read licences; faster, but the SBOM has no licences")
 	appInstallCmd.Flags().StringVar(&appInstallServer, "server", "http://localhost:9090", "Forge server URL")
 	appInstallCmd.Flags().BoolVar(&appInstallJSONOut, "json", false, "print only the server's JSON response")

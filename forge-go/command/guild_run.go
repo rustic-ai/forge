@@ -61,17 +61,23 @@ func runGuildREPL(cmd *cobra.Command, args []string) error {
 	// forgeRoot is already the forge-go directory
 	forgeRepoRoot := filepath.Dir(forgeRoot) // Parent is the repo root
 	config := cli.RuntimeConfig{
-		Backend:          guildBackend,
-		OrgID:            guildOrgID,
-		UserID:           guildUserID,
-		UserName:         guildUserName,
-		ForgeRoot:        forgeRepoRoot,
-		DependencyConfig: filepath.Join(forgeRoot, "conf", "agent-dependencies.yaml"),
-		AgentRegistry:    filepath.Join(forgeRoot, "conf", "forge-agent-registry.yaml"),
-		ForgePythonPath:  filepath.Join(forgeRepoRoot, "forge-python"),
-		SupervisorType:   guildSupervisor,
-		PythonPath:       pythonPath,
-		UVPython:         guildUVPython,
+		Backend:            guildBackend,
+		OrgID:              guildOrgID,
+		UserID:             guildUserID,
+		UserName:           guildUserName,
+		ForgeRoot:          forgeRepoRoot,
+		ImplementationsDir: filepath.Join(forgeRoot, "conf", "implementations"),
+		AgentRegistry:      filepath.Join(forgeRoot, "conf", "forge-agent-registry.yaml"),
+		ForgePythonPath:    filepath.Join(forgeRepoRoot, "forge-python"),
+		SupervisorType:     guildSupervisor,
+		PythonPath:         pythonPath,
+		UVPython:           guildUVPython,
+	}
+	if !guildQuiet {
+		config.OnBinding = func(binding cli.RunBinding) {
+			fmt.Printf("   Bound %s (%s) to %s, profile %s, for this run\n",
+				binding.Need.Key, binding.Need.Type, binding.Implementation, binding.Profile)
+		}
 	}
 
 	if !guildQuiet {

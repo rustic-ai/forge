@@ -66,7 +66,7 @@ func TestLaunchPreparationDeduplicatesEnvironmentsAndPinsAgents(t *testing.T) {
 	registryPath := filepath.Join(dir, "registry.yaml")
 	registryYAML := "entries:\n" +
 		"  - id: manager\n    class_name: " + guild.GuildManagerClassName + "\n    runtime: uvx\n    package: rusticai-forge\n" +
-		"  - id: worker\n    class_name: test.Worker\n    runtime: uvx\n    package: test-worker\n"
+		"  - id: worker\n    class_name: rustic_ai.core.test.Worker\n    runtime: uvx\n    package: test-worker\n"
 	if err := os.WriteFile(registryPath, []byte(registryYAML), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -100,8 +100,8 @@ func TestLaunchPreparationDeduplicatesEnvironmentsAndPinsAgents(t *testing.T) {
 	spec := &protocol.GuildSpec{
 		ID: guildID, Name: "Prepared",
 		Agents: []protocol.AgentSpec{
-			{ID: "worker-1", ClassName: "test.Worker"},
-			{ID: "worker-2", ClassName: "test.Worker"},
+			{ID: "worker-1", ClassName: "rustic_ai.core.test.Worker"},
+			{ID: "worker-2", ClassName: "rustic_ai.core.test.Worker"},
 		},
 	}
 	record, created, err := server.createPreparationRecord(

@@ -30,6 +30,8 @@ type fakeUV struct {
 	block chan struct{}
 	// onFreeze runs before pip freeze answers.
 	onFreeze func()
+	// freeze, when set, is what pip freeze answers.
+	freeze string
 }
 
 func (f *fakeUV) run(_ context.Context, _ string, args, _ []string) ([]byte, error) {
@@ -51,6 +53,9 @@ func (f *fakeUV) run(_ context.Context, _ string, args, _ []string) ([]byte, err
 	case args[0] == "pip" && args[1] == "freeze":
 		if f.onFreeze != nil {
 			f.onFreeze()
+		}
+		if f.freeze != "" {
+			return []byte(f.freeze), nil
 		}
 		return []byte("httpx==0.28.1\nanyio==4.9.0\n"), nil
 	}
@@ -559,5 +564,60 @@ func TestParseLock(t *testing.T) {
 		if _, err := ParseLock([]byte(content)); err == nil {
 			t.Errorf("%s: accepted %q", name, content)
 		}
+	}
+}
+
+func TestEnsureInstallsResolversConstrainedByTheLock(t *testing.T) {
+	lock, fake := setup(t, testLock)
+	lock.Resolvers = []string{"rusticai-litellm==1.5.1"}
+	fake.freeze = "httpx==0.28.1\nanyio==4.9.0\nrusticai-core==1.5.0\n-e file:///src/local\n"
+	dir, err := Ensure(context.Background(), lock, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	constraints, err := os.ReadFile(filepath.Join(dir, installedConstraints))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The platform's installed packages are pinned as well as the lock's.
+	if got := string(constraints); got != "anyio==4.9.0\nhttpx==0.28.1\nrusticai-core==1.5.0\n" {
+		t.Fatalf("constraints = %q", got)
+	}
+	var constrained string
+	for _, call := range fake.joined() {
+		if strings.Contains(call, "rusticai-litellm==1.5.1") {
+			constrained = call
+		}
+	}
+	if !strings.Contains(constrained, " -c ") {
+		t.Fatalf("resolver not installed under the lock's constraints: %q", constrained)
+	}
+
+	// A resolver whose requirements clash with the lock fails the build and
+	// says which packages don't fit.
+	other, fake := setup(t, testLock)
+	other.Resolvers = []string{"rusticai-litellm==1.5.1"}
+	fake.failOn = " -c "
+	_, err = Ensure(context.Background(), other, nil)
+	if err == nil || !strings.Contains(err.Error(), "don't fit the locked packages of ai.example.chat 1.0.0 or the platform") || !errors.Is(err, ErrResolversDontFit) {
+		t.Fatalf("err = %v", err)
+	}
+	if _, statErr := os.Stat(Dir(other)); !os.IsNotExist(statErr) {
+		t.Fatalf("a failed build left its folder: %v", statErr)
+	}
+}
+
+func TestKeyChangesWithResolvers(t *testing.T) {
+	lock, _ := setup(t, testLock)
+	plain := Key(lock)
+	withResolver := *lock
+	withResolver.Resolvers = []string{"rusticai-litellm==1.5.1"}
+	reordered := withResolver
+	reordered.Resolvers = []string{" rusticai-litellm==1.5.1", "rusticai-litellm==1.5.1"}
+	if Key(&withResolver) == plain {
+		t.Fatal("an environment with resolver packages shares the key of one without")
+	}
+	if Key(&reordered) != Key(&withResolver) {
+		t.Fatal("the same resolver set gives different keys")
 	}
 }

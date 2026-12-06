@@ -29,7 +29,7 @@ func registerCatalogRoutes(mux *http.ServeMux, s store.Store, pusher protocol.Co
 	mux.HandleFunc("GET /catalog/blueprints", handleListBlueprints(s))
 	mux.HandleFunc("GET /catalog/blueprints/{id}", handleGetBlueprint(s))
 	mux.HandleFunc("GET /catalog/blueprints/{blueprint_id}/dependencies", handleGetBlueprintDependencies(s))
-	mux.HandleFunc("GET /catalog/dependencies", handleListConfiguredDependencies())
+	mux.HandleFunc("GET /catalog/dependencies", handleListConfiguredDependencies(s, requestOrgID))
 	mux.HandleFunc("GET /catalog/users/{user_id}/blueprints/accessible", handleGetAccessibleBlueprints(s))
 	mux.HandleFunc("GET /catalog/organizations/{org_id}/blueprints/owned", handleGetOrganizationOwnedBlueprints(s))
 	mux.HandleFunc("GET /catalog/users/{user_id}/blueprints/owned", handleGetUserOwnedBlueprints(s))
@@ -105,7 +105,7 @@ func handleCreateBlueprint(s store.Store) http.HandlerFunc {
 			return
 		}
 
-		if err := validateBlueprintSpecForCreate(req.Spec, s); err != nil {
+		if err := validateBlueprintSpecForCreate(req.Spec, s, nil); err != nil {
 			ReplyError(w, http.StatusUnprocessableEntity, err.Error())
 			return
 		}
@@ -165,7 +165,10 @@ func handleCreateBlueprint(s store.Store) http.HandlerFunc {
 	}
 }
 
-func validateBlueprintSpecForCreate(spec map[string]interface{}, s store.Store) error {
+// validateBlueprintSpecForCreate checks a blueprint before it is stored.
+// appRef is the installed app version it comes from, whose own agent
+// classes it may use; nil for a blueprint made in the host.
+func validateBlueprintSpecForCreate(spec map[string]interface{}, s store.Store, appRef *protocol.AppRef) error {
 	_, hasCfgSchema := spec["configuration_schema"]
 	_, hasCfg := spec["configuration"]
 	if hasCfgSchema && !hasCfg {
@@ -217,7 +220,7 @@ func validateBlueprintSpecForCreate(spec map[string]interface{}, s store.Store) 
 		if className == "" {
 			return errors.New("agent class_name is required")
 		}
-		if _, err := s.GetAgentByClassName(className); err != nil {
+		if _, err := catalogAgentFor(s, appRef, className); err != nil {
 			return fmt.Errorf("agent not found for class_name: %s", className)
 		}
 		if depMap, ok := agent["dependency_map"].(map[string]interface{}); ok {
@@ -233,9 +236,10 @@ func validateBlueprintSpecForCreate(spec map[string]interface{}, s store.Store) 
 		}
 	}
 
-	if err := validateBlueprintDependencyAnnotations(
+	if err := validateBlueprintDependencyAnnotationsFor(
 		s,
 		&store.Blueprint{Spec: store.JSONB(spec)},
+		appRef,
 	); err != nil {
 		return fmt.Errorf("invalid blueprint dependency input: %w", err)
 	}
@@ -321,7 +325,7 @@ func handleGetBlueprintDependencies(s store.Store) http.HandlerFunc {
 			return
 		}
 
-		summaries, err := resolveBlueprintDependencies(s, bp, dependencyConfigPath())
+		summaries, err := resolveBlueprintDependencies(s, bp, newProfileSource(s, requestOrgID(r)))
 		if err != nil {
 			ReplyError(w, http.StatusInternalServerError, "failed to resolve blueprint dependencies: "+err.Error())
 			return
@@ -939,7 +943,11 @@ func handleGetCatalogAgents(s store.Store) http.HandlerFunc {
 func handleGetCatalogAgentByClassName(s store.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		className := r.PathValue("class_name")
-		agent, err := s.GetAgentByClassName(className)
+		var appRef *protocol.AppRef
+		if appID := strings.TrimSpace(r.URL.Query().Get("app_id")); appID != "" {
+			appRef = &protocol.AppRef{ID: appID, Version: strings.TrimSpace(r.URL.Query().Get("app_version"))}
+		}
+		agent, err := catalogAgentFor(s, appRef, className)
 		if err != nil {
 			ReplyError(w, http.StatusNotFound, "agent not found")
 			return
@@ -962,7 +970,9 @@ func handleGetCatalogAgentDependenciesByClassName(s store.Store) http.HandlerFun
 	}
 }
 
-func handleListConfiguredDependencies() http.HandlerFunc {
+// handleListConfiguredDependencies lists an organization's profiles; orgOf
+// says which organization a request is for.
+func handleListConfiguredDependencies(s store.Store, orgOf func(*http.Request) string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		providedType := strings.TrimSpace(r.PathValue("provided_type"))
 		if providedType == "" {
@@ -980,7 +990,7 @@ func handleListConfiguredDependencies() http.HandlerFunc {
 		}
 
 		deps, err := safeConfiguredDependencyEntries(
-			dependencyConfigPath(), providedType, strings.TrimSpace(r.URL.Query().Get("capability")), includeUnavailable,
+			newProfileSource(s, orgOf(r)), providedType, strings.TrimSpace(r.URL.Query().Get("capability")), includeUnavailable,
 		)
 		if err != nil {
 			ReplyError(w, http.StatusInternalServerError, "failed to load configured dependencies: "+err.Error())
@@ -991,7 +1001,7 @@ func handleListConfiguredDependencies() http.HandlerFunc {
 	}
 }
 
-func resolveBlueprintDependencies(s store.Store, bp *store.Blueprint, configPath string) ([]BlueprintAgentDependencySummary, error) {
+func resolveBlueprintDependencies(s store.Store, bp *store.Blueprint, source profileSource) ([]BlueprintAgentDependencySummary, error) {
 	specBytes, err := json.Marshal(bp.Spec)
 	if err != nil {
 		return nil, fmt.Errorf("marshal blueprint spec: %w", err)
@@ -1002,7 +1012,7 @@ func resolveBlueprintDependencies(s store.Store, bp *store.Blueprint, configPath
 		return nil, fmt.Errorf("parse blueprint spec: %w", err)
 	}
 
-	configuredDeps, err := loadConfiguredDependencyEntries(configPath, "")
+	configuredDeps, err := loadConfiguredDependencyEntries(source, "")
 	if err != nil {
 		return nil, err
 	}
@@ -1023,7 +1033,7 @@ func resolveBlueprintDependencies(s store.Store, bp *store.Blueprint, configPath
 			Dependencies:       []BlueprintAgentDependencyEntry{},
 		}
 
-		entry, err := s.GetAgentByClassName(agent.ClassName)
+		entry, err := catalogAgentFor(s, blueprintAppRef(s, bp), agent.ClassName)
 		catalogDependencyKeys := map[string]bool{}
 		if err == nil {
 			resp := catalogAgentToResponse(entry)
@@ -1088,8 +1098,8 @@ func blueprintDependencyBindingKey(agentID string, dep AgentDependencyEntry) str
 	return "agent:" + agentID + ":" + dep.DependencyKey
 }
 
-func loadConfiguredDependencyEntries(configPath, providedType string) ([]ConfiguredDependencyEntry, error) {
-	return safeConfiguredDependencyEntries(configPath, providedType, "", false)
+func loadConfiguredDependencyEntries(source profileSource, providedType string) ([]ConfiguredDependencyEntry, error) {
+	return safeConfiguredDependencyEntries(source, providedType, "", false)
 }
 
 func catalogAgentToResponse(a *store.CatalogAgentEntry) AgentEntryResponse {
@@ -1303,7 +1313,7 @@ func handleLaunchGuildFromBlueprint(server *Server) http.HandlerFunc {
 		if server.controlPusher != nil {
 			model, err = guild.BootstrapWithDependencyProfiles(
 				r.Context(), server.store, server.controlPusher, nil, launch.Spec,
-				req.OrgID, req.UserID, dependencyConfigPath(), launch.DependencyProfiles,
+				req.OrgID, req.UserID, launch.DependencyProfiles,
 			)
 			if err != nil {
 				ReplyError(w, http.StatusInternalServerError, "failed to create guild: "+err.Error())

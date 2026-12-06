@@ -198,26 +198,84 @@ func TestReadDirMatchesPackage(t *testing.T) {
 	}
 }
 
-func TestCheckFindsConflictsAndLiteralSecrets(t *testing.T) {
+func TestCheckAppliesSchemaTwoRules(t *testing.T) {
 	manifest := Manifest{Schema: SchemaVersion, ID: "com.example.check", Version: "1.0.0", Listing: Listing{Name: "Check"}}
 	blueprint := BlueprintDoc{Name: "Check", Spec: map[string]interface{}{
-		"agents": []interface{}{map[string]interface{}{"class_name": "x.Agent"}},
+		"dependency_map": map[string]interface{}{"llm": map[string]interface{}{"class_name": "r.Resolver"}},
+		"agents": []interface{}{
+			map[string]interface{}{"name": "Mine", "class_name": "x.Agent"},
+			map[string]interface{}{"name": "Missing", "class_name": "x.Missing"},
+			map[string]interface{}{"name": "Proxy", "class_name": "rustic_ai.core.agents.utils.user_proxy_agent.UserProxyAgent"},
+		},
 	}}
 	pkg, err := NewPackage(manifest, blueprint, map[string][]byte{
-		RegistryFile: []byte("entries:\n  - id: A\n    class_name: x.Agent\n    runtime: uvx\n    package: mine\n"),
-		ProfilesFile: []byte("llm_x:\n  class_name: r.Resolver\n  provided_type: r.LLM\n  properties:\n    api_key: sk-abcdefghijklmnopqrstuvwxyz\n"),
+		RegistryFile: []byte(`entries:
+  - id: A
+    class_name: x.Agent
+    runtime: uvx
+    package: mine
+    with_dependencies: [rusticai-litellm==1.0.0, rusticai-core]
+    needs:
+      - {key: llm, type: r.LLM, scopes: [agent]}
+  - id: P
+    class_name: rustic_ai.forge.agents.Replaced
+    runtime: uvx
+    package: theirs
+  - id: S
+    class_name: x.Search
+    runtime: uvx
+    package: rusticai-litellm==1.0.0
+`),
+		ProfilesFile: []byte("llm_x:\n  class_name: r.Resolver\n  provided_type: r.LLM\n"),
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	host, _ := LoadHost("")
-	host.Registry = map[string]registry.AgentRegistryEntry{"x.Agent": {ID: "A", ClassName: "x.Agent", Runtime: "uvx", Package: "theirs"}}
-	report := Check(pkg, host)
-	if len(report.Conflicts) != 1 || report.Conflicts[0].Name != "x.Agent" {
-		t.Fatalf("expected an agent conflict: %+v", report.Conflicts)
+	host := &Host{
+		Registry: map[string]registry.AgentRegistryEntry{
+			"x.Agent": {ID: "A", ClassName: "x.Agent", Runtime: "uvx", Package: "theirs"},
+			"rustic_ai.core.agents.utils.user_proxy_agent.UserProxyAgent": {ID: "U", ClassName: "rustic_ai.core.agents.utils.user_proxy_agent.UserProxyAgent", Runtime: "uvx", Package: "rusticai-core"},
+		},
+		Resolvers: map[string][]HostResolver{"rusticai-litellm": {{ID: "ai.rustic.litellm", ProvidedType: "r.LLM"}}},
 	}
-	if len(report.Errors) == 0 || !strings.Contains(strings.Join(report.Errors, " "), "api_key") {
-		t.Fatalf("expected a literal secret error: %+v", report.Errors)
+	report := Check(pkg, host)
+	// An app's own class may differ from a host entry; a platform class may not be replaced.
+	if len(report.Conflicts) != 1 || report.Conflicts[0].Name != "rustic_ai.forge.agents.Replaced" {
+		t.Fatalf("conflicts = %+v", report.Conflicts)
+	}
+	errors := strings.Join(report.Errors, "\n")
+	for _, want := range []string{
+		"rusticai-core, a platform package",
+		"profiles.yaml is no longer packaged",
+		"the blueprint binds dependencies",
+		"agent class x.Missing has no entry",
+		"x.Agent lists rusticai-litellm in with_dependencies, the package of dependency implementation ai.rustic.litellm, which provides r.LLM that it needs",
+	} {
+		if !strings.Contains(errors, want) {
+			t.Errorf("errors miss %q:\n%s", want, errors)
+		}
+	}
+	if strings.Contains(errors, "x.Search") {
+		t.Errorf("an agent whose own package holds a resolver is fine:\n%s", errors)
+	}
+	if strings.Contains(errors, "UserProxyAgent") {
+		t.Errorf("a platform class from the host registry is fine:\n%s", errors)
+	}
+}
+
+func TestResolverPackageIsRefusedOnlyForANeedItProvides(t *testing.T) {
+	resolvers := map[string][]HostResolver{"rusticai-pandas-analyst": {{ID: "ai.rustic.pandas", ProvidedType: "p.DataAnalyzer"}}}
+	entry := registry.AgentRegistryEntry{ClassName: "x.ReAct", Package: "x-react", WithDependencies: []string{"rusticai-pandas-analyst==1.0.0"}}
+
+	// Its plugins import the package; it needs no data analyzer.
+	problems, notes := entryPackageProblems(entry, []string{"r.LLM"}, resolvers)
+	if len(problems) != 0 || len(notes) != 1 || !strings.Contains(notes[0], "ai.rustic.pandas") {
+		t.Fatalf("problems = %v, notes = %v", problems, notes)
+	}
+	// Needing the type it provides, the app would bring its own resolver.
+	problems, _ = entryPackageProblems(entry, []string{"r.LLM", "p.DataAnalyzer"}, resolvers)
+	if len(problems) != 1 || !strings.Contains(problems[0], "provides p.DataAnalyzer") {
+		t.Fatalf("problems = %v", problems)
 	}
 }
 

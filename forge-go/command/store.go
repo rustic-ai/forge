@@ -48,7 +48,6 @@ var (
 	storeExportDomain   bool
 	storeExportRequire  string
 	storeExportRegistry string
-	storeExportDeps     []string
 )
 
 // StoreCmd groups the app store commands.
@@ -69,14 +68,16 @@ var storeExportCmd = &cobra.Command{
   _apps/<id>.md, _data/store.json  pages and data for the Jekyll theme
                                    (--format jekyll, the default)
   apps/<id>.json                 the same data as JSON (--format json)
+  dependencies/<id>-<version>.rdep  the dependency implementations store.yaml
+                                    lists under dependencies:
 
 Files it wrote on an earlier run and no longer writes are removed; it never
 touches other files. Set GITHUB_TOKEN to raise GitHub's rate limit.`,
 	Args: cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, _ []string) error {
 		host := &app.Host{}
-		if storeExportRegistry != "" || len(storeExportDeps) > 0 {
-			loaded, warnings := app.LoadHost(storeExportRegistry, storeExportDeps...)
+		if storeExportRegistry != "" {
+			loaded, warnings := app.LoadHost(storeExportRegistry)
 			for _, warning := range warnings {
 				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "warning: %s\n", warning)
 			}
@@ -105,7 +106,6 @@ func init() {
 	storeExportCmd.Flags().BoolVar(&storeExportDomain, "domain-check", false, "also check publishers' /.well-known/rustic-publisher.json")
 	storeExportCmd.Flags().StringVar(&storeExportRequire, "require", requireNone, "fail unless every package is at least: none, signed or verified")
 	storeExportCmd.Flags().StringVar(&storeExportRegistry, "registry", "", "host agent registry, to describe agents the apps take from the host")
-	storeExportCmd.Flags().StringArrayVar(&storeExportDeps, "dependency-config", nil, "host dependency profiles, highest priority first")
 	storeExportCmd.SilenceUsage = true
 	StoreCmd.AddCommand(storeExportCmd)
 	RootCmd.AddCommand(StoreCmd)
@@ -393,6 +393,11 @@ func exportStore(ctx context.Context, opts storeExportOptions) error {
 		return strings.ToLower(site.Apps[i].Name) < strings.ToLower(site.Apps[j].Name)
 	})
 
+	dependencyCount, err := exportDependencies(ctx, w, config, baseDir, evaluator, require, &catalog)
+	if err != nil {
+		return err
+	}
+
 	catalogJSON, err := json.MarshalIndent(catalog, "", "  ")
 	if err != nil {
 		return err
@@ -418,6 +423,9 @@ func exportStore(ctx context.Context, opts storeExportOptions) error {
 		return err
 	}
 	_, _ = fmt.Fprintf(opts.Out, "Exported %d app(s), %d version(s) to %s", len(ids), versionCount, outDir)
+	if dependencyCount > 0 {
+		_, _ = fmt.Fprintf(opts.Out, " and %d dependency implementation(s)", dependencyCount)
+	}
 	if len(left) > 0 {
 		_, _ = fmt.Fprintf(opts.Out, " (left out %d unlisted app(s))", len(left))
 	}
@@ -798,4 +806,67 @@ func removeEmptyParents(root, dir string) {
 		}
 		dir = filepath.Dir(dir)
 	}
+}
+
+// exportDependencies copies the .rdep packages store.yaml lists into
+// dependencies/ and adds them to the catalog. Each must read, and meet the
+// export's --require.
+func exportDependencies(ctx context.Context, w *siteWriter, config *appstore.Config, baseDir string, evaluator *signing.Evaluator, require string, catalog *appstore.Catalog) (int, error) {
+	seen := map[string]string{}
+	count := 0
+	for _, pattern := range config.Dependencies {
+		matches, err := filepath.Glob(filepath.Join(baseDir, filepath.FromSlash(pattern)))
+		if err != nil {
+			return 0, fmt.Errorf("dependencies: %w", err)
+		}
+		if len(matches) == 0 {
+			return 0, fmt.Errorf("dependencies: %s matches no file", pattern)
+		}
+		sort.Strings(matches)
+		for _, file := range matches {
+			data, err := os.ReadFile(file)
+			if err != nil {
+				return 0, err
+			}
+			pkg, err := readDepPackage(data)
+			if err != nil {
+				return 0, fmt.Errorf("%s: %w", file, err)
+			}
+			manifest, err := pkg.ManifestJSON()
+			if err != nil {
+				return 0, err
+			}
+			trust := evaluator.Evaluate(ctx, pkg.Manifest.ID, manifest, pkg.Signatures(), nil)
+			if err := checkRequirement(trust, require); err != nil {
+				return 0, fmt.Errorf("%s (%s %s): %w", file, pkg.Manifest.ID, pkg.Manifest.Version, err)
+			}
+			sum := sha256.Sum256(data)
+			digest := hex.EncodeToString(sum[:])
+			key := pkg.Manifest.ID + "@" + pkg.Manifest.Version
+			if previous, ok := seen[key]; ok {
+				if previous != digest {
+					return 0, fmt.Errorf("two different packages are both dependency %s; a version must not change once published", key)
+				}
+				continue
+			}
+			seen[key] = digest
+			rel := path.Join("dependencies", pkg.FileName())
+			if path.Dir(rel) != "dependencies" {
+				return 0, fmt.Errorf("%s: refusing to write %s outside dependencies/", file, pkg.FileName())
+			}
+			if err := w.write(rel, data); err != nil {
+				return 0, err
+			}
+			catalog.AddDependencyVersion(appstore.CatalogDependency{
+				ID: pkg.Manifest.ID, Publisher: trust.Publisher,
+				DisplayName: pkg.Implementation.DisplayName, Description: pkg.Implementation.Description,
+			}, appstore.CatalogDependencyVersion{
+				Version: pkg.Manifest.Version, URL: rel, SHA256: digest, Size: int64(len(data)),
+				ProvidedType: pkg.Manifest.ProvidedType, Capabilities: append([]string(nil), pkg.Implementation.Capabilities...),
+				SignedBy: catalogSigners(trust),
+			})
+			count++
+		}
+	}
+	return count, nil
 }

@@ -9,6 +9,8 @@ import (
 	"github.com/alicebob/miniredis/v2"
 	"github.com/redis/go-redis/v9"
 	"github.com/rustic-ai/forge/forge-go/control"
+	"github.com/rustic-ai/forge/forge-go/dependencies"
+	"github.com/rustic-ai/forge/forge-go/dependencies/deptest"
 	"github.com/rustic-ai/forge/forge-go/guild/store"
 	"github.com/rustic-ai/forge/forge-go/protocol"
 )
@@ -28,6 +30,15 @@ func registerBootstrapAgentFixtures(t *testing.T, db store.Store, spec *protocol
 			t.Fatalf("register agent fixture %q: %v", agent.ClassName, err)
 		}
 	}
+}
+
+// seedAgentBinding stores an organization profile whose spec is dep: an
+// agent's dependency_map holds only bindings Forge made from a profile.
+func seedAgentBinding(t *testing.T, db store.Store, orgID, profileID string, dep protocol.DependencySpec) {
+	t.Helper()
+	implID := "test.dep." + profileID
+	deptest.Implementation(t, db, dependencies.Implementation{ID: implID, ClassName: dep.ClassName, ProvidedType: dep.ProvidedType})
+	deptest.Profile(t, db, orgID, profileID, implID, dep.Properties, nil)
 }
 
 func TestBootstrap_Flow_PersistsRoutesAndEnqueuesSpawn(t *testing.T) {
@@ -85,7 +96,7 @@ func TestBootstrap_Flow_PersistsRoutesAndEnqueuesSpawn(t *testing.T) {
 	}
 
 	registerBootstrapAgentFixtures(t, db, spec)
-	_, err = Bootstrap(ctx, db, control.NewRedisControlTransport(rdb), nil, spec, "org-bootstrap", "user-bootstrap", filepath.Join(t.TempDir(), "missing-agent-deps.yaml"))
+	_, err = Bootstrap(ctx, db, control.NewRedisControlTransport(rdb), nil, spec, "org-bootstrap", "user-bootstrap")
 	if err != nil {
 		t.Fatalf("bootstrap: %v", err)
 	}
@@ -187,7 +198,7 @@ func TestBootstrap_Flow_NormalizesSpawnedGuildSpecIDs(t *testing.T) {
 	}
 
 	registerBootstrapAgentFixtures(t, db, spec)
-	guildModel, err := Bootstrap(ctx, db, control.NewRedisControlTransport(rdb), nil, spec, "org-bootstrap", "user-bootstrap", filepath.Join(t.TempDir(), "missing-agent-deps.yaml"))
+	guildModel, err := Bootstrap(ctx, db, control.NewRedisControlTransport(rdb), nil, spec, "org-bootstrap", "user-bootstrap")
 	if err != nil {
 		t.Fatalf("bootstrap: %v", err)
 	}
@@ -292,8 +303,9 @@ func TestBootstrap_Flow_PersistsResolvedFilesystemPathBase(t *testing.T) {
 		},
 	}
 
+	seedAgentBinding(t, db, "org-bootstrap", "bootstrap-fs-guild-private", spec.Agents[0].DependencyMap["filesystem"])
 	registerBootstrapAgentFixtures(t, db, spec)
-	_, err = Bootstrap(ctx, db, control.NewRedisControlTransport(rdb), nil, spec, "org-bootstrap", "user-bootstrap", filepath.Join(t.TempDir(), "missing-agent-deps.yaml"))
+	_, err = Bootstrap(ctx, db, control.NewRedisControlTransport(rdb), nil, spec, "org-bootstrap", "user-bootstrap")
 	if err != nil {
 		t.Fatalf("bootstrap: %v", err)
 	}
@@ -420,8 +432,9 @@ func TestBootstrap_Flow_PersistsResolvedS3FilesystemPathBase(t *testing.T) {
 		},
 	}
 
+	seedAgentBinding(t, db, "org-bootstrap", "bootstrap-s3-guild-private", spec.Agents[0].DependencyMap["filesystem"])
 	registerBootstrapAgentFixtures(t, db, spec)
-	_, err = Bootstrap(ctx, db, control.NewRedisControlTransport(rdb), nil, spec, "org-bootstrap", "user-bootstrap", filepath.Join(t.TempDir(), "missing-agent-deps.yaml"))
+	_, err = Bootstrap(ctx, db, control.NewRedisControlTransport(rdb), nil, spec, "org-bootstrap", "user-bootstrap")
 	if err != nil {
 		t.Fatalf("bootstrap: %v", err)
 	}
@@ -543,7 +556,7 @@ func TestBootstrap_Flow_PersistsForgeExtraDeps(t *testing.T) {
 				ID:             "extra-deps-guild#analyst",
 				Name:           "Analyst",
 				Description:    "Owns a plugin package",
-				ClassName:      "rustic_ai.llm_agent.react.react_agent.ReActAgent",
+				ClassName:      "rustic_ai.core.agents.planners.todolist_agent.TodoListAgent",
 				ForgeExtraDeps: []string{"rusticai-pandas-analyst"},
 			},
 			{
@@ -556,8 +569,7 @@ func TestBootstrap_Flow_PersistsForgeExtraDeps(t *testing.T) {
 	}
 
 	registerBootstrapAgentFixtures(t, db, spec)
-	if _, err := Bootstrap(ctx, db, control.NewRedisControlTransport(rdb), nil, spec, "org-extra-deps", "user-extra-deps",
-		filepath.Join(t.TempDir(), "missing-agent-deps.yaml")); err != nil {
+	if _, err := Bootstrap(ctx, db, control.NewRedisControlTransport(rdb), nil, spec, "org-extra-deps", "user-extra-deps"); err != nil {
 		t.Fatalf("bootstrap: %v", err)
 	}
 
@@ -633,7 +645,7 @@ func TestBootstrap_Flow_KeepsSpecOrderAndSpecData(t *testing.T) {
 	}
 
 	registerBootstrapAgentFixtures(t, db, spec)
-	if _, err := Bootstrap(ctx, db, control.NewRedisControlTransport(rdb), nil, spec, "org-bootstrap", "user-bootstrap", filepath.Join(t.TempDir(), "missing-agent-deps.yaml")); err != nil {
+	if _, err := Bootstrap(ctx, db, control.NewRedisControlTransport(rdb), nil, spec, "org-bootstrap", "user-bootstrap"); err != nil {
 		t.Fatalf("bootstrap: %v", err)
 	}
 
@@ -699,7 +711,7 @@ func TestBootstrap_Flow_StaticGuildIDOverridesSpecID(t *testing.T) {
 	}
 
 	registerBootstrapAgentFixtures(t, db, spec)
-	guildModel, err := Bootstrap(ctx, db, control.NewRedisControlTransport(rdb), nil, spec, "org-bootstrap", "user-bootstrap", filepath.Join(t.TempDir(), "missing-agent-deps.yaml"))
+	guildModel, err := Bootstrap(ctx, db, control.NewRedisControlTransport(rdb), nil, spec, "org-bootstrap", "user-bootstrap")
 	if err != nil {
 		t.Fatalf("bootstrap: %v", err)
 	}

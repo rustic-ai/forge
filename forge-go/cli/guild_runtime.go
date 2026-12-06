@@ -33,19 +33,21 @@ const agentStatusKVBucket = "agent-status"
 
 // RuntimeConfig holds configuration for the guild runtime
 type RuntimeConfig struct {
-	Backend          string // "redis" or "nats"
-	OrgID            string // Organization ID
-	UserID           string // User ID for sending messages
-	UserName         string // User name for sending messages
-	ForgeHome        string // Forge home directory (optional)
-	ForgeRoot        string // Forge repository root
-	DependencyConfig string // Path to dependency config
-	AgentRegistry    string // Path to agent registry
-	ForgePythonPath  string // Path to forge-python package
-	NATSUrl          string // NATS server URL (if using NATS backend)
-	SupervisorType   string // "process", "docker", or "bubblewrap"
-	PythonPath       string // Path to Python executable (optional, will auto-detect)
-	UVPython         string // Interpreter to pin uv/uvx to for agents (e.g. "3.13"); empty uses registry.DefaultUVPython
+	Backend            string // "redis" or "nats"
+	OrgID              string // Organization ID
+	UserID             string // User ID for sending messages
+	UserName           string // User name for sending messages
+	ForgeHome          string // Forge home directory (optional)
+	ForgeRoot          string // Forge repository root
+	ImplementationsDir string // Folder of built-in dependency implementations
+	AgentRegistry      string // Path to agent registry
+	ForgePythonPath    string // Path to forge-python package
+	NATSUrl            string // NATS server URL (if using NATS backend)
+	SupervisorType     string // "process", "docker", or "bubblewrap"
+	PythonPath         string // Path to Python executable (optional, will auto-detect)
+	UVPython           string // Interpreter to pin uv/uvx to for agents (e.g. "3.13"); empty uses registry.DefaultUVPython
+	// OnBinding is told each dependency the run binds itself; nil to say nothing.
+	OnBinding func(RunBinding)
 }
 
 // GuildRuntime manages an embedded forge runtime for running guilds
@@ -165,7 +167,7 @@ func (r *GuildRuntime) Start() error {
 		"--db", "sqlite:///" + r.dbPath,
 		"--backend", backend,
 		"--data-dir", r.dataDir,
-		"--dependency-config", r.config.DependencyConfig,
+		"--implementations-dir", r.config.ImplementationsDir,
 		"--with-client",
 		"--client-node-id", "cli-node",
 		"--client-metrics-addr", "127.0.0.1:0",
@@ -382,8 +384,22 @@ func (r *GuildRuntime) LoadGuild(specPath string) (*protocol.GuildSpec, error) {
 	return spec, nil
 }
 
-// LaunchGuild launches a guild from a spec
+// LaunchGuild launches a guild from a spec. Needs nobody has bound are
+// bound for this run from the built-in implementations (see
+// PlanRunBindings), and what was chosen is reported through OnBinding.
 func (r *GuildRuntime) LaunchGuild(spec *protocol.GuildSpec) (string, error) {
+	plan, err := r.bindNeedsForRun(spec, nil)
+	if err != nil {
+		return "", fmt.Errorf("failed to bind the guild's dependencies: %w", err)
+	}
+	for _, binding := range plan {
+		if r.config.OnBinding != nil {
+			r.config.OnBinding(binding)
+		}
+		slog.Info("bound a dependency for this run", "key", binding.Need.Key, "type", binding.Need.Type,
+			"implementation", binding.Implementation, "profile", binding.Profile)
+	}
+
 	// Create blueprint in catalog
 	blueprintResp, err := r.createBlueprint(spec)
 	if err != nil {
@@ -800,12 +816,22 @@ func (r *GuildRuntime) launchFromBlueprint(blueprintID, guildName string) (strin
 }
 
 func (r *GuildRuntime) postJSON(url string, payload, result any) error {
-	data, err := json.Marshal(payload)
-	if err != nil {
-		return err
+	return r.doJSON(http.MethodPost, url, payload, result)
+}
+
+// doJSON sends payload (nil for none) as JSON and decodes the answer into
+// result (nil to ignore it).
+func (r *GuildRuntime) doJSON(method, url string, payload, result any) error {
+	var body io.Reader
+	if payload != nil {
+		data, err := json.Marshal(payload)
+		if err != nil {
+			return err
+		}
+		body = bytes.NewReader(data)
 	}
 
-	req, err := http.NewRequest(http.MethodPost, url, bytes.NewReader(data))
+	req, err := http.NewRequest(method, url, body)
 	if err != nil {
 		return err
 	}
@@ -820,17 +846,17 @@ func (r *GuildRuntime) postJSON(url string, payload, result any) error {
 		_ = resp.Body.Close()
 	}()
 
-	body, err := io.ReadAll(resp.Body)
+	answer, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return err
 	}
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("HTTP %d: %s", resp.StatusCode, string(body))
+		return fmt.Errorf("HTTP %d: %s", resp.StatusCode, string(answer))
 	}
 
 	if result != nil {
-		return json.Unmarshal(body, result)
+		return json.Unmarshal(answer, result)
 	}
 	return nil
 }

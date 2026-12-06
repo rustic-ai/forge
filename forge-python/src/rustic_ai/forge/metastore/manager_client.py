@@ -78,9 +78,20 @@ class ManagerMetastoreClient:
         gid = quote(guild_id, safe="")
         return self._request("GET", f"/manager/guilds/{gid}/spec")
 
-    def get_catalog_agent(self, class_name: str) -> dict[str, Any]:
+    def get_catalog_agent(
+        self,
+        class_name: str,
+        app_id: Optional[str] = None,
+        app_version: Optional[str] = None,
+    ) -> dict[str, Any]:
+        """The catalog entry for ``class_name``. An app's own agent classes are
+        catalogued per app version, so they are found only with the app's id and
+        version."""
         encoded_class_name = quote(class_name, safe="")
-        return self._request("GET", f"/catalog/agents/{encoded_class_name}")
+        path = f"/catalog/agents/{encoded_class_name}"
+        if app_id and app_version:
+            path += f"?app_id={quote(app_id, safe='')}&app_version={quote(app_version, safe='')}"
+        return self._request("GET", path)
 
     def update_guild_status(self, guild_id: str, status: GuildStatus) -> dict[str, Any]:
         gid = quote(guild_id, safe="")

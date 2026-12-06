@@ -1,0 +1,101 @@
+package api
+
+import (
+	"errors"
+	"fmt"
+	"net/http"
+	"reflect"
+	"sort"
+
+	"github.com/rustic-ai/forge/forge-go/dependencies"
+	"github.com/rustic-ai/forge/forge-go/guild"
+	"github.com/rustic-ai/forge/forge-go/guild/store"
+	"github.com/rustic-ai/forge/forge-go/protocol"
+	"github.com/rustic-ai/forge/forge-go/registry"
+)
+
+// prepareAddedAgent readies an agent the guild manager adds to a running
+// guild: it pins the agent to the guild's app version and that version's
+// lock for its class, refuses a class the app doesn't define, and binds the
+// agent's needs (launch profiles, then app, then organization defaults). It
+// returns the profiles bound to the agent, which its credentials follow.
+func (s *Server) prepareAddedAgent(guildModel *store.GuildModel, agent *protocol.AgentSpec, launchProfiles []string) ([]string, int, error) {
+	if status, err := s.pinAddedAgent(guildModel, agent); err != nil {
+		return nil, status, err
+	}
+	guildSpec := store.ToGuildSpec(guildModel)
+	plan, err := guild.AgentBindingPlan(agent, guildSpec, s.store, guildModel.OrganizationID, launchProfiles)
+	if err != nil {
+		return nil, http.StatusUnprocessableEntity, err
+	}
+	if err := plan.Error(); err != nil {
+		return nil, http.StatusUnprocessableEntity, err
+	}
+	plan.ApplyToAgent(agent, guildSpec.DependencyMap)
+	dependencies.AddAgentResolverPackages(agent, plan.PackagesByAgent()[agent.ID])
+	bound := plan.ProfilesByAgent()[agent.ID]
+	sort.Strings(bound)
+	return bound, http.StatusOK, nil
+}
+
+// pinAddedAgent sets an added agent's app and lock from the guild's app
+// record, never from the caller: the caller's forge_app and forge_lock are
+// refused when they say something else. A non-platform class must be one
+// the app version defines.
+func (s *Server) pinAddedAgent(guildModel *store.GuildModel, agent *protocol.AgentSpec) (int, error) {
+	appRef := guildAppRef(guildModel, agent.ID)
+	var lock *protocol.AgentLock
+	if appRef != nil && !registry.IsPlatformClass(agent.ClassName) {
+		if _, err := s.store.GetAppAgentEntry(appRef.ID, appRef.Version, agent.ClassName); err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				return http.StatusUnprocessableEntity, fmt.Errorf("agent class %s is not one of app %s %s's agents", agent.ClassName, appRef.ID, appRef.Version)
+			}
+			return http.StatusInternalServerError, fmt.Errorf("failed to read app %s %s's agents", appRef.ID, appRef.Version)
+		}
+		if install, err := s.store.GetAppInstall(appRef.ID, appRef.Version); err == nil {
+			lock = appLockFor(install, agent.Name, agent.ClassName)
+		}
+	}
+	if agent.ForgeApp != nil && (appRef == nil || *agent.ForgeApp != *appRef) {
+		return http.StatusUnprocessableEntity, fmt.Errorf("agent %s names app %s %s, but the guild runs %s", agent.Name, agent.ForgeApp.ID, agent.ForgeApp.Version, describeAppRef(appRef))
+	}
+	if agent.ForgeLock != nil && !reflect.DeepEqual(withoutResolvers(agent.ForgeLock), withoutResolvers(lock)) {
+		return http.StatusUnprocessableEntity, fmt.Errorf("agent %s names a lock its app doesn't give its class; leave forge_lock out, Forge sets it", agent.Name)
+	}
+	agent.ForgeApp, agent.ForgeLock = nil, lock
+	if appRef != nil {
+		ref := *appRef
+		agent.ForgeApp = &ref
+	}
+	return http.StatusOK, nil
+}
+
+// guildAppRef is the installed app version a guild runs: the version its
+// app record pins the agent to, else the record's version.
+func guildAppRef(guildModel *store.GuildModel, agentID string) *protocol.AppRef {
+	if ref := guild.AppRefForAgent(guildModel.Properties, agentID); ref != nil {
+		return ref
+	}
+	if record := readGuildAppRecord(guildModel.Properties); record != nil {
+		return record.ref()
+	}
+	return nil
+}
+
+func describeAppRef(ref *protocol.AppRef) string {
+	if ref == nil {
+		return "no installed app"
+	}
+	return ref.ID + " " + ref.Version
+}
+
+// withoutResolvers copies a lock without its resolver packages, which Forge
+// adds from the agent's bindings.
+func withoutResolvers(lock *protocol.AgentLock) *protocol.AgentLock {
+	if lock == nil {
+		return nil
+	}
+	copied := *lock
+	copied.Resolvers = nil
+	return &copied
+}

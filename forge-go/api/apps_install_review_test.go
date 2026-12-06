@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/ed25519"
 	"crypto/rand"
+	"encoding/json"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
@@ -14,6 +15,8 @@ import (
 
 	"github.com/rustic-ai/forge/forge-go/app"
 	"github.com/rustic-ai/forge/forge-go/applayers"
+	"github.com/rustic-ai/forge/forge-go/guild/store"
+	"github.com/rustic-ai/forge/forge-go/protocol"
 	"github.com/rustic-ai/forge/forge-go/registry"
 )
 
@@ -64,15 +67,26 @@ func TestAppUpgradeReplacesItsOwnDefinitions(t *testing.T) {
 	if changes := strings.Join(resp.Upgrade.Agents.Changed[0].Changes, " "); !strings.Contains(changes, "example-echo-2") {
 		t.Fatalf("agent changes = %q", changes)
 	}
-	if rr := env.upload(t, "/catalog/apps", next, installFields); rr.Code != http.StatusCreated {
+	// The new package is access 1.0.0's install wasn't approved for.
+	if want := "runs as uvx example-echo-2 instead of uvx example-echo"; len(resp.Upgrade.AccessToApprove) != 1 || !strings.Contains(resp.Upgrade.AccessToApprove[0], want) {
+		t.Fatalf("access to approve = %v", resp.Upgrade.AccessToApprove)
+	}
+	if rr := env.upload(t, "/catalog/apps", next, installFields); rr.Code != http.StatusConflict || !strings.Contains(rr.Body.String(), "access_to_approve") {
+		t.Fatalf("unapproved install 1.10.0: %d %s", rr.Code, rr.Body.String())
+	}
+	if rr := env.upload(t, "/catalog/apps", next, approvedInstallFields); rr.Code != http.StatusCreated {
 		t.Fatalf("install 1.10.0: %d %s", rr.Code, rr.Body.String())
 	}
 	reg, err := registry.Load("", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if entry := reg.Entries()[testAppAgentClass]; entry.Package != "example-echo-2" {
-		t.Fatalf("live entry = %+v (the newest version should win)", entry)
+	// Each version runs its own definition.
+	for version, want := range map[string]string{"1.0.0": "example-echo", "1.10.0": "example-echo-2"} {
+		entry, err := reg.LookupFor(testAppAgentClass, &protocol.AppRef{ID: "com.example.echo", Version: version})
+		if err != nil || entry.Package != want {
+			t.Fatalf("%s entry = %+v, %v", version, entry, err)
+		}
 	}
 }
 
@@ -312,4 +326,67 @@ func ed25519GenerateKey(t *testing.T) (ed25519.PublicKey, ed25519.PrivateKey, er
 		t.Fatal(err)
 	}
 	return public, private, nil
+}
+
+func TestAppUpgradeComparesWithTheOrganizationsOwnApproval(t *testing.T) {
+	env := newAppTestEnv(t, emptyHostRegistry)
+	pkg := buildTestApp(t, testAppOptions{})
+	if rr := env.upload(t, "/catalog/apps", pkg, installFields); rr.Code != http.StatusCreated {
+		t.Fatalf("org-1 install: %d %s", rr.Code, rr.Body.String())
+	}
+	org2 := map[string]string{"user_id": "user-2", "organization_id": "org-2"}
+	if rr := env.upload(t, "/catalog/apps", pkg, org2); rr.Code != http.StatusCreated {
+		t.Fatalf("org-2 install: %d %s", rr.Code, rr.Body.String())
+	}
+	// org-2's install recorded what org-2 approved.
+	rows, err := env.db.ListAppOrgBlueprints("com.example.echo", "1.0.0")
+	if err != nil || len(rows) != 1 || !strings.Contains(string(rows[0].ApprovedAccess), "example-echo") {
+		t.Fatalf("org-2 row = %+v, %v", rows, err)
+	}
+
+	// org-1 approved what 1.10.0 asks for (as if it had approved more);
+	// org-2 did not.
+	next := buildTestApp(t, testAppOptions{version: "1.10.0", pkg: "example-echo-2"})
+	nextAccess, err := json.Marshal(decodeJSON[AppInspectResponse](t, env.upload(t, "/catalog/apps/inspect", next, installFields)).Agents)
+	if err != nil {
+		t.Fatal(err)
+	}
+	install, err := env.db.GetAppInstall("com.example.echo", "1.0.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	install.ApprovedAccess = store.RawJSON(nextAccess)
+	if err := env.db.DeleteAppInstall(install.AppID, install.Version); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.db.CreateAppInstall(install); err != nil {
+		t.Fatal(err)
+	}
+
+	org1 := decodeJSON[AppInspectResponse](t, env.upload(t, "/catalog/apps/inspect", next, installFields))
+	if org1.Upgrade == nil || len(org1.Upgrade.AccessToApprove) != 0 {
+		t.Fatalf("org-1 upgrade = %+v", org1.Upgrade)
+	}
+	org2Inspect := decodeJSON[AppInspectResponse](t, env.upload(t, "/catalog/apps/inspect", next, org2))
+	if org2Inspect.Upgrade == nil || len(org2Inspect.Upgrade.AccessToApprove) != 1 ||
+		!strings.Contains(org2Inspect.Upgrade.AccessToApprove[0], "example-echo-2") {
+		t.Fatalf("org-2 upgrade = %+v", org2Inspect.Upgrade)
+	}
+	if rr := env.upload(t, "/catalog/apps", next, org2); rr.Code != http.StatusConflict || !strings.Contains(rr.Body.String(), "access_to_approve") {
+		t.Fatalf("org-2 unapproved upgrade: %d %s", rr.Code, rr.Body.String())
+	}
+
+	// When org-1 uninstalls, the install it hands to org-2 carries org-2's
+	// approval, not org-1's.
+	if rr := env.do(http.MethodDelete, "/catalog/apps/com.example.echo/1.0.0?organization_id=org-1"); rr.Code != http.StatusNoContent {
+		t.Fatalf("org-1 uninstall: %d %s", rr.Code, rr.Body.String())
+	}
+	org2Inspect = decodeJSON[AppInspectResponse](t, env.upload(t, "/catalog/apps/inspect", next, org2))
+	if org2Inspect.Upgrade == nil || len(org2Inspect.Upgrade.AccessToApprove) != 1 {
+		t.Fatalf("org-2 upgrade after hand-over = %+v", org2Inspect.Upgrade)
+	}
+	approved := map[string]string{"user_id": "user-2", "organization_id": "org-2", "approve_access": "true"}
+	if rr := env.upload(t, "/catalog/apps", next, approved); rr.Code != http.StatusCreated {
+		t.Fatalf("org-2 approved upgrade: %d %s", rr.Code, rr.Body.String())
+	}
 }

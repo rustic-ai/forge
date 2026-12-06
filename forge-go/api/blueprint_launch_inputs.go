@@ -33,6 +33,24 @@ type blueprintDependencyTarget struct {
 }
 
 func validateBlueprintDependencyAnnotations(s store.Store, bp *store.Blueprint) error {
+	return validateBlueprintDependencyAnnotationsFor(s, bp, blueprintAppRef(s, bp))
+}
+
+// blueprintAppRef is the installed app version a stored blueprint comes
+// from, or nil.
+func blueprintAppRef(s store.Store, bp *store.Blueprint) *protocol.AppRef {
+	if bp == nil || bp.ID == "" {
+		return nil
+	}
+	if install := appInstallForBlueprint(s, bp.ID); install != nil {
+		return &protocol.AppRef{ID: install.AppID, Version: install.Version}
+	}
+	return nil
+}
+
+// validateBlueprintDependencyAnnotationsFor checks a blueprint's launch
+// fields against the catalog of the app version it comes from.
+func validateBlueprintDependencyAnnotationsFor(s store.Store, bp *store.Blueprint, appRef *protocol.AppRef) error {
 	rawSchema, ok := bp.Spec["configuration_schema"].(map[string]interface{})
 	if !ok {
 		return nil
@@ -52,7 +70,7 @@ func validateBlueprintDependencyAnnotations(s store.Store, bp *store.Blueprint) 
 		if err != nil {
 			return fmt.Errorf("configuration field %q: %w", fieldName, err)
 		}
-		if err := validateDependencyAnnotation(s, bp, fieldName, property, annotation); err != nil {
+		if err := validateDependencyAnnotation(s, bp, appRef, fieldName, property, annotation); err != nil {
 			return err
 		}
 	}
@@ -64,25 +82,12 @@ func materializeBlueprintDependencySelections(
 	bp *store.Blueprint,
 	spec *protocol.GuildSpec,
 	configuration map[string]interface{},
-	configPath string,
-) (map[string][]string, error) {
-	return materializeBlueprintDependencySelectionsFor(s, bp, spec, configuration, configPath, nil)
-}
-
-// materializeBlueprintDependencySelectionsFor resolves selections against the
-// profiles the given installed app version sees (nil: every installed app).
-func materializeBlueprintDependencySelectionsFor(
-	s store.Store,
-	bp *store.Blueprint,
-	spec *protocol.GuildSpec,
-	configuration map[string]interface{},
-	configPath string,
-	app *protocol.AppRef,
+	source profileSource,
 ) (map[string][]string, error) {
 	agentProfiles := map[string][]string{}
 	schema, _ := bp.Spec["configuration_schema"].(map[string]interface{})
 	properties, _ := schema["properties"].(map[string]interface{})
-	profiles, err := loadConfiguredDependencyProfilesFor(configPath, app)
+	profiles, err := source.load()
 	if err != nil {
 		return nil, err
 	}
@@ -93,6 +98,10 @@ func materializeBlueprintDependencySelectionsFor(
 		spec.DependencyMap = map[string]protocol.DependencySpec{}
 	}
 	snapshots := map[string]interface{}{}
+	var appRef *protocol.AppRef
+	if len(properties) > 0 {
+		appRef = blueprintAppRef(s, bp)
+	}
 
 	for fieldName, rawProperty := range properties {
 		property, _ := rawProperty.(map[string]interface{})
@@ -104,7 +113,7 @@ func materializeBlueprintDependencySelectionsFor(
 		if err != nil {
 			return nil, fmt.Errorf("configuration field %q: %w", fieldName, err)
 		}
-		if err := validateDependencyAnnotation(s, bp, fieldName, property, annotation); err != nil {
+		if err := validateDependencyAnnotation(s, bp, appRef, fieldName, property, annotation); err != nil {
 			return nil, err
 		}
 		value, present := configuration[fieldName]
@@ -174,17 +183,13 @@ func materializeBlueprintDependencySelectionsFor(
 // of {key, display_name} objects, so a template can show the selected models
 // by name. The configuration itself keeps the plain keys. A value that isn't a
 // valid selection is left as it is: materializing the selections reports it.
-func profileSelectionTemplateValues(bp *store.Blueprint, configuration map[string]interface{}, configPath string) map[string]interface{} {
-	return profileSelectionTemplateValuesFor(bp, configuration, configPath, nil)
-}
-
-func profileSelectionTemplateValuesFor(bp *store.Blueprint, configuration map[string]interface{}, configPath string, app *protocol.AppRef) map[string]interface{} {
+func profileSelectionTemplateValues(bp *store.Blueprint, configuration map[string]interface{}, source profileSource) map[string]interface{} {
 	schema, _ := bp.Spec["configuration_schema"].(map[string]interface{})
 	properties, _ := schema["properties"].(map[string]interface{})
 	if len(properties) == 0 || len(configuration) == 0 {
 		return configuration
 	}
-	profiles, err := loadConfiguredDependencyProfilesFor(configPath, app)
+	profiles, err := source.load()
 	if err != nil {
 		return configuration
 	}
@@ -263,7 +268,7 @@ func configurationFieldRequired(schema map[string]interface{}, fieldName string)
 	return false
 }
 
-func validateDependencyAnnotation(s store.Store, bp *store.Blueprint, fieldName string, property map[string]interface{}, annotation blueprintDependencyAnnotation) error {
+func validateDependencyAnnotation(s store.Store, bp *store.Blueprint, appRef *protocol.AppRef, fieldName string, property map[string]interface{}, annotation blueprintDependencyAnnotation) error {
 	if annotation.RequiredType == "" || annotation.Target.DependencyKey == "" {
 		return fmt.Errorf("configuration field %q has incomplete dependency annotation", fieldName)
 	}
@@ -302,7 +307,7 @@ func validateDependencyAnnotation(s store.Store, bp *store.Blueprint, fieldName 
 			break
 		}
 	}
-	entry, err := s.GetAgentByClassName(className)
+	entry, err := catalogAgentFor(s, appRef, className)
 	if err != nil {
 		return fmt.Errorf("configuration field %q target agent is not registered", fieldName)
 	}
@@ -311,6 +316,10 @@ func validateDependencyAnnotation(s store.Store, bp *store.Blueprint, fieldName 
 		requiredType := dependency.RequiredType
 		if dependency.DependencyKey == annotation.Target.DependencyKey {
 			registeredKey = true
+			// A shared need is bound once for the guild, never per launch.
+			if (dependency.GuildLevel != nil && *dependency.GuildLevel) || (dependency.OrgLevel != nil && *dependency.OrgLevel) {
+				return fmt.Errorf("configuration field %q targets %s, which the agent uses at guild or organization scope; launch fields bind agent-scoped needs only", fieldName, dependency.DependencyKey)
+			}
 			if requiredType != nil && *requiredType == annotation.RequiredType {
 				return nil
 			}
@@ -422,7 +431,7 @@ func decodeDependencyAnnotation(value interface{}) (blueprintDependencyAnnotatio
 }
 
 func profileMatchesAnnotation(key string, profile configuredDependencyProfile, annotation blueprintDependencyAnnotation) bool {
-	if !profile.selectable() || profile.ProvidedType != annotation.RequiredType {
+	if profile.ProvidedType != annotation.RequiredType {
 		return false
 	}
 	if len(annotation.Filters.Profiles) > 0 && !containsFold(annotation.Filters.Profiles, key) {

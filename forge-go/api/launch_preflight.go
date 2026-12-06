@@ -12,10 +12,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/rustic-ai/forge/forge-go/dependencies"
+	"github.com/rustic-ai/forge/forge-go/guild"
 	"github.com/rustic-ai/forge/forge-go/guild/store"
 	"github.com/rustic-ai/forge/forge-go/oauth"
 	"github.com/rustic-ai/forge/forge-go/protocol"
-	"github.com/rustic-ai/forge/forge-go/registry"
 )
 
 type LaunchRequirementAction struct {
@@ -35,8 +36,37 @@ type LaunchRequirement struct {
 	MissingScopes []string                      `json:"missing_scopes,omitempty"`
 	Sources       []CredentialRequirementSource `json:"sources"`
 	Action        *LaunchRequirementAction      `json:"action,omitempty"`
-	secretKey     string
-	provider      string
+	// Dependency describes the need of a "dependency" requirement: a need
+	// no launch, app or organization binding covers.
+	Dependency *LaunchDependencyNeed `json:"dependency,omitempty"`
+	secretKey  string
+	provider   string
+}
+
+// LaunchDependencyNeed is a need a launch can't bind: what a profile must
+// provide and who needs it.
+type LaunchDependencyNeed struct {
+	Key          string   `json:"key"`
+	ProvidedType string   `json:"provided_type,omitempty"`
+	Scopes       []string `json:"scopes"`
+	// Capabilities are what the bound profile must be able to do (a model
+	// that calls tools); a profile lacking one doesn't satisfy the need.
+	Capabilities []string `json:"capabilities"`
+	// Shared needs (guild or org scope) are bound once for the whole guild.
+	Shared     bool     `json:"shared"`
+	AgentIDs   []string `json:"agent_ids"`
+	AgentNames []string `json:"agent_names"`
+	// AppID is the app whose launch needs it; an app binding remembers the
+	// choice for that app.
+	AppID string `json:"app_id,omitempty"`
+	// PreferredImplementation is the app's hint, offered first.
+	PreferredImplementation string `json:"preferred_implementation,omitempty"`
+	// Via names the profile whose implementation needs it, for a need of a
+	// resolver rather than of an agent.
+	Via string `json:"via,omitempty"`
+	// Reasons say why bindings that exist for the key don't satisfy it (the
+	// profile provides another type or lacks a capability).
+	Reasons []string `json:"reasons,omitempty"`
 }
 
 type LaunchPreflightResponse struct {
@@ -54,18 +84,35 @@ func opaqueRequirementID(kind, identity string) string {
 }
 
 func (s *Server) evaluateRequirements(spec *protocol.GuildSpec, dependencyProfiles map[string][]string, orgID string) (LaunchPreflightResponse, error) {
-	if s.credentialRegistry == nil {
-		reg, err := registry.Load("", s.oauthManager)
-		if err != nil {
-			return LaunchPreflightResponse{}, err
-		}
-		s.credentialRegistry = reg
-	}
-	resolved, err := resolveGuildCredentialRequirements(spec, dependencyProfiles, s.credentialRegistry, dependencyConfigPath())
+	reg, err := s.agentRegistry()
 	if err != nil {
 		return LaunchPreflightResponse{}, err
 	}
-	profiles, err := loadConfiguredDependencyProfilesFor(dependencyConfigPath(), spec.App())
+	// One read of the organization's catalog serves the bindings and the
+	// profiles' credentials.
+	depCatalog, err := dependencies.LoadCatalog(s.store, orgID)
+	if err != nil {
+		return LaunchPreflightResponse{}, fmt.Errorf("load dependency profiles: %w", err)
+	}
+	plan, err := guild.BindingPlanWith(depCatalog, spec, s.store, dependencyProfiles)
+	if err != nil {
+		return LaunchPreflightResponse{}, err
+	}
+	// Bound profiles bring their credentials, as if chosen at launch.
+	withBound := map[string][]string{}
+	for id, keys := range dependencyProfiles {
+		withBound[id] = append([]string(nil), keys...)
+	}
+	for id, bound := range plan.ProfilesByAgent() {
+		for _, profileID := range bound {
+			withBound[id] = appendUniqueProfileKey(withBound[id], profileID)
+		}
+	}
+	profiles := map[string]configuredDependencyProfile{}
+	for id, profile := range depCatalog.Profiles {
+		profiles[id] = configuredFromProfile(profile)
+	}
+	resolved, err := resolveGuildCredentialRequirements(spec, withBound, reg, profiles)
 	if err != nil {
 		return LaunchPreflightResponse{}, err
 	}
@@ -74,7 +121,55 @@ func (s *Server) evaluateRequirements(spec *protocol.GuildSpec, dependencyProfil
 		return LaunchPreflightResponse{}, err
 	}
 	resolved = append(resolved, catalog)
-	return s.evaluateResolvedRequirements(resolved, spec, orgID)
+	response, err := s.evaluateResolvedRequirements(resolved, spec, orgID)
+	if err != nil {
+		return LaunchPreflightResponse{}, err
+	}
+	addDependencyRequirements(&response, plan, spec.App())
+	return response, nil
+}
+
+// bindDependencyHref is where a "dependency" requirement's action binds the
+// need: the dependency bindings API.
+const bindDependencyHref = "/rustic/catalog/dependency-bindings"
+
+// addDependencyRequirements adds a "dependency" requirement for each need
+// no binding covers. They block the launch: no need is optional, since
+// organization defaults cover the common ones.
+func addDependencyRequirements(response *LaunchPreflightResponse, plan *dependencies.Resolution, app *protocol.AppRef) {
+	for _, unbound := range plan.Unbound {
+		need := unbound.Need
+		label := need.Key
+		if need.Type != "" {
+			label = need.Key + " (" + need.Type + ")"
+		}
+		dependency := &LaunchDependencyNeed{
+			Key: need.Key, ProvidedType: need.Type, Scopes: append([]string{}, need.Scopes...),
+			Capabilities: append([]string{}, need.Capabilities...), Shared: need.Shared(),
+			AgentIDs: append([]string{}, unbound.AgentIDs...), AgentNames: append([]string{}, unbound.AgentNames...),
+			PreferredImplementation: unbound.PreferredImplementation, Via: unbound.Via,
+			Reasons: append([]string(nil), unbound.Reasons...),
+		}
+		if app != nil {
+			dependency.AppID = app.ID
+		}
+		sources := make([]CredentialRequirementSource, 0, len(unbound.AgentIDs))
+		for i, id := range unbound.AgentIDs {
+			source := CredentialRequirementSource{AgentID: id, Origin: "agent"}
+			if i < len(unbound.AgentNames) {
+				source.AgentName = unbound.AgentNames[i]
+			}
+			sources = append(sources, source)
+		}
+		response.Requirements = append(response.Requirements, LaunchRequirement{
+			ID:   opaqueRequirementID("dependency", need.Key+"\x00"+need.Type+"\x00"+unbound.Via),
+			Kind: "dependency", Label: label, Status: "missing", Scopes: []string{}, Sources: sources,
+			Action:     &LaunchRequirementAction{Kind: "bind_dependency", Method: http.MethodPut, Href: bindDependencyHref},
+			Dependency: dependency,
+		})
+		response.Ready = false
+		response.Status = "blocked"
+	}
 }
 
 // evaluateResolvedRequirements merges resolved requirements by credential and checks each

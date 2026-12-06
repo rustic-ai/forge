@@ -1,0 +1,21 @@
+# Built in to Forge: converted from the agent-dependencies.yaml profiles
+# of the same keys. Each preset is a profile a host can create.
+id: ai.rustic.recursive-text-splitter
+version: 1.0.0
+display_name: Recursive text splitter
+class_name: rustic_ai.langchain.agent_ext.text_splitter.recursive_splitter.RecursiveSplitterResolver
+provided_type: rustic_ai.core.guild.agent_ext.depends.text_splitter.text_splitter.TextSplitter
+package: rusticai-langchain==1.5.2
+capabilities: &id001
+- text-splitting
+presets:
+- id: textsplitter
+  display_name: Recursive Text Splitter
+  provider: langchain
+  capabilities: *id001
+  aliases:
+  - recursive-splitter
+  properties:
+    conf:
+      chunk_size: 4000
+      chunk_overlap: 200

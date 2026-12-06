@@ -31,6 +31,11 @@ export interface AddAppStoreRequest {
     'user_id'?: string;
     'organization_id'?: string;
 }
+export interface AddDependencyImplementationRequest {
+    'store_id': string;
+    'id': string;
+    'version': string;
+}
 export interface AddMessageToBoardRequest {
     'message_id': string;
 }
@@ -142,6 +147,27 @@ export type AgentLaunchFailureLifecycleEnum = typeof AgentLaunchFailureLifecycle
 export interface AgentNameWithIcon {
     'agent_name': string;
     'icon': string;
+}
+export interface AgentOverride {
+    'app_id'?: string;
+    /**
+     * Set for an override of every app, which only a host administrator may change.
+     */
+    'global'?: boolean;
+    'class_name': string;
+    'entry': { [key: string]: any; };
+    'updated_by'?: string;
+    'updated_at': string;
+}
+export interface AgentOverrideRequest {
+    /**
+     * The installed app it applies to; empty for every app.
+     */
+    'app_id'?: string;
+    /**
+     * A registry entry, as in registry.yaml.
+     */
+    'entry': { [key: string]: any; };
 }
 /**
  * A specification for an agent that describes its name, description, and properties.  Attributes:     name (str): The name of the agent.     description (str): A description of the agent.     class_name (str): The name of the class of the agent.     additional_topics (List[str]): A list of additional topics to which the agent should subscribe.     properties (APT): The properties of the agent.     listen_to_default_topic (bool): Whether the agent should listen to the default topic.
@@ -325,6 +351,21 @@ export const AppInspectResponseTrustModeEnum = {
 
 export type AppInspectResponseTrustModeEnum = typeof AppInspectResponseTrustModeEnum[keyof typeof AppInspectResponseTrustModeEnum];
 
+/**
+ * Why an install was refused with 409: the version is already installed (blueprint_id), or it asks for agent access that wasn\'t approved for the installed version (access_to_approve; install again with approve_access).
+ */
+export interface AppInstallConflict {
+    'detail': string;
+    /**
+     * The installed version\'s blueprint, when the version is already installed.
+     */
+    'blueprint_id'?: string;
+    /**
+     * The agent access this version asks for beyond what was approved for the installed version.
+     */
+    'access_to_approve'?: Array<string>;
+    'inspection'?: AppInspectResponse;
+}
 export interface AppInstallResult {
     'app_id': string;
     'version': string;
@@ -501,9 +542,30 @@ export interface AppStoreApp {
      */
     'installed_yanked'?: string;
 }
+/**
+ * A dependency implementation version a store offers.
+ */
+export interface AppStoreDependency {
+    'store': AppStoreRef;
+    'id': string;
+    'version': string;
+    'provided_type': string;
+    'display_name'?: string;
+    'description'?: string;
+    'publisher'?: string;
+    'signed_by': Array<AppStoreSigner>;
+    /**
+     * This version is already stored in Forge.
+     */
+    'added': boolean;
+}
 export interface AppStoreInstallRequest {
     'user_id'?: string;
     'organization_id'?: string;
+    /**
+     * Approves the agent access this version asks for beyond what was approved for the installed version. Without it, such an install answers 409 with access_to_approve.
+     */
+    'approve_access'?: boolean;
 }
 export interface AppStoreListing {
     'name': string;
@@ -607,6 +669,10 @@ export interface AppUpgradeInfo {
     'software': AppSoftwareChanges;
     'access': AppAccessChanges;
     'requirements_added': Array<string>;
+    /**
+     * The agent access this version asks for that wasn\'t approved for the installed version. Installing it needs approve_access.
+     */
+    'access_to_approve': Array<string>;
 }
 /**
  * Known advisories for the SBOM\'s Python packages, from OSV. Informational only.
@@ -896,6 +962,134 @@ export const DependencyAvailabilityStatusEnum = {
 
 export type DependencyAvailabilityStatusEnum = typeof DependencyAvailabilityStatusEnum[keyof typeof DependencyAvailabilityStatusEnum];
 
+export interface DependencyBinding {
+    'level': DependencyBindingLevelEnum;
+    'app_id'?: string;
+    'key': string;
+    'provided_type'?: string;
+    'profile_id': string;
+    'updated_at': string;
+}
+
+export const DependencyBindingLevelEnum = {
+    Org: 'org',
+    App: 'app',
+} as const;
+
+export type DependencyBindingLevelEnum = typeof DependencyBindingLevelEnum[keyof typeof DependencyBindingLevelEnum];
+
+export interface DependencyBindingRequest {
+    'level': DependencyBindingRequestLevelEnum;
+    'app_id'?: string;
+    'key': string;
+    'provided_type'?: string;
+    'profile_id': string;
+}
+
+export const DependencyBindingRequestLevelEnum = {
+    Org: 'org',
+    App: 'app',
+} as const;
+
+export type DependencyBindingRequestLevelEnum = typeof DependencyBindingRequestLevelEnum[keyof typeof DependencyBindingRequestLevelEnum];
+
+export interface DependencyFitConflict {
+    'app_id': string;
+    'version': string;
+    'lock': string;
+    'agent_names': Array<string>;
+    'resolvers': Array<string>;
+    'error': string;
+}
+export interface DependencyFitFailure {
+    'detail': string;
+    /**
+     * The check didn\'t finish in time; the environments keep building, so a retry reuses them.
+     */
+    'timed_out'?: boolean;
+    'conflicts'?: Array<DependencyFitConflict>;
+}
+export interface DependencyImplementation {
+    'id': string;
+    'version': string;
+    'display_name': string;
+    'description'?: string;
+    'class_name': string;
+    'provided_type': string;
+    /**
+     * The resolver\'s Python package, pinned; empty for a platform resolver.
+     */
+    'package'?: string;
+    'capabilities'?: Array<string>;
+    'properties_schema'?: { [key: string]: any; };
+    'requirements': { [key: string]: any; };
+    'needs': Array<ImplementationNeed>;
+    'presets': Array<DependencyPreset>;
+    /**
+     * builtin, or the id of the store it was added from.
+     */
+    'source': string;
+    /**
+     * Shared by every organization; otherwise the requesting organization added it.
+     */
+    'built_in': boolean;
+    /**
+     * Who signed the implementation\'s package, as people see it.
+     */
+    'signer'?: string;
+    /**
+     * The trusted publisher the signer belongs to.
+     */
+    'publisher'?: string;
+    'added_at': string;
+}
+export interface DependencyPreset {
+    /**
+     * The profile id a preset creates; defaults to the implementation id.
+     */
+    'id'?: string;
+    'display_name': string;
+    'description'?: string;
+    'provider'?: string;
+    'capabilities'?: Array<string>;
+    'aliases'?: Array<string>;
+    'properties'?: { [key: string]: any; };
+    'requirements'?: { [key: string]: any; };
+}
+export interface DependencyProfile {
+    'id': string;
+    'display_name': string;
+    'description'?: string;
+    'provider'?: string;
+    'implementation_id': string;
+    'implementation_version': string;
+    'provided_type': string;
+    'capabilities': Array<string>;
+    'aliases': Array<string>;
+    'properties': { [key: string]: any; };
+    'requirements': { [key: string]: any; };
+    /**
+     * Why the profile can\'t be used, when it can\'t.
+     */
+    'problem'?: string;
+    'updated_at': string;
+}
+export interface DependencyProfileChatUse {
+    'guild_id': string;
+    'guild_name': string;
+    /**
+     * The chat\'s agents bound to the profile; empty when the chat only offers it for agents added later.
+     */
+    'agent_names': Array<string>;
+}
+export interface DependencyProfileUsage {
+    /**
+     * Set when a delete was refused.
+     */
+    'detail'?: string;
+    'bindings': Array<DependencyBinding>;
+    'chats': Array<DependencyProfileChatUse>;
+}
 export interface DependencySpec {
     'class_name': string;
     'properties'?: { [key: string]: any; };
@@ -1092,6 +1286,14 @@ export interface HandlerEntry {
 export interface IdInfo {
     'id': string;
 }
+export interface ImplementationNeed {
+    'key'?: string;
+    /**
+     * The property of a profile that names the key.
+     */
+    'key_from_property'?: string;
+    'type': string;
+}
 export interface InstalledApp {
     'app_id': string;
     'version': string;
@@ -1130,6 +1332,31 @@ export const JSONataPredicatePredicateTypeEnum = {
 
 export type JSONataPredicatePredicateTypeEnum = typeof JSONataPredicatePredicateTypeEnum[keyof typeof JSONataPredicatePredicateTypeEnum];
 
+export interface LaunchDependencyNeed {
+    'key': string;
+    'provided_type'?: string;
+    'scopes': Array<string>;
+    /**
+     * Bound once for the whole guild (guild or org scope).
+     */
+    'shared': boolean;
+    'agent_ids': Array<string>;
+    'agent_names': Array<string>;
+    'app_id'?: string;
+    'preferred_implementation'?: string;
+    /**
+     * What the bound profile must be able to do; a profile lacking one doesn\'t satisfy the need.
+     */
+    'capabilities'?: Array<string>;
+    /**
+     * The profile whose implementation needs it, for a need of a resolver rather than of an agent.
+     */
+    'via'?: string;
+    /**
+     * Why bindings that exist for the key don\'t satisfy it.
+     */
+    'reasons'?: Array<string>;
+}
 /**
  * Request to launch a guild from a blueprint.
  */
@@ -1236,11 +1463,13 @@ export interface LaunchRequirement {
     'scopes'?: Array<string>;
     'sources': Array<LaunchRequirementSource>;
     'status': LaunchRequirementStatusEnum;
+    'dependency'?: LaunchDependencyNeed | null;
 }
 
 export const LaunchRequirementKindEnum = {
     Secret: 'secret',
     Oauth: 'oauth',
+    Dependency: 'dependency',
 } as const;
 
 export type LaunchRequirementKindEnum = typeof LaunchRequirementKindEnum[keyof typeof LaunchRequirementKindEnum];
@@ -1537,6 +1766,24 @@ export interface RusticCapabilitiesResponse {
     'capabilities': Array<string>;
     'version': string;
 }
+export interface SaveDependencyProfileRequest {
+    'display_name'?: string;
+    'description'?: string;
+    'provider'?: string;
+    'implementation_id': string;
+    /**
+     * Defaults to the newest stored version.
+     */
+    'implementation_version'?: string;
+    /**
+     * Fills in what the request leaves out from this preset.
+     */
+    'preset'?: string;
+    'capabilities'?: Array<string>;
+    'aliases'?: Array<string>;
+    'properties'?: { [key: string]: any; };
+    'requirements'?: { [key: string]: any; };
+}
 export interface SecretDeleteResponse {
     'name': string;
     'deleted': boolean;
@@ -1636,6 +1883,9 @@ export const TypeEqualsPredicatePredicateTypeEnum = {
 
 export type TypeEqualsPredicatePredicateTypeEnum = typeof TypeEqualsPredicatePredicateTypeEnum[keyof typeof TypeEqualsPredicatePredicateTypeEnum];
 
+export interface UpdateProfileImplementationRequest {
+    'version': string;
+}
 export interface UpdateSecretRequest {
     /**
      * The secret value, base64-encoded (standard encoding).
@@ -1723,10 +1973,12 @@ export const AgentsApiAxiosParamCreator = function (configuration?: Configuratio
          * @summary Get Agent
          * @param {string} className 
          * @param {string} [sqldb] 
+         * @param {string | null} [appId] Read the class as this installed app defines it.
+         * @param {string | null} [appVersion] The app version.
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        getAgentByClassName: async (className: string, sqldb?: string, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+        getAgentByClassName: async (className: string, sqldb?: string, appId?: string | null, appVersion?: string | null, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
             // verify required parameter 'className' is not null or undefined
             assertParamExists('getAgentByClassName', 'className', className)
             const localVarPath = `/catalog/agents/{class_name}`
@@ -1744,6 +1996,14 @@ export const AgentsApiAxiosParamCreator = function (configuration?: Configuratio
 
             if (sqldb !== undefined) {
                 localVarQueryParameter['sqldb'] = sqldb;
+            }
+
+            if (appId !== undefined) {
+                localVarQueryParameter['app_id'] = appId;
+            }
+
+            if (appVersion !== undefined) {
+                localVarQueryParameter['app_version'] = appVersion;
             }
 
             localVarHeaderParameter['Accept'] = 'application/json';
@@ -1893,11 +2153,13 @@ export const AgentsApiFp = function(configuration?: Configuration) {
          * @summary Get Agent
          * @param {string} className 
          * @param {string} [sqldb] 
+         * @param {string | null} [appId] Read the class as this installed app defines it.
+         * @param {string | null} [appVersion] The app version.
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        async getAgentByClassName(className: string, sqldb?: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<AgentEntryOutput>> {
-            const localVarAxiosArgs = await localVarAxiosParamCreator.getAgentByClassName(className, sqldb, options);
+        async getAgentByClassName(className: string, sqldb?: string, appId?: string | null, appVersion?: string | null, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<AgentEntryOutput>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.getAgentByClassName(className, sqldb, appId, appVersion, options);
             const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
             const localVarOperationServerBasePath = operationServerMap['AgentsApi.getAgentByClassName']?.[localVarOperationServerIndex]?.url;
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
@@ -1961,7 +2223,7 @@ export const AgentsApiFactory = function (configuration?: Configuration, basePat
          * @throws {RequiredError}
          */
         getAgentByClassName(requestParameters: AgentsApiGetAgentByClassNameRequest, options?: RawAxiosRequestConfig): AxiosPromise<AgentEntryOutput> {
-            return localVarFp.getAgentByClassName(requestParameters.className, requestParameters.sqldb, options).then((request) => request(axios, basePath));
+            return localVarFp.getAgentByClassName(requestParameters.className, requestParameters.sqldb, requestParameters.appId, requestParameters.appVersion, options).then((request) => request(axios, basePath));
         },
         /**
          * 
@@ -2003,6 +2265,16 @@ export interface AgentsApiGetAgentByClassNameRequest {
     readonly className: string
 
     readonly sqldb?: string
+
+    /**
+     * Read the class as this installed app defines it.
+     */
+    readonly appId?: string | null
+
+    /**
+     * The app version.
+     */
+    readonly appVersion?: string | null
 }
 
 /**
@@ -2044,7 +2316,7 @@ export class AgentsApi extends BaseAPI {
      * @throws {RequiredError}
      */
     public getAgentByClassName(requestParameters: AgentsApiGetAgentByClassNameRequest, options?: RawAxiosRequestConfig) {
-        return AgentsApiFp(this.configuration).getAgentByClassName(requestParameters.className, requestParameters.sqldb, options).then((request) => request(this.axios, this.basePath));
+        return AgentsApiFp(this.configuration).getAgentByClassName(requestParameters.className, requestParameters.sqldb, requestParameters.appId, requestParameters.appVersion, options).then((request) => request(this.axios, this.basePath));
     }
 
     /**
@@ -2212,10 +2484,11 @@ export const AppsApiAxiosParamCreator = function (configuration?: Configuration)
          * @param {string} [source] Where the package came from, such as file, bundled or cli. Install only.
          * @param {string} [userId] Owner of the created blueprint. Defaults to the local identity.
          * @param {string} [organizationId] Organization of the created blueprint. Defaults to the local identity.
+         * @param {boolean} [approveAccess] Approves the agent access this version asks for beyond what was approved for the installed version. Without it, such an install answers 409 with access_to_approve. Install only.
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        inspectApp: async (file: File, source?: string, userId?: string, organizationId?: string, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+        inspectApp: async (file: File, source?: string, userId?: string, organizationId?: string, approveAccess?: boolean, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
             // verify required parameter 'file' is not null or undefined
             assertParamExists('inspectApp', 'file', file)
             const localVarPath = `/catalog/apps/inspect`;
@@ -2246,6 +2519,10 @@ export const AppsApiAxiosParamCreator = function (configuration?: Configuration)
 
             if (organizationId !== undefined) { 
                 localVarFormParams.append('organization_id', organizationId as any);
+            }
+
+            if (approveAccess !== undefined) { 
+                localVarFormParams.append('approve_access', String(approveAccess) as any);
             }
             localVarHeaderParameter['Content-Type'] = 'multipart/form-data';
             localVarHeaderParameter['Accept'] = 'application/json';
@@ -2317,10 +2594,11 @@ export const AppsApiAxiosParamCreator = function (configuration?: Configuration)
          * @param {string} [source] Where the package came from, such as file, bundled or cli. Install only.
          * @param {string} [userId] Owner of the created blueprint. Defaults to the local identity.
          * @param {string} [organizationId] Organization of the created blueprint. Defaults to the local identity.
+         * @param {boolean} [approveAccess] Approves the agent access this version asks for beyond what was approved for the installed version. Without it, such an install answers 409 with access_to_approve. Install only.
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        installApp: async (file: File, source?: string, userId?: string, organizationId?: string, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+        installApp: async (file: File, source?: string, userId?: string, organizationId?: string, approveAccess?: boolean, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
             // verify required parameter 'file' is not null or undefined
             assertParamExists('installApp', 'file', file)
             const localVarPath = `/catalog/apps`;
@@ -2351,6 +2629,10 @@ export const AppsApiAxiosParamCreator = function (configuration?: Configuration)
 
             if (organizationId !== undefined) { 
                 localVarFormParams.append('organization_id', organizationId as any);
+            }
+
+            if (approveAccess !== undefined) { 
+                localVarFormParams.append('approve_access', String(approveAccess) as any);
             }
             localVarHeaderParameter['Content-Type'] = 'multipart/form-data';
             localVarHeaderParameter['Accept'] = 'application/json';
@@ -2699,11 +2981,12 @@ export const AppsApiFp = function(configuration?: Configuration) {
          * @param {string} [source] Where the package came from, such as file, bundled or cli. Install only.
          * @param {string} [userId] Owner of the created blueprint. Defaults to the local identity.
          * @param {string} [organizationId] Organization of the created blueprint. Defaults to the local identity.
+         * @param {boolean} [approveAccess] Approves the agent access this version asks for beyond what was approved for the installed version. Without it, such an install answers 409 with access_to_approve. Install only.
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        async inspectApp(file: File, source?: string, userId?: string, organizationId?: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<AppInspectResponse>> {
-            const localVarAxiosArgs = await localVarAxiosParamCreator.inspectApp(file, source, userId, organizationId, options);
+        async inspectApp(file: File, source?: string, userId?: string, organizationId?: string, approveAccess?: boolean, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<AppInspectResponse>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.inspectApp(file, source, userId, organizationId, approveAccess, options);
             const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
             const localVarOperationServerBasePath = operationServerMap['AppsApi.inspectApp']?.[localVarOperationServerIndex]?.url;
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
@@ -2732,11 +3015,12 @@ export const AppsApiFp = function(configuration?: Configuration) {
          * @param {string} [source] Where the package came from, such as file, bundled or cli. Install only.
          * @param {string} [userId] Owner of the created blueprint. Defaults to the local identity.
          * @param {string} [organizationId] Organization of the created blueprint. Defaults to the local identity.
+         * @param {boolean} [approveAccess] Approves the agent access this version asks for beyond what was approved for the installed version. Without it, such an install answers 409 with access_to_approve. Install only.
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        async installApp(file: File, source?: string, userId?: string, organizationId?: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<AppInstallResult>> {
-            const localVarAxiosArgs = await localVarAxiosParamCreator.installApp(file, source, userId, organizationId, options);
+        async installApp(file: File, source?: string, userId?: string, organizationId?: string, approveAccess?: boolean, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<AppInstallResult>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.installApp(file, source, userId, organizationId, approveAccess, options);
             const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
             const localVarOperationServerBasePath = operationServerMap['AppsApi.installApp']?.[localVarOperationServerIndex]?.url;
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
@@ -2887,7 +3171,7 @@ export const AppsApiFactory = function (configuration?: Configuration, basePath?
          * @throws {RequiredError}
          */
         inspectApp(requestParameters: AppsApiInspectAppRequest, options?: RawAxiosRequestConfig): AxiosPromise<AppInspectResponse> {
-            return localVarFp.inspectApp(requestParameters.file, requestParameters.source, requestParameters.userId, requestParameters.organizationId, options).then((request) => request(axios, basePath));
+            return localVarFp.inspectApp(requestParameters.file, requestParameters.source, requestParameters.userId, requestParameters.organizationId, requestParameters.approveAccess, options).then((request) => request(axios, basePath));
         },
         /**
          * Downloads the version, checks it against the catalog, and reports what installing it would do.
@@ -2907,7 +3191,7 @@ export const AppsApiFactory = function (configuration?: Configuration, basePath?
          * @throws {RequiredError}
          */
         installApp(requestParameters: AppsApiInstallAppRequest, options?: RawAxiosRequestConfig): AxiosPromise<AppInstallResult> {
-            return localVarFp.installApp(requestParameters.file, requestParameters.source, requestParameters.userId, requestParameters.organizationId, options).then((request) => request(axios, basePath));
+            return localVarFp.installApp(requestParameters.file, requestParameters.source, requestParameters.userId, requestParameters.organizationId, requestParameters.approveAccess, options).then((request) => request(axios, basePath));
         },
         /**
          * 
@@ -3038,6 +3322,11 @@ export interface AppsApiInspectAppRequest {
      * Organization of the created blueprint. Defaults to the local identity.
      */
     readonly organizationId?: string
+
+    /**
+     * Approves the agent access this version asks for beyond what was approved for the installed version. Without it, such an install answers 409 with access_to_approve. Install only.
+     */
+    readonly approveAccess?: boolean
 }
 
 /**
@@ -3081,6 +3370,11 @@ export interface AppsApiInstallAppRequest {
      * Organization of the created blueprint. Defaults to the local identity.
      */
     readonly organizationId?: string
+
+    /**
+     * Approves the agent access this version asks for beyond what was approved for the installed version. Without it, such an install answers 409 with access_to_approve. Install only.
+     */
+    readonly approveAccess?: boolean
 }
 
 /**
@@ -3214,7 +3508,7 @@ export class AppsApi extends BaseAPI {
      * @throws {RequiredError}
      */
     public inspectApp(requestParameters: AppsApiInspectAppRequest, options?: RawAxiosRequestConfig) {
-        return AppsApiFp(this.configuration).inspectApp(requestParameters.file, requestParameters.source, requestParameters.userId, requestParameters.organizationId, options).then((request) => request(this.axios, this.basePath));
+        return AppsApiFp(this.configuration).inspectApp(requestParameters.file, requestParameters.source, requestParameters.userId, requestParameters.organizationId, requestParameters.approveAccess, options).then((request) => request(this.axios, this.basePath));
     }
 
     /**
@@ -3236,7 +3530,7 @@ export class AppsApi extends BaseAPI {
      * @throws {RequiredError}
      */
     public installApp(requestParameters: AppsApiInstallAppRequest, options?: RawAxiosRequestConfig) {
-        return AppsApiFp(this.configuration).installApp(requestParameters.file, requestParameters.source, requestParameters.userId, requestParameters.organizationId, options).then((request) => request(this.axios, this.basePath));
+        return AppsApiFp(this.configuration).installApp(requestParameters.file, requestParameters.source, requestParameters.userId, requestParameters.organizationId, requestParameters.approveAccess, options).then((request) => request(this.axios, this.basePath));
     }
 
     /**
@@ -9325,6 +9619,300 @@ export class DefaultApi extends BaseAPI {
 export const DependenciesApiAxiosParamCreator = function (configuration?: Configuration) {
     return {
         /**
+         * Fetches a signed implementation from an added store, verifies it and stores it.
+         * @summary Add Dependency Implementation
+         * @param {AddDependencyImplementationRequest} addDependencyImplementationRequest 
+         * @param {string} [organizationId] The organization. Defaults to Forge\&#39;s local organization.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        addDependencyImplementation: async (addDependencyImplementationRequest: AddDependencyImplementationRequest, organizationId?: string, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'addDependencyImplementationRequest' is not null or undefined
+            assertParamExists('addDependencyImplementation', 'addDependencyImplementationRequest', addDependencyImplementationRequest)
+            const localVarPath = `/catalog/dependency-implementations`;
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'POST', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            if (organizationId !== undefined) {
+                localVarQueryParameter['organization_id'] = organizationId;
+            }
+
+            localVarHeaderParameter['Content-Type'] = 'application/json';
+            localVarHeaderParameter['Accept'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+            localVarRequestOptions.data = serializeDataIfNeeded(addDependencyImplementationRequest, localVarRequestOptions, configuration)
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
+         * 
+         * @summary Delete Agent Override
+         * @param {string | null} className The class.
+         * @param {string} [organizationId] The organization. Defaults to Forge\&#39;s local organization; a front end\&#39;s X-Forge-Effective-Org wins, and naming another is refused.
+         * @param {string | null} [appId] The app; empty for a global override.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        deleteAgentOverride: async (className: string | null, organizationId?: string, appId?: string | null, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'className' is not null or undefined
+            assertParamExists('deleteAgentOverride', 'className', className)
+            const localVarPath = `/catalog/agent-overrides`;
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'DELETE', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            if (organizationId !== undefined) {
+                localVarQueryParameter['organization_id'] = organizationId;
+            }
+
+            if (appId !== undefined) {
+                localVarQueryParameter['app_id'] = appId;
+            }
+
+            if (className !== undefined) {
+                localVarQueryParameter['class_name'] = className;
+            }
+
+            localVarHeaderParameter['Accept'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
+         * 
+         * @summary Delete Dependency Binding
+         * @param {string | null} level org or app
+         * @param {string | null} key The need key.
+         * @param {string} [organizationId] The organization. Defaults to Forge\&#39;s local organization.
+         * @param {string | null} [appId] The app, for an app binding.
+         * @param {string | null} [providedType] The need type.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        deleteDependencyBinding: async (level: string | null, key: string | null, organizationId?: string, appId?: string | null, providedType?: string | null, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'level' is not null or undefined
+            assertParamExists('deleteDependencyBinding', 'level', level)
+            // verify required parameter 'key' is not null or undefined
+            assertParamExists('deleteDependencyBinding', 'key', key)
+            const localVarPath = `/catalog/dependency-bindings`;
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'DELETE', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            if (organizationId !== undefined) {
+                localVarQueryParameter['organization_id'] = organizationId;
+            }
+
+            if (level !== undefined) {
+                localVarQueryParameter['level'] = level;
+            }
+
+            if (appId !== undefined) {
+                localVarQueryParameter['app_id'] = appId;
+            }
+
+            if (key !== undefined) {
+                localVarQueryParameter['key'] = key;
+            }
+
+            if (providedType !== undefined) {
+                localVarQueryParameter['provided_type'] = providedType;
+            }
+
+            localVarHeaderParameter['Accept'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
+         * 
+         * @summary Delete Dependency Profile
+         * @param {string} profileId 
+         * @param {string} [organizationId] The organization. Defaults to Forge\&#39;s local organization.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        deleteDependencyProfile: async (profileId: string, organizationId?: string, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'profileId' is not null or undefined
+            assertParamExists('deleteDependencyProfile', 'profileId', profileId)
+            const localVarPath = `/catalog/dependency-profiles/{profile_id}`
+                .replace('{profile_id}', encodeURIComponent(String(profileId)));
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'DELETE', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            if (organizationId !== undefined) {
+                localVarQueryParameter['organization_id'] = organizationId;
+            }
+
+            localVarHeaderParameter['Accept'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
+         * Lists the bindings and chats that use a profile, as deleting it would report them.
+         * @summary Get Dependency Profile Usage
+         * @param {string} profileId 
+         * @param {string} [organizationId] The organization. Defaults to Forge\&#39;s local organization.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        getDependencyProfileUsage: async (profileId: string, organizationId?: string, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'profileId' is not null or undefined
+            assertParamExists('getDependencyProfileUsage', 'profileId', profileId)
+            const localVarPath = `/catalog/dependency-profiles/{profile_id}/usage`
+                .replace('{profile_id}', encodeURIComponent(String(profileId)));
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'GET', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            if (organizationId !== undefined) {
+                localVarQueryParameter['organization_id'] = organizationId;
+            }
+
+            localVarHeaderParameter['Accept'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
+         * The organization\'s app overrides and the global ones.
+         * @summary List Agent Overrides
+         * @param {string | null} [organizationId] The organization. Defaults to Forge\&#39;s local organization; a front end\&#39;s X-Forge-Effective-Org wins, and naming another is refused.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        listAgentOverrides: async (organizationId?: string | null, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            const localVarPath = `/catalog/agent-overrides`;
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'GET', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            if (organizationId !== undefined) {
+                localVarQueryParameter['organization_id'] = organizationId;
+            }
+
+            localVarHeaderParameter['Accept'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
+         * Dependency implementations (.rdep packages) the organization\'s stores offer, with whether each version is already added.
+         * @summary List Dependencies In App Stores
+         * @param {string} [organizationId] The organization whose stores these are. Defaults to Forge\&#39;s local organization.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        listAppStoreDependencies: async (organizationId?: string, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            const localVarPath = `/catalog/app-stores/dependencies`;
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'GET', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            if (organizationId !== undefined) {
+                localVarQueryParameter['organization_id'] = organizationId;
+            }
+
+            localVarHeaderParameter['Accept'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
          * 
          * @summary List Configured Dependencies
          * @param {string | null} [providedType] 
@@ -9369,6 +9957,289 @@ export const DependenciesApiAxiosParamCreator = function (configuration?: Config
                 options: localVarRequestOptions,
             };
         },
+        /**
+         * 
+         * @summary List Dependency Bindings
+         * @param {string | null} [organizationId] The organization. Defaults to Forge\&#39;s local organization.
+         * @param {string | null} [appId] Only this app\&#39;s bindings.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        listDependencyBindings: async (organizationId?: string | null, appId?: string | null, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            const localVarPath = `/catalog/dependency-bindings`;
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'GET', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            if (organizationId !== undefined) {
+                localVarQueryParameter['organization_id'] = organizationId;
+            }
+
+            if (appId !== undefined) {
+                localVarQueryParameter['app_id'] = appId;
+            }
+
+            localVarHeaderParameter['Accept'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
+         * 
+         * @summary List Dependency Implementations
+         * @param {string} [organizationId] The organization. Defaults to Forge\&#39;s local organization.
+         * @param {string | null} [providedType] Only implementations of this type.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        listDependencyImplementations: async (organizationId?: string, providedType?: string | null, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            const localVarPath = `/catalog/dependency-implementations`;
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'GET', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            if (organizationId !== undefined) {
+                localVarQueryParameter['organization_id'] = organizationId;
+            }
+
+            if (providedType !== undefined) {
+                localVarQueryParameter['provided_type'] = providedType;
+            }
+
+            localVarHeaderParameter['Accept'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
+         * 
+         * @summary List Dependency Profiles
+         * @param {string} [organizationId] The organization. Defaults to Forge\&#39;s local organization.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        listDependencyProfiles: async (organizationId?: string, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            const localVarPath = `/catalog/dependency-profiles`;
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'GET', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            if (organizationId !== undefined) {
+                localVarQueryParameter['organization_id'] = organizationId;
+            }
+
+            localVarHeaderParameter['Accept'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
+         * Replaces an agent class\'s registry entry for one app the organization installed, or, for a host administrator only, for every app.
+         * @summary Save Agent Override
+         * @param {AgentOverrideRequest} agentOverrideRequest 
+         * @param {string} [organizationId] The organization. Defaults to Forge\&#39;s local organization; a front end\&#39;s X-Forge-Effective-Org wins, and naming another is refused.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        saveAgentOverride: async (agentOverrideRequest: AgentOverrideRequest, organizationId?: string, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'agentOverrideRequest' is not null or undefined
+            assertParamExists('saveAgentOverride', 'agentOverrideRequest', agentOverrideRequest)
+            const localVarPath = `/catalog/agent-overrides`;
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'PUT', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            if (organizationId !== undefined) {
+                localVarQueryParameter['organization_id'] = organizationId;
+            }
+
+            localVarHeaderParameter['Content-Type'] = 'application/json';
+            localVarHeaderParameter['Accept'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+            localVarRequestOptions.data = serializeDataIfNeeded(agentOverrideRequest, localVarRequestOptions, configuration)
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
+         * 
+         * @summary Save Dependency Binding
+         * @param {DependencyBindingRequest} dependencyBindingRequest 
+         * @param {string} [organizationId] The organization. Defaults to Forge\&#39;s local organization.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        saveDependencyBinding: async (dependencyBindingRequest: DependencyBindingRequest, organizationId?: string, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'dependencyBindingRequest' is not null or undefined
+            assertParamExists('saveDependencyBinding', 'dependencyBindingRequest', dependencyBindingRequest)
+            const localVarPath = `/catalog/dependency-bindings`;
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'PUT', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            if (organizationId !== undefined) {
+                localVarQueryParameter['organization_id'] = organizationId;
+            }
+
+            localVarHeaderParameter['Content-Type'] = 'application/json';
+            localVarHeaderParameter['Accept'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+            localVarRequestOptions.data = serializeDataIfNeeded(dependencyBindingRequest, localVarRequestOptions, configuration)
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
+         * 
+         * @summary Save Dependency Profile
+         * @param {string} profileId 
+         * @param {SaveDependencyProfileRequest} saveDependencyProfileRequest 
+         * @param {string} [organizationId] The organization. Defaults to Forge\&#39;s local organization.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        saveDependencyProfile: async (profileId: string, saveDependencyProfileRequest: SaveDependencyProfileRequest, organizationId?: string, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'profileId' is not null or undefined
+            assertParamExists('saveDependencyProfile', 'profileId', profileId)
+            // verify required parameter 'saveDependencyProfileRequest' is not null or undefined
+            assertParamExists('saveDependencyProfile', 'saveDependencyProfileRequest', saveDependencyProfileRequest)
+            const localVarPath = `/catalog/dependency-profiles/{profile_id}`
+                .replace('{profile_id}', encodeURIComponent(String(profileId)));
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'PUT', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            if (organizationId !== undefined) {
+                localVarQueryParameter['organization_id'] = organizationId;
+            }
+
+            localVarHeaderParameter['Content-Type'] = 'application/json';
+            localVarHeaderParameter['Accept'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+            localVarRequestOptions.data = serializeDataIfNeeded(saveDependencyProfileRequest, localVarRequestOptions, configuration)
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
+         * Moves a profile to another stored version of its implementation.
+         * @summary Update Profile Implementation
+         * @param {string | null} profileId 
+         * @param {UpdateProfileImplementationRequest} updateProfileImplementationRequest 
+         * @param {string} [organizationId] The organization. Defaults to Forge\&#39;s local organization.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        updateDependencyProfileImplementation: async (profileId: string | null, updateProfileImplementationRequest: UpdateProfileImplementationRequest, organizationId?: string, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'profileId' is not null or undefined
+            assertParamExists('updateDependencyProfileImplementation', 'profileId', profileId)
+            // verify required parameter 'updateProfileImplementationRequest' is not null or undefined
+            assertParamExists('updateDependencyProfileImplementation', 'updateProfileImplementationRequest', updateProfileImplementationRequest)
+            const localVarPath = `/catalog/dependency-profiles/{profile_id}/implementation`
+                .replace('{profile_id}', encodeURIComponent(String(profileId)));
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'POST', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            if (organizationId !== undefined) {
+                localVarQueryParameter['organization_id'] = organizationId;
+            }
+
+            localVarHeaderParameter['Content-Type'] = 'application/json';
+            localVarHeaderParameter['Accept'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+            localVarRequestOptions.data = serializeDataIfNeeded(updateProfileImplementationRequest, localVarRequestOptions, configuration)
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
     }
 };
 
@@ -9378,6 +10249,106 @@ export const DependenciesApiAxiosParamCreator = function (configuration?: Config
 export const DependenciesApiFp = function(configuration?: Configuration) {
     const localVarAxiosParamCreator = DependenciesApiAxiosParamCreator(configuration)
     return {
+        /**
+         * Fetches a signed implementation from an added store, verifies it and stores it.
+         * @summary Add Dependency Implementation
+         * @param {AddDependencyImplementationRequest} addDependencyImplementationRequest 
+         * @param {string} [organizationId] The organization. Defaults to Forge\&#39;s local organization.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async addDependencyImplementation(addDependencyImplementationRequest: AddDependencyImplementationRequest, organizationId?: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<DependencyImplementation>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.addDependencyImplementation(addDependencyImplementationRequest, organizationId, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['DependenciesApi.addDependencyImplementation']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
+         * 
+         * @summary Delete Agent Override
+         * @param {string | null} className The class.
+         * @param {string} [organizationId] The organization. Defaults to Forge\&#39;s local organization; a front end\&#39;s X-Forge-Effective-Org wins, and naming another is refused.
+         * @param {string | null} [appId] The app; empty for a global override.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async deleteAgentOverride(className: string | null, organizationId?: string, appId?: string | null, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<void>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.deleteAgentOverride(className, organizationId, appId, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['DependenciesApi.deleteAgentOverride']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
+         * 
+         * @summary Delete Dependency Binding
+         * @param {string | null} level org or app
+         * @param {string | null} key The need key.
+         * @param {string} [organizationId] The organization. Defaults to Forge\&#39;s local organization.
+         * @param {string | null} [appId] The app, for an app binding.
+         * @param {string | null} [providedType] The need type.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async deleteDependencyBinding(level: string | null, key: string | null, organizationId?: string, appId?: string | null, providedType?: string | null, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<void>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.deleteDependencyBinding(level, key, organizationId, appId, providedType, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['DependenciesApi.deleteDependencyBinding']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
+         * 
+         * @summary Delete Dependency Profile
+         * @param {string} profileId 
+         * @param {string} [organizationId] The organization. Defaults to Forge\&#39;s local organization.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async deleteDependencyProfile(profileId: string, organizationId?: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<void>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.deleteDependencyProfile(profileId, organizationId, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['DependenciesApi.deleteDependencyProfile']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
+         * Lists the bindings and chats that use a profile, as deleting it would report them.
+         * @summary Get Dependency Profile Usage
+         * @param {string} profileId 
+         * @param {string} [organizationId] The organization. Defaults to Forge\&#39;s local organization.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async getDependencyProfileUsage(profileId: string, organizationId?: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<DependencyProfileUsage>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.getDependencyProfileUsage(profileId, organizationId, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['DependenciesApi.getDependencyProfileUsage']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
+         * The organization\'s app overrides and the global ones.
+         * @summary List Agent Overrides
+         * @param {string | null} [organizationId] The organization. Defaults to Forge\&#39;s local organization; a front end\&#39;s X-Forge-Effective-Org wins, and naming another is refused.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async listAgentOverrides(organizationId?: string | null, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<Array<AgentOverride>>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.listAgentOverrides(organizationId, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['DependenciesApi.listAgentOverrides']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
+         * Dependency implementations (.rdep packages) the organization\'s stores offer, with whether each version is already added.
+         * @summary List Dependencies In App Stores
+         * @param {string} [organizationId] The organization whose stores these are. Defaults to Forge\&#39;s local organization.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async listAppStoreDependencies(organizationId?: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<Array<AppStoreDependency>>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.listAppStoreDependencies(organizationId, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['DependenciesApi.listAppStoreDependencies']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
         /**
          * 
          * @summary List Configured Dependencies
@@ -9393,6 +10364,105 @@ export const DependenciesApiFp = function(configuration?: Configuration) {
             const localVarOperationServerBasePath = operationServerMap['DependenciesApi.listConfiguredDependencies']?.[localVarOperationServerIndex]?.url;
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
+        /**
+         * 
+         * @summary List Dependency Bindings
+         * @param {string | null} [organizationId] The organization. Defaults to Forge\&#39;s local organization.
+         * @param {string | null} [appId] Only this app\&#39;s bindings.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async listDependencyBindings(organizationId?: string | null, appId?: string | null, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<Array<DependencyBinding>>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.listDependencyBindings(organizationId, appId, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['DependenciesApi.listDependencyBindings']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
+         * 
+         * @summary List Dependency Implementations
+         * @param {string} [organizationId] The organization. Defaults to Forge\&#39;s local organization.
+         * @param {string | null} [providedType] Only implementations of this type.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async listDependencyImplementations(organizationId?: string, providedType?: string | null, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<Array<DependencyImplementation>>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.listDependencyImplementations(organizationId, providedType, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['DependenciesApi.listDependencyImplementations']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
+         * 
+         * @summary List Dependency Profiles
+         * @param {string} [organizationId] The organization. Defaults to Forge\&#39;s local organization.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async listDependencyProfiles(organizationId?: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<Array<DependencyProfile>>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.listDependencyProfiles(organizationId, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['DependenciesApi.listDependencyProfiles']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
+         * Replaces an agent class\'s registry entry for one app the organization installed, or, for a host administrator only, for every app.
+         * @summary Save Agent Override
+         * @param {AgentOverrideRequest} agentOverrideRequest 
+         * @param {string} [organizationId] The organization. Defaults to Forge\&#39;s local organization; a front end\&#39;s X-Forge-Effective-Org wins, and naming another is refused.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async saveAgentOverride(agentOverrideRequest: AgentOverrideRequest, organizationId?: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<AgentOverride>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.saveAgentOverride(agentOverrideRequest, organizationId, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['DependenciesApi.saveAgentOverride']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
+         * 
+         * @summary Save Dependency Binding
+         * @param {DependencyBindingRequest} dependencyBindingRequest 
+         * @param {string} [organizationId] The organization. Defaults to Forge\&#39;s local organization.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async saveDependencyBinding(dependencyBindingRequest: DependencyBindingRequest, organizationId?: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<DependencyBinding>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.saveDependencyBinding(dependencyBindingRequest, organizationId, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['DependenciesApi.saveDependencyBinding']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
+         * 
+         * @summary Save Dependency Profile
+         * @param {string} profileId 
+         * @param {SaveDependencyProfileRequest} saveDependencyProfileRequest 
+         * @param {string} [organizationId] The organization. Defaults to Forge\&#39;s local organization.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async saveDependencyProfile(profileId: string, saveDependencyProfileRequest: SaveDependencyProfileRequest, organizationId?: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<DependencyProfile>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.saveDependencyProfile(profileId, saveDependencyProfileRequest, organizationId, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['DependenciesApi.saveDependencyProfile']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
+         * Moves a profile to another stored version of its implementation.
+         * @summary Update Profile Implementation
+         * @param {string | null} profileId 
+         * @param {UpdateProfileImplementationRequest} updateProfileImplementationRequest 
+         * @param {string} [organizationId] The organization. Defaults to Forge\&#39;s local organization.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async updateDependencyProfileImplementation(profileId: string | null, updateProfileImplementationRequest: UpdateProfileImplementationRequest, organizationId?: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<DependencyProfile>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.updateDependencyProfileImplementation(profileId, updateProfileImplementationRequest, organizationId, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['DependenciesApi.updateDependencyProfileImplementation']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
     }
 };
 
@@ -9403,6 +10473,76 @@ export const DependenciesApiFactory = function (configuration?: Configuration, b
     const localVarFp = DependenciesApiFp(configuration)
     return {
         /**
+         * Fetches a signed implementation from an added store, verifies it and stores it.
+         * @summary Add Dependency Implementation
+         * @param {DependenciesApiAddDependencyImplementationRequest} requestParameters Request parameters.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        addDependencyImplementation(requestParameters: DependenciesApiAddDependencyImplementationRequest, options?: RawAxiosRequestConfig): AxiosPromise<DependencyImplementation> {
+            return localVarFp.addDependencyImplementation(requestParameters.addDependencyImplementationRequest, requestParameters.organizationId, options).then((request) => request(axios, basePath));
+        },
+        /**
+         * 
+         * @summary Delete Agent Override
+         * @param {DependenciesApiDeleteAgentOverrideRequest} requestParameters Request parameters.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        deleteAgentOverride(requestParameters: DependenciesApiDeleteAgentOverrideRequest, options?: RawAxiosRequestConfig): AxiosPromise<void> {
+            return localVarFp.deleteAgentOverride(requestParameters.className, requestParameters.organizationId, requestParameters.appId, options).then((request) => request(axios, basePath));
+        },
+        /**
+         * 
+         * @summary Delete Dependency Binding
+         * @param {DependenciesApiDeleteDependencyBindingRequest} requestParameters Request parameters.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        deleteDependencyBinding(requestParameters: DependenciesApiDeleteDependencyBindingRequest, options?: RawAxiosRequestConfig): AxiosPromise<void> {
+            return localVarFp.deleteDependencyBinding(requestParameters.level, requestParameters.key, requestParameters.organizationId, requestParameters.appId, requestParameters.providedType, options).then((request) => request(axios, basePath));
+        },
+        /**
+         * 
+         * @summary Delete Dependency Profile
+         * @param {DependenciesApiDeleteDependencyProfileRequest} requestParameters Request parameters.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        deleteDependencyProfile(requestParameters: DependenciesApiDeleteDependencyProfileRequest, options?: RawAxiosRequestConfig): AxiosPromise<void> {
+            return localVarFp.deleteDependencyProfile(requestParameters.profileId, requestParameters.organizationId, options).then((request) => request(axios, basePath));
+        },
+        /**
+         * Lists the bindings and chats that use a profile, as deleting it would report them.
+         * @summary Get Dependency Profile Usage
+         * @param {DependenciesApiGetDependencyProfileUsageRequest} requestParameters Request parameters.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        getDependencyProfileUsage(requestParameters: DependenciesApiGetDependencyProfileUsageRequest, options?: RawAxiosRequestConfig): AxiosPromise<DependencyProfileUsage> {
+            return localVarFp.getDependencyProfileUsage(requestParameters.profileId, requestParameters.organizationId, options).then((request) => request(axios, basePath));
+        },
+        /**
+         * The organization\'s app overrides and the global ones.
+         * @summary List Agent Overrides
+         * @param {DependenciesApiListAgentOverridesRequest} requestParameters Request parameters.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        listAgentOverrides(requestParameters: DependenciesApiListAgentOverridesRequest = {}, options?: RawAxiosRequestConfig): AxiosPromise<Array<AgentOverride>> {
+            return localVarFp.listAgentOverrides(requestParameters.organizationId, options).then((request) => request(axios, basePath));
+        },
+        /**
+         * Dependency implementations (.rdep packages) the organization\'s stores offer, with whether each version is already added.
+         * @summary List Dependencies In App Stores
+         * @param {DependenciesApiListAppStoreDependenciesRequest} requestParameters Request parameters.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        listAppStoreDependencies(requestParameters: DependenciesApiListAppStoreDependenciesRequest = {}, options?: RawAxiosRequestConfig): AxiosPromise<Array<AppStoreDependency>> {
+            return localVarFp.listAppStoreDependencies(requestParameters.organizationId, options).then((request) => request(axios, basePath));
+        },
+        /**
          * 
          * @summary List Configured Dependencies
          * @param {DependenciesApiListConfiguredDependenciesRequest} requestParameters Request parameters.
@@ -9412,8 +10552,184 @@ export const DependenciesApiFactory = function (configuration?: Configuration, b
         listConfiguredDependencies(requestParameters: DependenciesApiListConfiguredDependenciesRequest = {}, options?: RawAxiosRequestConfig): AxiosPromise<Array<ConfiguredDependencyEntry>> {
             return localVarFp.listConfiguredDependencies(requestParameters.providedType, requestParameters.capability, requestParameters.includeUnavailable, options).then((request) => request(axios, basePath));
         },
+        /**
+         * 
+         * @summary List Dependency Bindings
+         * @param {DependenciesApiListDependencyBindingsRequest} requestParameters Request parameters.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        listDependencyBindings(requestParameters: DependenciesApiListDependencyBindingsRequest = {}, options?: RawAxiosRequestConfig): AxiosPromise<Array<DependencyBinding>> {
+            return localVarFp.listDependencyBindings(requestParameters.organizationId, requestParameters.appId, options).then((request) => request(axios, basePath));
+        },
+        /**
+         * 
+         * @summary List Dependency Implementations
+         * @param {DependenciesApiListDependencyImplementationsRequest} requestParameters Request parameters.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        listDependencyImplementations(requestParameters: DependenciesApiListDependencyImplementationsRequest = {}, options?: RawAxiosRequestConfig): AxiosPromise<Array<DependencyImplementation>> {
+            return localVarFp.listDependencyImplementations(requestParameters.organizationId, requestParameters.providedType, options).then((request) => request(axios, basePath));
+        },
+        /**
+         * 
+         * @summary List Dependency Profiles
+         * @param {DependenciesApiListDependencyProfilesRequest} requestParameters Request parameters.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        listDependencyProfiles(requestParameters: DependenciesApiListDependencyProfilesRequest = {}, options?: RawAxiosRequestConfig): AxiosPromise<Array<DependencyProfile>> {
+            return localVarFp.listDependencyProfiles(requestParameters.organizationId, options).then((request) => request(axios, basePath));
+        },
+        /**
+         * Replaces an agent class\'s registry entry for one app the organization installed, or, for a host administrator only, for every app.
+         * @summary Save Agent Override
+         * @param {DependenciesApiSaveAgentOverrideRequest} requestParameters Request parameters.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        saveAgentOverride(requestParameters: DependenciesApiSaveAgentOverrideRequest, options?: RawAxiosRequestConfig): AxiosPromise<AgentOverride> {
+            return localVarFp.saveAgentOverride(requestParameters.agentOverrideRequest, requestParameters.organizationId, options).then((request) => request(axios, basePath));
+        },
+        /**
+         * 
+         * @summary Save Dependency Binding
+         * @param {DependenciesApiSaveDependencyBindingRequest} requestParameters Request parameters.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        saveDependencyBinding(requestParameters: DependenciesApiSaveDependencyBindingRequest, options?: RawAxiosRequestConfig): AxiosPromise<DependencyBinding> {
+            return localVarFp.saveDependencyBinding(requestParameters.dependencyBindingRequest, requestParameters.organizationId, options).then((request) => request(axios, basePath));
+        },
+        /**
+         * 
+         * @summary Save Dependency Profile
+         * @param {DependenciesApiSaveDependencyProfileRequest} requestParameters Request parameters.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        saveDependencyProfile(requestParameters: DependenciesApiSaveDependencyProfileRequest, options?: RawAxiosRequestConfig): AxiosPromise<DependencyProfile> {
+            return localVarFp.saveDependencyProfile(requestParameters.profileId, requestParameters.saveDependencyProfileRequest, requestParameters.organizationId, options).then((request) => request(axios, basePath));
+        },
+        /**
+         * Moves a profile to another stored version of its implementation.
+         * @summary Update Profile Implementation
+         * @param {DependenciesApiUpdateDependencyProfileImplementationRequest} requestParameters Request parameters.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        updateDependencyProfileImplementation(requestParameters: DependenciesApiUpdateDependencyProfileImplementationRequest, options?: RawAxiosRequestConfig): AxiosPromise<DependencyProfile> {
+            return localVarFp.updateDependencyProfileImplementation(requestParameters.profileId, requestParameters.updateProfileImplementationRequest, requestParameters.organizationId, options).then((request) => request(axios, basePath));
+        },
     };
 };
+
+/**
+ * Request parameters for addDependencyImplementation operation in DependenciesApi.
+ */
+export interface DependenciesApiAddDependencyImplementationRequest {
+    readonly addDependencyImplementationRequest: AddDependencyImplementationRequest
+
+    /**
+     * The organization. Defaults to Forge\&#39;s local organization.
+     */
+    readonly organizationId?: string
+}
+
+/**
+ * Request parameters for deleteAgentOverride operation in DependenciesApi.
+ */
+export interface DependenciesApiDeleteAgentOverrideRequest {
+    /**
+     * The class.
+     */
+    readonly className: string | null
+
+    /**
+     * The organization. Defaults to Forge\&#39;s local organization; a front end\&#39;s X-Forge-Effective-Org wins, and naming another is refused.
+     */
+    readonly organizationId?: string
+
+    /**
+     * The app; empty for a global override.
+     */
+    readonly appId?: string | null
+}
+
+/**
+ * Request parameters for deleteDependencyBinding operation in DependenciesApi.
+ */
+export interface DependenciesApiDeleteDependencyBindingRequest {
+    /**
+     * org or app
+     */
+    readonly level: string | null
+
+    /**
+     * The need key.
+     */
+    readonly key: string | null
+
+    /**
+     * The organization. Defaults to Forge\&#39;s local organization.
+     */
+    readonly organizationId?: string
+
+    /**
+     * The app, for an app binding.
+     */
+    readonly appId?: string | null
+
+    /**
+     * The need type.
+     */
+    readonly providedType?: string | null
+}
+
+/**
+ * Request parameters for deleteDependencyProfile operation in DependenciesApi.
+ */
+export interface DependenciesApiDeleteDependencyProfileRequest {
+    readonly profileId: string
+
+    /**
+     * The organization. Defaults to Forge\&#39;s local organization.
+     */
+    readonly organizationId?: string
+}
+
+/**
+ * Request parameters for getDependencyProfileUsage operation in DependenciesApi.
+ */
+export interface DependenciesApiGetDependencyProfileUsageRequest {
+    readonly profileId: string
+
+    /**
+     * The organization. Defaults to Forge\&#39;s local organization.
+     */
+    readonly organizationId?: string
+}
+
+/**
+ * Request parameters for listAgentOverrides operation in DependenciesApi.
+ */
+export interface DependenciesApiListAgentOverridesRequest {
+    /**
+     * The organization. Defaults to Forge\&#39;s local organization; a front end\&#39;s X-Forge-Effective-Org wins, and naming another is refused.
+     */
+    readonly organizationId?: string | null
+}
+
+/**
+ * Request parameters for listAppStoreDependencies operation in DependenciesApi.
+ */
+export interface DependenciesApiListAppStoreDependenciesRequest {
+    /**
+     * The organization whose stores these are. Defaults to Forge\&#39;s local organization.
+     */
+    readonly organizationId?: string
+}
 
 /**
  * Request parameters for listConfiguredDependencies operation in DependenciesApi.
@@ -9427,9 +10743,178 @@ export interface DependenciesApiListConfiguredDependenciesRequest {
 }
 
 /**
+ * Request parameters for listDependencyBindings operation in DependenciesApi.
+ */
+export interface DependenciesApiListDependencyBindingsRequest {
+    /**
+     * The organization. Defaults to Forge\&#39;s local organization.
+     */
+    readonly organizationId?: string | null
+
+    /**
+     * Only this app\&#39;s bindings.
+     */
+    readonly appId?: string | null
+}
+
+/**
+ * Request parameters for listDependencyImplementations operation in DependenciesApi.
+ */
+export interface DependenciesApiListDependencyImplementationsRequest {
+    /**
+     * The organization. Defaults to Forge\&#39;s local organization.
+     */
+    readonly organizationId?: string
+
+    /**
+     * Only implementations of this type.
+     */
+    readonly providedType?: string | null
+}
+
+/**
+ * Request parameters for listDependencyProfiles operation in DependenciesApi.
+ */
+export interface DependenciesApiListDependencyProfilesRequest {
+    /**
+     * The organization. Defaults to Forge\&#39;s local organization.
+     */
+    readonly organizationId?: string
+}
+
+/**
+ * Request parameters for saveAgentOverride operation in DependenciesApi.
+ */
+export interface DependenciesApiSaveAgentOverrideRequest {
+    readonly agentOverrideRequest: AgentOverrideRequest
+
+    /**
+     * The organization. Defaults to Forge\&#39;s local organization; a front end\&#39;s X-Forge-Effective-Org wins, and naming another is refused.
+     */
+    readonly organizationId?: string
+}
+
+/**
+ * Request parameters for saveDependencyBinding operation in DependenciesApi.
+ */
+export interface DependenciesApiSaveDependencyBindingRequest {
+    readonly dependencyBindingRequest: DependencyBindingRequest
+
+    /**
+     * The organization. Defaults to Forge\&#39;s local organization.
+     */
+    readonly organizationId?: string
+}
+
+/**
+ * Request parameters for saveDependencyProfile operation in DependenciesApi.
+ */
+export interface DependenciesApiSaveDependencyProfileRequest {
+    readonly profileId: string
+
+    readonly saveDependencyProfileRequest: SaveDependencyProfileRequest
+
+    /**
+     * The organization. Defaults to Forge\&#39;s local organization.
+     */
+    readonly organizationId?: string
+}
+
+/**
+ * Request parameters for updateDependencyProfileImplementation operation in DependenciesApi.
+ */
+export interface DependenciesApiUpdateDependencyProfileImplementationRequest {
+    readonly profileId: string | null
+
+    readonly updateProfileImplementationRequest: UpdateProfileImplementationRequest
+
+    /**
+     * The organization. Defaults to Forge\&#39;s local organization.
+     */
+    readonly organizationId?: string
+}
+
+/**
  * DependenciesApi - object-oriented interface
  */
 export class DependenciesApi extends BaseAPI {
+    /**
+     * Fetches a signed implementation from an added store, verifies it and stores it.
+     * @summary Add Dependency Implementation
+     * @param {DependenciesApiAddDependencyImplementationRequest} requestParameters Request parameters.
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public addDependencyImplementation(requestParameters: DependenciesApiAddDependencyImplementationRequest, options?: RawAxiosRequestConfig) {
+        return DependenciesApiFp(this.configuration).addDependencyImplementation(requestParameters.addDependencyImplementationRequest, requestParameters.organizationId, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
+     * 
+     * @summary Delete Agent Override
+     * @param {DependenciesApiDeleteAgentOverrideRequest} requestParameters Request parameters.
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public deleteAgentOverride(requestParameters: DependenciesApiDeleteAgentOverrideRequest, options?: RawAxiosRequestConfig) {
+        return DependenciesApiFp(this.configuration).deleteAgentOverride(requestParameters.className, requestParameters.organizationId, requestParameters.appId, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
+     * 
+     * @summary Delete Dependency Binding
+     * @param {DependenciesApiDeleteDependencyBindingRequest} requestParameters Request parameters.
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public deleteDependencyBinding(requestParameters: DependenciesApiDeleteDependencyBindingRequest, options?: RawAxiosRequestConfig) {
+        return DependenciesApiFp(this.configuration).deleteDependencyBinding(requestParameters.level, requestParameters.key, requestParameters.organizationId, requestParameters.appId, requestParameters.providedType, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
+     * 
+     * @summary Delete Dependency Profile
+     * @param {DependenciesApiDeleteDependencyProfileRequest} requestParameters Request parameters.
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public deleteDependencyProfile(requestParameters: DependenciesApiDeleteDependencyProfileRequest, options?: RawAxiosRequestConfig) {
+        return DependenciesApiFp(this.configuration).deleteDependencyProfile(requestParameters.profileId, requestParameters.organizationId, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
+     * Lists the bindings and chats that use a profile, as deleting it would report them.
+     * @summary Get Dependency Profile Usage
+     * @param {DependenciesApiGetDependencyProfileUsageRequest} requestParameters Request parameters.
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public getDependencyProfileUsage(requestParameters: DependenciesApiGetDependencyProfileUsageRequest, options?: RawAxiosRequestConfig) {
+        return DependenciesApiFp(this.configuration).getDependencyProfileUsage(requestParameters.profileId, requestParameters.organizationId, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
+     * The organization\'s app overrides and the global ones.
+     * @summary List Agent Overrides
+     * @param {DependenciesApiListAgentOverridesRequest} requestParameters Request parameters.
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public listAgentOverrides(requestParameters: DependenciesApiListAgentOverridesRequest = {}, options?: RawAxiosRequestConfig) {
+        return DependenciesApiFp(this.configuration).listAgentOverrides(requestParameters.organizationId, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
+     * Dependency implementations (.rdep packages) the organization\'s stores offer, with whether each version is already added.
+     * @summary List Dependencies In App Stores
+     * @param {DependenciesApiListAppStoreDependenciesRequest} requestParameters Request parameters.
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public listAppStoreDependencies(requestParameters: DependenciesApiListAppStoreDependenciesRequest = {}, options?: RawAxiosRequestConfig) {
+        return DependenciesApiFp(this.configuration).listAppStoreDependencies(requestParameters.organizationId, options).then((request) => request(this.axios, this.basePath));
+    }
+
     /**
      * 
      * @summary List Configured Dependencies
@@ -9439,6 +10924,83 @@ export class DependenciesApi extends BaseAPI {
      */
     public listConfiguredDependencies(requestParameters: DependenciesApiListConfiguredDependenciesRequest = {}, options?: RawAxiosRequestConfig) {
         return DependenciesApiFp(this.configuration).listConfiguredDependencies(requestParameters.providedType, requestParameters.capability, requestParameters.includeUnavailable, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
+     * 
+     * @summary List Dependency Bindings
+     * @param {DependenciesApiListDependencyBindingsRequest} requestParameters Request parameters.
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public listDependencyBindings(requestParameters: DependenciesApiListDependencyBindingsRequest = {}, options?: RawAxiosRequestConfig) {
+        return DependenciesApiFp(this.configuration).listDependencyBindings(requestParameters.organizationId, requestParameters.appId, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
+     * 
+     * @summary List Dependency Implementations
+     * @param {DependenciesApiListDependencyImplementationsRequest} requestParameters Request parameters.
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public listDependencyImplementations(requestParameters: DependenciesApiListDependencyImplementationsRequest = {}, options?: RawAxiosRequestConfig) {
+        return DependenciesApiFp(this.configuration).listDependencyImplementations(requestParameters.organizationId, requestParameters.providedType, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
+     * 
+     * @summary List Dependency Profiles
+     * @param {DependenciesApiListDependencyProfilesRequest} requestParameters Request parameters.
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public listDependencyProfiles(requestParameters: DependenciesApiListDependencyProfilesRequest = {}, options?: RawAxiosRequestConfig) {
+        return DependenciesApiFp(this.configuration).listDependencyProfiles(requestParameters.organizationId, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
+     * Replaces an agent class\'s registry entry for one app the organization installed, or, for a host administrator only, for every app.
+     * @summary Save Agent Override
+     * @param {DependenciesApiSaveAgentOverrideRequest} requestParameters Request parameters.
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public saveAgentOverride(requestParameters: DependenciesApiSaveAgentOverrideRequest, options?: RawAxiosRequestConfig) {
+        return DependenciesApiFp(this.configuration).saveAgentOverride(requestParameters.agentOverrideRequest, requestParameters.organizationId, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
+     * 
+     * @summary Save Dependency Binding
+     * @param {DependenciesApiSaveDependencyBindingRequest} requestParameters Request parameters.
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public saveDependencyBinding(requestParameters: DependenciesApiSaveDependencyBindingRequest, options?: RawAxiosRequestConfig) {
+        return DependenciesApiFp(this.configuration).saveDependencyBinding(requestParameters.dependencyBindingRequest, requestParameters.organizationId, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
+     * 
+     * @summary Save Dependency Profile
+     * @param {DependenciesApiSaveDependencyProfileRequest} requestParameters Request parameters.
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public saveDependencyProfile(requestParameters: DependenciesApiSaveDependencyProfileRequest, options?: RawAxiosRequestConfig) {
+        return DependenciesApiFp(this.configuration).saveDependencyProfile(requestParameters.profileId, requestParameters.saveDependencyProfileRequest, requestParameters.organizationId, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
+     * Moves a profile to another stored version of its implementation.
+     * @summary Update Profile Implementation
+     * @param {DependenciesApiUpdateDependencyProfileImplementationRequest} requestParameters Request parameters.
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public updateDependencyProfileImplementation(requestParameters: DependenciesApiUpdateDependencyProfileImplementationRequest, options?: RawAxiosRequestConfig) {
+        return DependenciesApiFp(this.configuration).updateDependencyProfileImplementation(requestParameters.profileId, requestParameters.updateProfileImplementationRequest, requestParameters.organizationId, options).then((request) => request(this.axios, this.basePath));
     }
 }
 

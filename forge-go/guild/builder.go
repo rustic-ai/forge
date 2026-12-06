@@ -7,7 +7,6 @@ import (
 	"slices"
 
 	"github.com/cbroglie/mustache"
-	"github.com/rustic-ai/forge/forge-go/forgepath"
 	"github.com/rustic-ai/forge/forge-go/helper/idgen"
 	"github.com/rustic-ai/forge/forge-go/protocol"
 	"gopkg.in/yaml.v3"
@@ -264,29 +263,15 @@ func (b *GuildBuilder) Validate() error {
 	return nil
 }
 
-// BuildSpec runs the full build pipeline: applyDefaults → mergeDependencyMap →
-// resolveTemplates → validate → return a copy of the spec.
+// BuildSpec runs the full build pipeline: applyDefaults → resolveTemplates →
+// validate → return a copy of the spec. Dependencies are bound when the guild
+// is created, from the organization's bindings.
 func (b *GuildBuilder) BuildSpec() (*protocol.GuildSpec, error) {
 	if b.err != nil {
 		return nil, b.err
 	}
 
 	b.applyDefaults()
-
-	// Merge dependency configs: forge-home deps take priority over conf deps;
-	// spec-level deps (already in DependencyMap) take priority over both.
-	forgeHomeDeps := forgepath.Resolve(forgepath.DependencyConfigFile)
-	if err := b.mergeDependencyMap(forgeHomeDeps); err != nil {
-		return nil, fmt.Errorf("failed to merge forge-home dependencies: %w", err)
-	}
-	if err := b.mergeDependencyMap(forgepath.DependencyConfigPath()); err != nil {
-		return nil, fmt.Errorf("failed to merge dependencies: %w", err)
-	}
-	for _, path := range appProfilePaths(b.spec.App()) {
-		if err := b.mergeDependencyMap(path); err != nil {
-			return nil, fmt.Errorf("failed to merge app dependencies: %w", err)
-		}
-	}
 
 	if err := b.resolveTemplates(); err != nil {
 		return nil, fmt.Errorf("failed to resolve templates: %w", err)
@@ -357,33 +342,6 @@ func (b *GuildBuilder) applyDefaults() {
 			})
 		}
 	}
-}
-
-func (b *GuildBuilder) mergeDependencyMap(configPath string) error {
-	if b.spec.DependencyMap == nil {
-		b.spec.DependencyMap = make(map[string]protocol.DependencySpec)
-	}
-
-	content, err := os.ReadFile(configPath)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil
-		}
-		return fmt.Errorf("error reading dependency config file %s: %w", configPath, err)
-	}
-
-	var globalDeps map[string]protocol.DependencySpec
-	if err := yaml.Unmarshal(content, &globalDeps); err != nil {
-		return fmt.Errorf("failed to unmarshal global dependencies: %w", err)
-	}
-
-	for name, globalDep := range globalDeps {
-		if _, exists := b.spec.DependencyMap[name]; !exists {
-			b.spec.DependencyMap[name] = globalDep
-		}
-	}
-
-	return nil
 }
 
 // RenderConfiguration substitutes the spec's Configuration bag into its agents

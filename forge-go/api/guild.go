@@ -11,7 +11,6 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/rustic-ai/forge/forge-go/forgepath"
 	"github.com/rustic-ai/forge/forge-go/guild"
 	"github.com/rustic-ai/forge/forge-go/guild/store"
 	"github.com/rustic-ai/forge/forge-go/infraevents"
@@ -24,10 +23,6 @@ type CreateGuildRequest struct {
 	Spec           *protocol.GuildSpec `json:"spec"`
 	OrganizationID string              `json:"org_id"`
 	UserID         string              `json:"user_id"`
-}
-
-func dependencyConfigPath() string {
-	return forgepath.DependencyConfigPath()
 }
 
 func (s *Server) HandleCreateGuild(w http.ResponseWriter, r *http.Request) {
@@ -61,7 +56,7 @@ func (s *Server) HandleCreateGuild(w http.ResponseWriter, r *http.Request) {
 		Message:         "guild launch requested",
 	})
 
-	model, err := guild.Bootstrap(r.Context(), s.store, s.controlPusher, s.infraPublisher, req.Spec, req.OrganizationID, req.UserID, dependencyConfigPath())
+	model, err := guild.Bootstrap(r.Context(), s.store, s.controlPusher, s.infraPublisher, req.Spec, req.OrganizationID, req.UserID)
 	if err != nil {
 		ReplyError(w, http.StatusInternalServerError, "failed to bootstrap guild: "+err.Error())
 		return

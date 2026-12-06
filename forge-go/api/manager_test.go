@@ -5,10 +5,10 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"path/filepath"
 	"testing"
 
+	"github.com/rustic-ai/forge/forge-go/dependencies/deptest"
 	"github.com/rustic-ai/forge/forge-go/guild"
 	"github.com/rustic-ai/forge/forge-go/guild/store"
 	"github.com/rustic-ai/forge/forge-go/protocol"
@@ -68,7 +68,7 @@ func TestManagerEnsureGuildAndGetSpec(t *testing.T) {
 		Name:        "Manager Guild",
 		Description: "for manager API test",
 		Agents: []protocol.AgentSpec{
-			{ID: "g-manager-1#a-0", Name: "Echo", Description: "echo", ClassName: "test.Echo"},
+			{ID: "g-manager-1#a-0", Name: "Echo", Description: "echo", ClassName: "rustic_ai.core.test.Echo"},
 		},
 	}
 
@@ -105,13 +105,11 @@ func TestManagerEnsureGuildAndGetSpec(t *testing.T) {
 
 func TestManagerAgentRouteAndHeartbeatLifecycle(t *testing.T) {
 	ts, db := newManagerTestServer(t)
-	dependencyConfig := filepath.Join(t.TempDir(), "agent-dependencies.yaml")
-	require.NoError(t, os.WriteFile(dependencyConfig, []byte(`dynamic_llm:
+	deptest.Legacy(t, db, `dynamic_llm:
   class_name: test.LLMResolver
   provided_type: test.LLM
   properties: {model: test-model}
-`), 0o600))
-	t.Setenv("FORGE_DEPENDENCY_CONFIG", dependencyConfig)
+`, "org-2")
 
 	spec := &protocol.GuildSpec{ID: "g-manager-2", Name: "G2", Description: "d"}
 	ensureReq := EnsureGuildRequest{GuildSpec: spec, OrganizationID: "org-2", CreatedBy: "user-2"}
@@ -125,7 +123,7 @@ func TestManagerAgentRouteAndHeartbeatLifecycle(t *testing.T) {
 		ID:          "g-manager-2#a-1",
 		Name:        "A1",
 		Description: "d",
-		ClassName:   "test.Agent",
+		ClassName:   "rustic_ai.core.test.Agent",
 		DependencyMap: map[string]protocol.DependencySpec{
 			"llm": {
 				ClassName:    "test.LLMResolver",
@@ -211,7 +209,7 @@ func TestManagerAgentRouteAndHeartbeatLifecycle(t *testing.T) {
 	assert.True(t, updPayload.Found)
 	assert.Equal(t, store.AgentStatusStarting, updPayload.Status)
 
-	routeReq := AddRouteRequest{RoutingRule: &protocol.RoutingRule{AgentType: strPtr("test.Agent")}}
+	routeReq := AddRouteRequest{RoutingRule: &protocol.RoutingRule{AgentType: strPtr("rustic_ai.core.test.Agent")}}
 	routeResp := jsonRequest(t, http.MethodPost, ts.URL+"/manager/guilds/g-manager-2/routes", routeReq, nil)
 	defer func() { _ = routeResp.Body.Close() }()
 	require.Equal(t, http.StatusCreated, routeResp.StatusCode)
@@ -295,7 +293,7 @@ func TestManagerEnsureGuild_CreatesWithResolvedFilesystemPathBase(t *testing.T) 
 				ID:          "g-manager-fs#a-0",
 				Name:        "Worker",
 				Description: "worker",
-				ClassName:   "test.Agent",
+				ClassName:   "rustic_ai.core.test.Agent",
 				DependencyMap: map[string]protocol.DependencySpec{
 					"filesystem": {
 						ClassName: "rustic_ai.core.guild.agent_ext.depends.filesystem.FileSystemResolver",
@@ -387,7 +385,7 @@ func TestManagerEnsureGuild_CreatesWithS3FilesystemGlobalRoot(t *testing.T) {
 				ID:          "g-manager-s3#a-0",
 				Name:        "Worker",
 				Description: "worker",
-				ClassName:   "test.Agent",
+				ClassName:   "rustic_ai.core.test.Agent",
 				DependencyMap: map[string]protocol.DependencySpec{
 					"filesystem": {
 						ClassName: "rustic_ai.core.guild.agent_ext.depends.filesystem.FileSystemResolver",
@@ -441,7 +439,7 @@ func TestManagerEnsureGuild_CreatesWithGCSFilesystemGlobalRoot(t *testing.T) {
 				ID:          "g-manager-gcs#a-0",
 				Name:        "Worker",
 				Description: "worker",
-				ClassName:   "test.Agent",
+				ClassName:   "rustic_ai.core.test.Agent",
 				DependencyMap: map[string]protocol.DependencySpec{
 					"filesystem": {
 						ClassName: "rustic_ai.core.guild.agent_ext.depends.filesystem.FileSystemResolver",
@@ -509,7 +507,7 @@ func TestManagerEnsureAgent_RefreshesGuildManagerRow(t *testing.T) {
 	const guildID = "g-manager-refresh"
 	spec := &protocol.GuildSpec{
 		ID: guildID, Name: "G", Description: "d",
-		Agents: []protocol.AgentSpec{{ID: guildID + "#a-0", Name: "Echo", Description: "echo", ClassName: "test.Echo"}},
+		Agents: []protocol.AgentSpec{{ID: guildID + "#a-0", Name: "Echo", Description: "echo", ClassName: "rustic_ai.core.test.Echo"}},
 	}
 	resp := jsonRequest(t, http.MethodPost, ts.URL+"/manager/guilds/ensure",
 		EnsureGuildRequest{GuildSpec: spec, OrganizationID: "org-1", CreatedBy: "user-1"}, nil)
@@ -552,7 +550,7 @@ func TestManagerEnsureAgent_RejectsChangedSpecForOtherAgents(t *testing.T) {
 	_ = resp.Body.Close()
 	require.Equal(t, http.StatusOK, resp.StatusCode)
 
-	agent := protocol.AgentSpec{ID: guildID + "#a-1", Name: "A1", Description: "d", ClassName: "test.Agent",
+	agent := protocol.AgentSpec{ID: guildID + "#a-1", Name: "A1", Description: "d", ClassName: "rustic_ai.core.test.Agent",
 		Properties: map[string]interface{}{"mode": "one"}}
 	status, _ := ensureAgent(t, ts, guildID, agent)
 	require.Equal(t, http.StatusCreated, status)
@@ -563,7 +561,7 @@ func TestManagerEnsureAgent_RejectsChangedSpecForOtherAgents(t *testing.T) {
 	assert.Equal(t, http.StatusConflict, status)
 
 	impostor := managerAgentSpec(guildID, "http://127.0.0.1:1")
-	impostor.ClassName = "test.NotTheManager"
+	impostor.ClassName = "rustic_ai.core.test.NotTheManager"
 	status, _ = ensureAgent(t, ts, guildID, impostor)
 	require.Equal(t, http.StatusCreated, status)
 	impostor.Properties["manager_api_base_url"] = "http://127.0.0.1:2"

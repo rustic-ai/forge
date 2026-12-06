@@ -20,7 +20,7 @@ func TestHandler_NATS_SpawnStop(t *testing.T) {
 
 	reg := loadTestRegistry(t, `entries:
   - id: TestAgent
-    class_name: "test.Agent"
+    class_name: "rustic_ai.core.test.Agent"
     runtime: binary
     executable: "/bin/echo"
 `)
@@ -38,7 +38,7 @@ func TestHandler_NATS_SpawnStop(t *testing.T) {
 		GuildID:   "guild-nats",
 		AgentSpec: protocol.AgentSpec{
 			ID:        "agent-nats",
-			ClassName: "test.Agent",
+			ClassName: "rustic_ai.core.test.Agent",
 		},
 	}
 	spawnWrapper := map[string]interface{}{"command": "spawn", "payload": spawnReq}

@@ -898,6 +898,11 @@ type AgentLock struct {
 	// Python is the interpreter version the lock was resolved for (the
 	// manifest's locks.python).
 	Python string `json:"python,omitempty"`
+	// Resolvers are the packages of the dependency implementations the
+	// agent is bound to. They are installed after the lock, constrained by
+	// it, so they can't change a locked package; one that doesn't fit fails
+	// the build.
+	Resolvers []string `json:"resolvers,omitempty"`
 }
 
 // Validate checks the AgentSpec for correctness.

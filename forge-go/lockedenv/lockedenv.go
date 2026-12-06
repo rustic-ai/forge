@@ -10,7 +10,11 @@
 //  2. uv pip install of the platform packages, resolved as today;
 //  3. uv pip install --require-hashes --no-deps of the app's lock, so every
 //     app package is exactly the one that was packed;
-//  4. uv pip check. If the platform has moved on and no longer fits the lock,
+//  4. uv pip install of the resolver packages of the agent's dependency
+//     bindings, constrained by every package already installed: the lock's
+//     pins and the platform packages with their dependencies. One that would
+//     change any of them fails the build; it is never re-resolved;
+//  5. uv pip check. If the platform has moved on and no longer fits the lock,
 //     the agent's own requirements are re-resolved on top ("re-resolved"),
 //     unless the app trust mode is "trusted", which refuses instead.
 //
@@ -57,7 +61,23 @@ const MarkerFile = "environment.json"
 const (
 	StatusLocked     = "locked"
 	StatusReResolved = "re-resolved"
+	// StatusOverridden marks an environment built from a Studio override
+	// that changed a locked agent's packages: the lock no longer applies.
+	StatusOverridden = "overridden"
 )
+
+// ErrResolversDontFit marks a build that failed because the resolver
+// packages of the agent's bindings conflict with what the environment
+// already holds (the lock and the platform).
+var ErrResolversDontFit = errors.New("dependency packages don't fit")
+
+// resolverConflict is uv's error for resolver packages that don't fit; it
+// reads as uv's error and is ErrResolversDontFit.
+type resolverConflict struct{ err error }
+
+func (c resolverConflict) Error() string        { return c.err.Error() }
+func (c resolverConflict) Unwrap() error        { return c.err }
+func (c resolverConflict) Is(target error) bool { return target == ErrResolversDontFit }
 
 // BuildTimeout bounds one environment build. A build runs on its own
 // context: a caller that stops waiting doesn't cancel it for the others.
@@ -72,7 +92,41 @@ const (
 	// installedLock is the copy of the validated lock the build installs
 	// from, kept in the environment.
 	installedLock = "forge-lock.txt"
+	// installedConstraints pins the versions already installed (the lock's
+	// and the platform's, without hashes) for installing resolver packages
+	// on top of them.
+	installedConstraints = "forge-constraints.txt"
 )
+
+// constraintsFor builds a constraints file from the lock's entries and the
+// packages `uv pip freeze` lists as installed. Installed versions win; lines
+// that aren't name==version (editable or local installs) can't be
+// constraints and are left out.
+func constraintsFor(requirements []Requirement, freeze []byte, keep func(name string) bool) []byte {
+	pins := map[string]string{}
+	for _, requirement := range requirements {
+		pins[registry.RequirementName(requirement.Name)] = requirement.Version
+	}
+	for _, line := range freezeLines(freeze) {
+		name, version, ok := strings.Cut(line, "==")
+		if !ok || strings.ContainsAny(version, " ;@") {
+			continue
+		}
+		pins[registry.RequirementName(name)] = strings.TrimSpace(version)
+	}
+	names := make([]string, 0, len(pins))
+	for name := range pins {
+		if keep == nil || keep(name) {
+			names = append(names, name)
+		}
+	}
+	sort.Strings(names)
+	var b strings.Builder
+	for _, name := range names {
+		fmt.Fprintf(&b, "%s==%s\n", name, pins[name])
+	}
+	return []byte(b.String())
+}
 
 // Environment is environment.json.
 type Environment struct {
@@ -92,6 +146,9 @@ type Environment struct {
 	Requirements []string `json:"requirements,omitempty"`
 	// HostExtraDeps are FORGE_EXTRA_DEPS installed on top, not from the lock.
 	HostExtraDeps []string `json:"host_extra_deps,omitempty"`
+	// Resolvers are the dependency implementations' packages installed on
+	// top, constrained by the lock.
+	Resolvers []string `json:"resolvers,omitempty"`
 	// Packages is `uv pip freeze`: what the environment really holds.
 	Packages []string `json:"packages"`
 	Problem  string   `json:"problem,omitempty"`
@@ -167,6 +224,7 @@ func Key(lock *protocol.AgentLock, requirements ...string) string {
 		strings.Join(hostExtraDeps(), ","),
 		index, lock.SHA256, lock.Python,
 		strings.Join(normalizeRequirements(requirements), "\x00"),
+		strings.Join(normalizeRequirements(lock.Resolvers), ","),
 	}, "\x00")
 	sum := sha256.Sum256([]byte(material))
 	return hex.EncodeToString(sum[:16])
@@ -208,7 +266,7 @@ func Read(dir string) (*Environment, error) {
 	if err := json.Unmarshal(data, &env); err != nil {
 		return nil, fmt.Errorf("invalid %s in %s: %w", MarkerFile, dir, err)
 	}
-	if env.Status != StatusLocked && env.Status != StatusReResolved {
+	if env.Status != StatusLocked && env.Status != StatusReResolved && env.Status != StatusOverridden {
 		return nil, fmt.Errorf("invalid %s in %s: unknown status %q", MarkerFile, dir, env.Status)
 	}
 	if env.LockHash == "" || env.BuiltAt == "" {
@@ -247,10 +305,34 @@ func usable(env *Environment, dir string) error {
 // BuildTimeout: when ctx ends the caller stops waiting, but the build goes on
 // for the others.
 func Ensure(ctx context.Context, lock *protocol.AgentLock, requirements []string) (string, error) {
+	return ensure(ctx, lock, requirements, false)
+}
+
+// EnsureOverridden builds the environment of an agent whose app version
+// locked it, but whose class Studio overrides with other packages: the
+// lock no longer describes the agent, so the override's requirements are
+// resolved instead and the environment is recorded as overridden.
+func EnsureOverridden(ctx context.Context, lock *protocol.AgentLock, requirements []string) (string, error) {
+	return ensure(ctx, lock, requirements, true)
+}
+
+// OverriddenDir is the folder of an overridden environment.
+func OverriddenDir(lock *protocol.AgentLock, requirements ...string) string {
+	return Dir(lock, append(append([]string(nil), requirements...), overriddenMarker)...)
+}
+
+// overriddenMarker keeps an overridden environment's key apart from the
+// locked one's.
+const overriddenMarker = "forge-overridden"
+
+func ensure(ctx context.Context, lock *protocol.AgentLock, requirements []string, overridden bool) (string, error) {
 	if lock == nil {
 		return "", errors.New("no lock")
 	}
 	dir := Dir(lock, requirements...)
+	if overridden {
+		dir = OverriddenDir(lock, requirements...)
+	}
 	if env, err := readReady(dir, lock); err == nil {
 		return dir, usable(env, dir)
 	}
@@ -268,7 +350,7 @@ func Ensure(ctx context.Context, lock *protocol.AgentLock, requirements []string
 		go func() {
 			buildCtx, cancel := context.WithTimeout(context.Background(), BuildTimeout)
 			defer cancel()
-			env, err := create(buildCtx, &lockCopy, reqs, dir)
+			env, err := create(buildCtx, &lockCopy, reqs, dir, overridden)
 			mu.Lock()
 			b.env, b.err = env, err
 			delete(inflight, dir)
@@ -292,8 +374,8 @@ func Ensure(ctx context.Context, lock *protocol.AgentLock, requirements []string
 // it into place when complete, so dir only ever holds a finished
 // environment. If another build (here or in another process) finished
 // first, its environment is used and this one discarded.
-func create(ctx context.Context, lock *protocol.AgentLock, requirements []string, dir string) (*Environment, error) {
-	data, _, err := ReadLock(lock)
+func create(ctx context.Context, lock *protocol.AgentLock, requirements []string, dir string, overridden bool) (*Environment, error) {
+	data, pinned, err := ReadLock(lock)
 	if err != nil {
 		return nil, err
 	}
@@ -332,12 +414,34 @@ func create(ctx context.Context, lock *protocol.AgentLock, requirements []string
 		return nil, fmt.Errorf("install platform packages: %w", err)
 	}
 
+	resolvers := normalizeRequirements(lock.Resolvers)
+	if overridden {
+		// The override replaces the lock, but neither it nor the resolvers
+		// may move the platform packages.
+		if packages := append(append([]string(nil), requirements...), resolvers...); len(packages) > 0 {
+			if err := installConstrained(run, tmp, python, nil, isPlatformName, packages); err != nil {
+				return nil, fmt.Errorf("install the overriding packages %s: %w", strings.Join(packages, " "), err)
+			}
+		}
+		if extras := hostExtraDeps(); len(extras) > 0 {
+			if _, err := run(append([]string{"pip", "install", "--quiet", "--python", python}, extras...)...); err != nil {
+				return nil, fmt.Errorf("install FORGE_EXTRA_DEPS: %w", err)
+			}
+		}
+		return finish(run, lock, requirements, resolvers, dir, tmp, python, hostPython, platform, StatusOverridden, "", &published)
+	}
+
 	// A lock resolved for another Python minor version would install wheels
 	// built for it, or none; treat it like a lock that doesn't fit.
 	problem := pythonMismatch(lock.Python, hostPython)
 	if problem == "" {
 		if _, err := run("pip", "install", "--quiet", "--python", python, "--require-hashes", "--no-deps", "-r", lockCopy); err != nil {
 			return nil, fmt.Errorf("install locked packages (hashes checked): %w", err)
+		}
+		if len(resolvers) > 0 {
+			if err := installConstrained(run, tmp, python, pinned, nil, resolvers); err != nil {
+				return nil, fmt.Errorf("the dependency packages %s don't fit the locked packages of %s %s or the platform: %w", strings.Join(resolvers, " "), lock.App, lock.Version, resolverConflict{err})
+			}
 		}
 	}
 	extras := hostExtraDeps()
@@ -362,12 +466,36 @@ func create(ctx context.Context, lock *protocol.AgentLock, requirements []string
 		}
 		slog.Warn("locked packages don't fit this Forge; re-resolving the agent's requirements instead, so the environment is not exactly what was packed",
 			"app", lock.App, "version", lock.Version, "lock", lock.File, "problem", problem, "requirements", requirements)
-		if _, err := run(append([]string{"pip", "install", "--quiet", "--python", python}, requirements...)...); err != nil {
+		if err := installConstrained(run, tmp, python, nil, isPlatformName, append(append([]string(nil), requirements...), resolvers...)); err != nil {
 			return nil, fmt.Errorf("re-resolve %s: %w", strings.Join(requirements, " "), err)
 		}
 		status = StatusReResolved
 	}
+	return finish(run, lock, requirements, resolvers, dir, tmp, python, hostPython, platform, status, problem, &published)
+}
 
+// installConstrained installs packages into an environment without changing
+// what it already holds: every installed package (those keep accepts, when
+// keep is set) and the lock's pins become constraints.
+func installConstrained(run func(args ...string) ([]byte, error), dir, python string, pinned []Requirement, keep func(string) bool, packages []string) error {
+	freeze, err := run("pip", "freeze", "--python", python)
+	if err != nil {
+		return fmt.Errorf("list installed packages: %w", err)
+	}
+	constraints := filepath.Join(dir, installedConstraints)
+	if err := os.WriteFile(constraints, constraintsFor(pinned, freeze, keep), 0o644); err != nil {
+		return err
+	}
+	_, err = run(append([]string{"pip", "install", "--quiet", "--python", python, "-c", constraints}, packages...)...)
+	return err
+}
+
+// isPlatformName reports whether a distribution name is a platform package.
+func isPlatformName(name string) bool { return registry.IsPlatformPackage(name) }
+
+// finish records what an environment holds and moves it into place.
+func finish(run func(args ...string) ([]byte, error), lock *protocol.AgentLock, requirements, resolvers []string,
+	dir, tmp, python, hostPython string, platform []string, status, problem string, published *bool) (*Environment, error) {
 	freeze, err := run("pip", "freeze", "--python", python)
 	if err != nil {
 		return nil, fmt.Errorf("list installed packages: %w", err)
@@ -375,7 +503,7 @@ func create(ctx context.Context, lock *protocol.AgentLock, requirements []string
 	record := &Environment{
 		App: lock.App, Version: lock.Version, LockFile: lock.File, LockHash: lock.SHA256, Key: filepath.Base(dir),
 		Status: status, Python: hostPython, LockPython: lock.Python, Platform: platform,
-		Requirements: normalizeRequirements(requirements), HostExtraDeps: extras,
+		Requirements: normalizeRequirements(requirements), HostExtraDeps: hostExtraDeps(), Resolvers: resolvers,
 		Packages: freezeLines(freeze), Problem: problem, BuiltAt: time.Now().UTC().Format(time.RFC3339),
 	}
 	if err := writeMarker(tmp, record); err != nil {
@@ -397,7 +525,7 @@ func create(ctx context.Context, lock *protocol.AgentLock, requirements []string
 			return nil, fmt.Errorf("move the environment into place: %w", err)
 		}
 	}
-	published = true
+	*published = true
 	return record, nil
 }
 

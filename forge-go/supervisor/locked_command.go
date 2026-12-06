@@ -18,7 +18,13 @@ func resolveAgentCommand(ctx context.Context, entry *registry.AgentRegistryEntry
 	if agentSpec.ForgeLock == nil || entry.Runtime != registry.RuntimeUVX {
 		return registry.ResolveCommand(entry, agentSpec.ForgeExtraDeps), nil
 	}
-	dir, err := lockedenv.Ensure(ctx, agentSpec.ForgeLock, registry.AgentRequirements(entry, agentSpec.ForgeExtraDeps))
+	ensure := lockedenv.Ensure
+	if entry.LockDropped {
+		// A Studio override changed the class's packages: the lock no
+		// longer describes the agent.
+		ensure = lockedenv.EnsureOverridden
+	}
+	dir, err := ensure(ctx, agentSpec.ForgeLock, registry.AgentRequirements(entry, agentSpec.ForgeExtraDeps))
 	if err != nil {
 		return nil, fmt.Errorf("prepare locked environment for %s: %w", agentSpec.ID, err)
 	}
@@ -32,13 +38,15 @@ func resolveAgentCommand(ctx context.Context, entry *registry.AgentRegistryEntry
 // an unusable lock stops the launch rather than running unpinned.
 func resolveContainerCommand(entry *registry.AgentRegistryEntry, agentSpec *protocol.AgentSpec) ([]string, error) {
 	extraDeps := agentSpec.ForgeExtraDeps
-	if agentSpec.ForgeLock != nil && entry.Runtime == registry.RuntimeUVX {
+	if agentSpec.ForgeLock != nil && entry.Runtime == registry.RuntimeUVX && !entry.LockDropped {
 		pins, err := lockedenv.PinnedRequirements(agentSpec.ForgeLock)
 		if err != nil {
 			return nil, fmt.Errorf("locked agent %s can't run in a container: %w", agentSpec.ID, err)
 		}
 		slog.Info("locked agent runs in a container with pinned versions; hashes are not enforced there", "agent_id", agentSpec.ID, "lock", agentSpec.ForgeLock.File)
-		extraDeps = append(append([]string(nil), extraDeps...), pins...)
+		extraDeps = append(append(append([]string(nil), extraDeps...), pins...), agentSpec.ForgeLock.Resolvers...)
+	} else if agentSpec.ForgeLock != nil {
+		extraDeps = append(append([]string(nil), extraDeps...), agentSpec.ForgeLock.Resolvers...)
 	}
 	return registry.ResolveCommand(entry, extraDeps), nil
 }

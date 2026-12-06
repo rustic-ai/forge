@@ -242,7 +242,7 @@ func startSingleProcessForgeServer(t *testing.T, binPath, forgeRoot string, nats
 	require.NoError(t, os.MkdirAll(dataDir, 0o755))
 
 	registryPath := filepath.Join(forgeRoot, "forge-go", "conf", "forge-agent-registry.yaml")
-	dependencyConfigPath := filepath.Join(forgeRoot, "forge-go", forgepath.DefaultDependencyConfigPath)
+	implementationsDir := filepath.Join(forgeRoot, "forge-go", forgepath.DefaultImplementationsDir)
 	forgePythonPath := filepath.Join(forgeRoot, "forge-python")
 
 	args := []string{
@@ -251,7 +251,7 @@ func startSingleProcessForgeServer(t *testing.T, binPath, forgeRoot string, nats
 		"--db", "sqlite:///" + dbPath,
 		"--embedded-redis-addr", embeddedRedisAddr,
 		"--data-dir", dataDir,
-		"--dependency-config", dependencyConfigPath,
+		"--implementations-dir", implementationsDir,
 		"--with-client",
 		"--client-node-id", "rustic-ui-single-node",
 		"--client-metrics-addr", "127.0.0.1:0",

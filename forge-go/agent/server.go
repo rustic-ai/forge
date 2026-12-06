@@ -57,6 +57,7 @@ func StartServer(ctx context.Context, cfg *ServerConfig) error {
 	if err != nil {
 		return fmt.Errorf("load agent credential declarations: %w", err)
 	}
+	defer registry.FollowOverrides(credentialRegistry)()
 	if unsafeProviders {
 		l.Warn("UNSAFE SECRET PROVIDERS ENABLED; runtime credentials may be read outside the OS keychain", "providers", strings.Join(providerNames, ","))
 	}
@@ -65,14 +66,19 @@ func StartServer(ctx context.Context, cfg *ServerConfig) error {
 	l.Info("Connecting to database", "url", cfg.DatabaseURL, "driver", driverName)
 	_ = os.Setenv("FORGE_DATABASE_URL", cfg.DatabaseURL)
 	_ = os.Setenv("FORGE_MANAGER_API_BASE_URL", deriveManagerAPIBaseURL(cfg.ListenAddress, cfg.ManagerAPIBaseURL))
-	if strings.TrimSpace(cfg.DependencyConfig) != "" {
-		_ = os.Setenv(forgepath.DependencyConfigEnv, cfg.DependencyConfig)
-	}
 	db, err := store.NewGormStore(driverName, dbDSN)
 	if err != nil {
 		return fmt.Errorf("database connection failed: %w", err)
 	}
 	defer func() { _ = db.Close() }()
+	if count, err := dependencies.SyncBuiltins(db, cfg.ImplementationsDir); err != nil {
+		return fmt.Errorf("load dependency implementations from %s: %w", cfg.ImplementationsDir, err)
+	} else if count > 0 {
+		l.Info("Loaded built-in dependency implementations", "dir", cfg.ImplementationsDir, "count", count)
+	}
+	if err := api.MirrorAgentOverrides(db); err != nil {
+		return fmt.Errorf("write agent overrides: %w", err)
+	}
 
 	// Determine backend and start only the required embedded servers.
 	backend := strings.ToLower(strings.TrimSpace(cfg.Backend))
@@ -316,7 +322,7 @@ func StartServer(ctx context.Context, cfg *ServerConfig) error {
 			}
 		}
 
-		resolvedRequirements, err := api.ResolveAgentCredentialRequirements(&req.AgentSpec, req.DependencyProfiles, credentialRegistry, cfg.DependencyConfig)
+		resolvedRequirements, err := api.ResolveAgentCredentialRequirements(&req.AgentSpec, req.DependencyProfiles, credentialRegistry, db, gm.OrganizationID)
 		if err != nil {
 			_ = responder.SendError(ctx, req.RequestID, fmt.Sprintf("failed to resolve agent credential requirements: %v", err))
 			return
@@ -435,7 +441,7 @@ func StartServer(ctx context.Context, cfg *ServerConfig) error {
 		WithDataDir(fsRoot).
 		WithMaxFileUploadBytes(maxFileUploadBytes).
 		WithObservability(cfg.TelemetryMode, cfg.TelemetrySQLiteDBPath).
-		WithModelFit("", cfg.DependencyConfig, nil).
+		WithModelFit("", nil).
 		WithLaunchPreparationControl(controlPlane)
 	if err := httpServer.ValidateConfiguration(); err != nil {
 		return err
@@ -472,7 +478,7 @@ func StartServer(ctx context.Context, cfg *ServerConfig) error {
 		embeddedClientNodeID string
 	)
 	if cfg.WithClient {
-		readyProfiles, err := httpServer.ReadyDependencyProfiles(cfg.DependencyConfig)
+		readyProfiles, err := httpServer.ReadyDependencyProfiles()
 		if err != nil {
 			return fmt.Errorf("evaluate embedded client dependency readiness: %w", err)
 		}
@@ -500,11 +506,10 @@ func StartServer(ctx context.Context, cfg *ServerConfig) error {
 			OAuthManager:            httpServer.OAuthManager(),
 			SecretProvider:          secretProvider,
 			SecretProviders:         cfg.SecretProviders,
-			DependencyConfig:        cfg.DependencyConfig,
 			ReadyDependencyProfiles: readyProfiles,
 			ReadinessProvided:       true,
 			ReadinessProvider: func() ([]string, error) {
-				return httpServer.ReadyDependencyProfiles(cfg.DependencyConfig)
+				return httpServer.ReadyDependencyProfiles()
 			},
 		}
 		l.Info("In-process Forge client enabled",

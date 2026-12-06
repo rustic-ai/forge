@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/rustic-ai/forge/forge-go/dependencies/deptest"
 	"github.com/rustic-ai/forge/forge-go/protocol"
 	"github.com/rustic-ai/forge/forge-go/registry"
 	"github.com/stretchr/testify/require"
@@ -15,7 +16,7 @@ func TestResolveAgentCredentialRequirementsUsesOnlyRegistryAndSelectedProfiles(t
 	registryPath := filepath.Join(dir, "registry.yaml")
 	require.NoError(t, os.WriteFile(registryPath, []byte(`entries:
   - id: SERPAgent
-    class_name: test.SERPAgent
+    class_name: rustic_ai.core.test.SERPAgent
     runtime: uvx
     requirements:
       secrets:
@@ -23,14 +24,14 @@ func TestResolveAgentCredentialRequirementsUsesOnlyRegistryAndSelectedProfiles(t
           env: SERP_API_KEY
           label: SERP API Key
   - id: LLMAgent
-    class_name: test.LLMAgent
+    class_name: rustic_ai.core.test.LLMAgent
     runtime: uvx
 `), 0o600))
 	reg, err := registry.Load(registryPath, nil)
 	require.NoError(t, err)
 
-	profilesPath := filepath.Join(dir, "dependencies.yaml")
-	require.NoError(t, os.WriteFile(profilesPath, []byte(`llm_openai:
+	db := newFixtureStore(t)
+	deptest.Legacy(t, db, `llm_openai:
   class_name: test.LLMResolver
   provided_type: test.LLM
   requirements:
@@ -43,24 +44,24 @@ llm_local:
   class_name: test.LLMResolver
   provided_type: test.LLM
   properties: {model: local}
-`), 0o600))
+`, testOrgID)
 
 	serp := protocol.NewAgentSpec()
-	serp.ID, serp.Name, serp.ClassName = "serp", "Search", "test.SERPAgent"
+	serp.ID, serp.Name, serp.ClassName = "serp", "Search", "rustic_ai.core.test.SERPAgent"
 	serp.Resources.Secrets = []string{"MUST_NOT_BE_USED"}
-	resolved, err := ResolveAgentCredentialRequirements(&serp, nil, reg, profilesPath)
+	resolved, err := ResolveAgentCredentialRequirements(&serp, nil, reg, db, testOrgID)
 	require.NoError(t, err)
 	require.Len(t, resolved.Secrets, 1)
 	require.Equal(t, "SERP_API_KEY", resolved.Secrets[0].Key)
 
 	llm := protocol.NewAgentSpec()
-	llm.ID, llm.Name, llm.ClassName = "llm", "LLM", "test.LLMAgent"
-	resolved, err = ResolveAgentCredentialRequirements(&llm, []string{"llm_openai"}, reg, profilesPath)
+	llm.ID, llm.Name, llm.ClassName = "llm", "LLM", "rustic_ai.core.test.LLMAgent"
+	resolved, err = ResolveAgentCredentialRequirements(&llm, []string{"llm_openai"}, reg, db, testOrgID)
 	require.NoError(t, err)
 	require.Len(t, resolved.Secrets, 1)
 	require.Equal(t, "OPENAI_API_KEY", resolved.Secrets[0].Key)
 
-	resolved, err = ResolveAgentCredentialRequirements(&llm, []string{"llm_local"}, reg, profilesPath)
+	resolved, err = ResolveAgentCredentialRequirements(&llm, []string{"llm_local"}, reg, db, testOrgID)
 	require.NoError(t, err)
 	require.Empty(t, resolved.Secrets)
 }
@@ -70,7 +71,7 @@ func TestResolveAgentCredentialRequirementsRejectsConflictingDeclarations(t *tes
 	registryPath := filepath.Join(dir, "registry.yaml")
 	require.NoError(t, os.WriteFile(registryPath, []byte(`entries:
   - id: Agent
-    class_name: test.Agent
+    class_name: rustic_ai.core.test.Agent
     runtime: uvx
     requirements:
       secrets:
@@ -80,8 +81,8 @@ func TestResolveAgentCredentialRequirementsRejectsConflictingDeclarations(t *tes
 `), 0o600))
 	reg, err := registry.Load(registryPath, nil)
 	require.NoError(t, err)
-	profilesPath := filepath.Join(dir, "dependencies.yaml")
-	require.NoError(t, os.WriteFile(profilesPath, []byte(`profile:
+	db := newFixtureStore(t)
+	deptest.Legacy(t, db, `profile:
   class_name: test.Resolver
   provided_type: test.Type
   requirements:
@@ -90,11 +91,11 @@ func TestResolveAgentCredentialRequirementsRejectsConflictingDeclarations(t *tes
         env: OTHER_ENV
         label: Shared Key
   properties: {}
-`), 0o600))
+`, testOrgID)
 
 	agent := protocol.NewAgentSpec()
-	agent.ID, agent.Name, agent.ClassName = "agent", "Agent", "test.Agent"
-	_, err = ResolveAgentCredentialRequirements(&agent, []string{"profile"}, reg, profilesPath)
+	agent.ID, agent.Name, agent.ClassName = "agent", "Agent", "rustic_ai.core.test.Agent"
+	_, err = ResolveAgentCredentialRequirements(&agent, []string{"profile"}, reg, db, testOrgID)
 	require.ErrorContains(t, err, "conflicting declarations")
 }
 
@@ -103,7 +104,7 @@ func TestResolveAgentCredentialRequirementsDeduplicatesAndUnionsSources(t *testi
 	registryPath := filepath.Join(dir, "registry.yaml")
 	require.NoError(t, os.WriteFile(registryPath, []byte(`entries:
   - id: Agent
-    class_name: test.Agent
+    class_name: rustic_ai.core.test.Agent
     runtime: binary
     requirements:
       secrets:
@@ -120,8 +121,8 @@ func TestResolveAgentCredentialRequirementsDeduplicatesAndUnionsSources(t *testi
 `), 0o600))
 	reg, err := registry.Load(registryPath, nil)
 	require.NoError(t, err)
-	profilesPath := filepath.Join(dir, "dependencies.yaml")
-	require.NoError(t, os.WriteFile(profilesPath, []byte(`profile:
+	db := newFixtureStore(t)
+	deptest.Legacy(t, db, `profile:
   class_name: test.Resolver
   provided_type: test.Type
   requirements:
@@ -136,15 +137,15 @@ func TestResolveAgentCredentialRequirementsDeduplicatesAndUnionsSources(t *testi
         label: Google Account
         scopes: [scope.two, scope.one]
   properties: {}
-`), 0o600))
+`, testOrgID)
 
 	agent := protocol.NewAgentSpec()
-	agent.ID, agent.Name, agent.ClassName = "agent", "Agent", "test.Agent"
+	agent.ID, agent.Name, agent.ClassName = "agent", "Agent", "rustic_ai.core.test.Agent"
 	resolved, err := resolveGuildCredentialRequirements(
 		&protocol.GuildSpec{Agents: []protocol.AgentSpec{agent}},
 		map[string][]string{"agent": {"profile"}},
 		reg,
-		profilesPath,
+		mustLoadProfiles(t, newProfileSource(db, testOrgID)),
 	)
 	require.NoError(t, err)
 	require.Len(t, resolved, 1)
@@ -155,4 +156,11 @@ func TestResolveAgentCredentialRequirementsDeduplicatesAndUnionsSources(t *testi
 	require.False(t, isOptional(resolved[0].OAuth[0].Need.Optional), "a mandatory declaration must dominate")
 	require.Equal(t, []string{"scope.one", "scope.two"}, resolved[0].OAuth[0].Need.Scopes)
 	require.Len(t, resolved[0].OAuth[0].Sources, 2)
+}
+
+func mustLoadProfiles(t *testing.T, source profileSource) map[string]configuredDependencyProfile {
+	t.Helper()
+	profiles, err := source.load()
+	require.NoError(t, err)
+	return profiles
 }

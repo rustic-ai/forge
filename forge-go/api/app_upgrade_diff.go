@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/json"
 	"fmt"
 	"path/filepath"
 	"sort"
@@ -8,6 +9,7 @@ import (
 
 	"github.com/rustic-ai/forge/forge-go/app"
 	"github.com/rustic-ai/forge/forge-go/applayers"
+	"github.com/rustic-ai/forge/forge-go/guild/store"
 	"github.com/rustic-ai/forge/forge-go/registry"
 )
 
@@ -17,6 +19,10 @@ type AppUpgradeInfo struct {
 	FromVersion  string `json:"from_version"`
 	GuildCount   int64  `json:"guild_count"`
 	ReleaseNotes string `json:"release_notes,omitempty"`
+	// AccessToApprove lists the agent access this version asks for that
+	// wasn't approved for the installed one. Installing it needs the
+	// approval (approve_access).
+	AccessToApprove []string `json:"access_to_approve"`
 	AppVersionDiff
 }
 
@@ -301,8 +307,9 @@ func newVulnerabilities(software AppSoftwareChanges, report *app.VulnerabilityRe
 
 // appUpgradeInfo describes installing pkg over the organization's highest
 // installed version of the app below it, or returns nil when the
-// organization has none.
-func (s *Server) appUpgradeInfo(pkg *app.Package, orgID string, hostRegistry map[string]registry.AgentRegistryEntry) (*AppUpgradeInfo, error) {
+// organization has none. access is the new version's agent access, which is
+// compared with what was approved for the installed one.
+func (s *Server) appUpgradeInfo(pkg *app.Package, orgID string, hostRegistry map[string]registry.AgentRegistryEntry, access []app.AgentAccess) (*AppUpgradeInfo, error) {
 	versions, err := listOrgAppVersions(s.store)
 	if err != nil {
 		return nil, err
@@ -332,10 +339,35 @@ func (s *Server) appUpgradeInfo(pkg *app.Package, orgID string, hostRegistry map
 	info := &AppUpgradeInfo{FromVersion: from.Version, GuildCount: guildCount, ReleaseNotes: pkg.Manifest.Listing.ReleaseNotes}
 	installed, err := installedPackage(from.AppID, from.Version)
 	if err != nil {
-		// The files are gone; still say it is an update.
+		// The files are gone; still say it is an update, and ask again for
+		// everything, since what was approved can't be shown.
 		info.AppVersionDiff = emptyVersionDiff()
+		info.AccessToApprove = nonNil(app.AccessBeyond(approvedAccess(&from.Install, nil, hostRegistry), access))
 		return info, nil
 	}
 	info.AppVersionDiff = diffAppPackages(installed, pkg, hostRegistry)
+	info.AccessToApprove = nonNil(app.AccessBeyond(approvedAccess(&from.Install, installed, hostRegistry), access))
 	return info, nil
+}
+
+// approvedAccess is the agent access approved for an installed version: as
+// recorded at install, else (an install recorded before approvals were)
+// what its package asks for, which installing it approved.
+func approvedAccess(install *store.AppInstall, installed *app.Package, hostRegistry map[string]registry.AgentRegistryEntry) []app.AgentAccess {
+	var approved []app.AgentAccess
+	// A JSON null is no record, as an empty column is.
+	if len(install.ApprovedAccess) > 0 && json.Unmarshal(install.ApprovedAccess, &approved) == nil && approved != nil {
+		return approved
+	}
+	if installed == nil {
+		return nil
+	}
+	return app.AgentAccesses(installed, &app.Host{Registry: hostRegistry}, nil)
+}
+
+func nonNil(values []string) []string {
+	if values == nil {
+		return []string{}
+	}
+	return values
 }

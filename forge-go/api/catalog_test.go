@@ -10,7 +10,9 @@ import (
 	"reflect"
 	"testing"
 
+	"github.com/rustic-ai/forge/forge-go/dependencies/deptest"
 	"github.com/rustic-ai/forge/forge-go/guild/store"
+	"github.com/rustic-ai/forge/forge-go/registry"
 )
 
 func TestCreateBlueprintHTTP(t *testing.T) {
@@ -273,8 +275,7 @@ func TestLaunchGuildFromBlueprint_UsesProfileSelectionAndPreflight(t *testing.T)
 		t.Fatalf("failed to init db: %v", err)
 	}
 
-	configPath := filepath.Join(t.TempDir(), "agent-dependencies.yaml")
-	if err := os.WriteFile(configPath, []byte(`
+	deptest.Legacy(t, db, `
 llm_openai:
   class_name: rustic_ai.litellm.agent_ext.llm.LiteLLMResolver
   provided_type: rustic_ai.core.llm.LLM
@@ -285,12 +286,10 @@ llm_gemini:
   provided_type: rustic_ai.core.llm.LLM
   properties:
     model: gemini/gemini-3.1
-`), 0o600); err != nil {
-		t.Fatalf("failed to write dependency config: %v", err)
-	}
-	t.Setenv("FORGE_DEPENDENCY_CONFIG", configPath)
-	registryPath := filepath.Join(t.TempDir(), "agent-registry.yaml")
-	if err := os.WriteFile(registryPath, []byte(`entries:
+`, "org-1")
+	// An app's class, not a platform one: an agent override provides it.
+	registryPath := filepath.Join(t.TempDir(), "agent-overrides.yaml")
+	if err := os.WriteFile(registryPath, []byte(`global:
   - id: LLMAgent
     class_name: rustic_ai.llm_agent.llm_agent.LLMAgent
     runtime: uvx
@@ -298,7 +297,7 @@ llm_gemini:
 `), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("FORGE_AGENT_REGISTRY", registryPath)
+	t.Setenv(registry.OverridesEnv, registryPath)
 
 	agentLevel := true
 	varName := "llm"

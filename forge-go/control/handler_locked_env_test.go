@@ -95,7 +95,7 @@ func newLockedTestHandler(t *testing.T, ctx context.Context, sup supervisor.Agen
 	t.Cleanup(func() { _ = rdb.Close() })
 	reg := loadTestRegistry(t, `entries:
   - id: TestAgent
-    class_name: "test.Agent"
+    class_name: "rustic_ai.core.test.Agent"
     runtime: uvx
     package: test-package
 `)
@@ -126,7 +126,7 @@ func TestHandleSpawnRecordsReResolvedLockedEnvironment(t *testing.T) {
 
 	handler.handleSpawn(ctx, &protocol.SpawnRequest{
 		RequestID: "req-locked", GuildID: "g1",
-		AgentSpec: protocol.AgentSpec{ID: "a1", ClassName: "test.Agent", ForgeLock: lock},
+		AgentSpec: protocol.AgentSpec{ID: "a1", ClassName: "rustic_ai.core.test.Agent", ForgeLock: lock},
 	})
 
 	sup.mu.Lock()
@@ -169,7 +169,7 @@ func TestHandleSpawnSkipsHostEnvironmentForContainerAgents(t *testing.T) {
 
 	handler.handleSpawn(ctx, &protocol.SpawnRequest{
 		RequestID: "req-docker", GuildID: "g1",
-		AgentSpec: protocol.AgentSpec{ID: "a1", ClassName: "test.Agent", ForgeLock: lock},
+		AgentSpec: protocol.AgentSpec{ID: "a1", ClassName: "rustic_ai.core.test.Agent", ForgeLock: lock},
 	})
 
 	docker.mu.Lock()

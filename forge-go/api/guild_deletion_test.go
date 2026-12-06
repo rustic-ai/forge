@@ -128,7 +128,7 @@ func TestForceDeleteStopsManagerBeforeChildren(t *testing.T) {
 	model := &store.GuildModel{ID: "guild-force-1", Name: "Force", Description: "d", OrganizationID: "org-1", CreatedBy: "user-1", BackendConfig: store.JSONB{}, DependencyMap: store.JSONB{}, Status: store.GuildStatusRunning}
 	require.NoError(t, db.CreateGuild(model))
 	for _, agentID := range []string{"agent-1", "agent-2"} {
-		require.NoError(t, db.CreateAgent(&store.AgentModel{ID: agentID, GuildID: &model.ID, Name: agentID, ClassName: "test.Agent"}))
+		require.NoError(t, db.CreateAgent(&store.AgentModel{ID: agentID, GuildID: &model.ID, Name: agentID, ClassName: "rustic_ai.core.test.Agent"}))
 		require.NoError(t, srv.statusStore.WriteStatus(context.Background(), model.ID, agentID, &supervisor.AgentStatusJSON{State: "running"}, time.Minute))
 	}
 	managerID := model.ID + "#manager_agent"

@@ -1,0 +1,17 @@
+# Built in to Forge: converted from the agent-dependencies.yaml profiles
+# of the same keys. Each preset is a profile a host can create.
+id: ai.rustic.chroma-vectorstore
+version: 1.0.0
+display_name: Chroma vector store
+class_name: rustic_ai.chroma.agent_ext.vectorstore.ChromaResolver
+provided_type: rustic_ai.core.guild.agent_ext.depends.vectorstore.vectorstore.VectorStore
+package: rusticai-chroma==1.5.1
+capabilities: &id001
+- vectorstore
+presets:
+- id: vectorstore
+  display_name: Chroma Vector Store
+  provider: chroma
+  capabilities: *id001
+  aliases:
+  - chroma

@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"log/slog"
 	"net"
@@ -111,17 +110,8 @@ func StartClient(ctx context.Context, config *ClientConfig) error {
 			return fmt.Errorf("evaluate dependency readiness: %w", err)
 		}
 	} else if !config.ReadinessProvided {
-		var err error
-		readyProfiles, err = api.ReadyDependencyProfileKeys(config.DependencyConfig, func(name string) (bool, error) {
-			_, err := sec.Resolve(ctx, name)
-			if errors.Is(err, secrets.ErrSecretNotFound) {
-				return false, nil
-			}
-			return err == nil, err
-		})
-		if err != nil {
-			return fmt.Errorf("evaluate dependency readiness: %w", err)
-		}
+		// Profiles live in the server's store; this node can run any.
+		readyProfiles = []string{api.AllDependencyProfiles}
 	}
 
 	log.Info("Starting Forge client daemon",
@@ -209,6 +199,9 @@ func StartClient(ctx context.Context, config *ClientConfig) error {
 	if err != nil {
 		return fmt.Errorf("failed to load agent registry: %w", err)
 	}
+	// Overrides saved in this process reload it at once; a save elsewhere is
+	// seen when the overrides file changes.
+	defer registry.FollowOverrides(reg)()
 	if injectFS := os.Getenv("FORGE_INJECT_FS"); injectFS != "" {
 		for _, fsEntry := range strings.Split(injectFS, ",") {
 			parts := strings.SplitN(strings.TrimSpace(fsEntry), ":", 2)

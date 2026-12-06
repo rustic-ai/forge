@@ -62,6 +62,9 @@ func NewGormStore(driverName, dsn string) (Store, error) {
 		}
 	}
 
+	if err := migrateDependencyKeys(db); err != nil {
+		return nil, fmt.Errorf("failed to key dependency tables by organization: %w", err)
+	}
 	// AutoMigrate the schema
 	if err := db.AutoMigrate(
 		&GuildModel{}, &GuildRelaunchModel{}, &AgentModel{}, &GuildRoutes{},
@@ -76,6 +79,8 @@ func NewGormStore(driverName, dsn string) (Store, error) {
 		&AppSignerPin{},
 		&AppGuildUpgrade{},
 		&AppStoreSource{},
+		&DependencyImplementation{}, &DependencyProfile{}, &DependencyBinding{},
+		&AppAgentEntry{}, &AgentOverride{},
 	); err != nil {
 		return nil, fmt.Errorf("failed to auto-migrate database schema: %w", err)
 	}
@@ -217,6 +222,9 @@ func runSchemaParityMigrations(db *gorm.DB) error {
 		`ALTER TABLE IF EXISTS guilds DROP COLUMN IF EXISTS created_at;`,
 		`ALTER TABLE IF EXISTS guilds DROP COLUMN IF EXISTS updated_at;`,
 		`ALTER TABLE IF EXISTS guilds DROP COLUMN IF EXISTS deleted_at;`,
+		// Columns of app installs that catalog agent rows replaced.
+		`ALTER TABLE IF EXISTS app_install DROP COLUMN IF EXISTS created_agent_classes;`,
+		`ALTER TABLE IF EXISTS app_install DROP COLUMN IF EXISTS replaced_agent_entries;`,
 	}
 
 	for _, q := range queries {

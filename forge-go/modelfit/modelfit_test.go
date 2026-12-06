@@ -6,16 +6,35 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"gopkg.in/yaml.v3"
+
+	"github.com/rustic-ai/forge/forge-go/protocol"
 )
+
+// specsFromYAML reads dependency specs keyed by profile, as a host's
+// profiles give them.
+func specsFromYAML(t *testing.T, document string) map[string]protocol.DependencySpec {
+	t.Helper()
+	var raw map[string]struct {
+		ClassName    string                 `yaml:"class_name"`
+		ProvidedType string                 `yaml:"provided_type"`
+		Properties   map[string]interface{} `yaml:"properties"`
+	}
+	require.NoError(t, yaml.Unmarshal([]byte(document), &raw))
+	out := map[string]protocol.DependencySpec{}
+	for key, spec := range raw {
+		out[key] = protocol.DependencySpec{ClassName: spec.ClassName, ProvidedType: spec.ProvidedType, Properties: spec.Properties}
+	}
+	return out
+}
 
 func TestLoadProfilesValidatesAndNormalizesCatalog(t *testing.T) {
 	t.Parallel()
 
 	dir := t.TempDir()
-	dependencyConfigPath := filepath.Join(dir, "agent-dependencies.yaml")
 	catalogPath := filepath.Join(dir, "local-model-catalog.yaml")
 
-	require.NoError(t, os.WriteFile(dependencyConfigPath, []byte(`
+	deps := specsFromYAML(t, `
 llm_local_small:
   class_name: rustic_ai.litellm.agent_ext.llm.LiteLLMResolver
   provided_type: rustic_ai.core.llm.LLM
@@ -28,7 +47,7 @@ llm_local_large:
   properties:
     model: openai/rustic/large
     base_url: http://localhost:55262/v1
-`), 0o644))
+`)
 	require.NoError(t, os.WriteFile(catalogPath, []byte(`
 models:
   - id: large
@@ -57,7 +76,7 @@ models:
     quality_rank: 3
 `), 0o644))
 
-	profiles, err := LoadProfiles(catalogPath, dependencyConfigPath)
+	profiles, err := LoadProfiles(catalogPath, deps)
 	require.NoError(t, err)
 	require.Len(t, profiles, 2)
 	require.Equal(t, "llm_local_large", profiles[0].DependencyKey)
@@ -68,20 +87,21 @@ models:
 	require.Equal(t, []string{"chat", "general"}, profiles[1].UseCaseTags)
 }
 
-func TestLoadProfilesRejectsMissingDependencyMapping(t *testing.T) {
+// A catalog model whose dependency key the organization has no profile for
+// is left out: it can't be launched.
+func TestLoadProfilesSkipsModelsWithoutAProfile(t *testing.T) {
 	t.Parallel()
 
 	dir := t.TempDir()
-	dependencyConfigPath := filepath.Join(dir, "agent-dependencies.yaml")
 	catalogPath := filepath.Join(dir, "local-model-catalog.yaml")
 
-	require.NoError(t, os.WriteFile(dependencyConfigPath, []byte(`
+	deps := specsFromYAML(t, `
 llm_local_small:
   class_name: rustic_ai.litellm.agent_ext.llm.LiteLLMResolver
   provided_type: rustic_ai.core.llm.LLM
   properties:
     model: openai/rustic/small
-`), 0o644))
+`)
 	require.NoError(t, os.WriteFile(catalogPath, []byte(`
 models:
   - id: missing
@@ -97,9 +117,9 @@ models:
     quality_rank: 1
 `), 0o644))
 
-	_, err := LoadProfiles(catalogPath, dependencyConfigPath)
-	require.Error(t, err)
-	require.Contains(t, err.Error(), `dependency key "llm_local_missing" not found`)
+	profiles, err := LoadProfiles(catalogPath, deps)
+	require.NoError(t, err)
+	require.Empty(t, profiles)
 }
 
 func TestRecommendRanksAndFiltersLocalModels(t *testing.T) {

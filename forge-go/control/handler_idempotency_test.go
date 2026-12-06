@@ -151,7 +151,7 @@ func setupIdempotencyTest(t *testing.T) (*redis.Client, *fakeStatusStore, *order
 
 	reg := loadTestRegistry(t, `entries:
   - id: TestAgent
-    class_name: "test.Agent"
+    class_name: "rustic_ai.core.test.Agent"
     runtime: binary
     executable: "/bin/echo"
 `)
@@ -199,7 +199,7 @@ func TestHandleSpawn_SkipsIfRunningOnDifferentNode(t *testing.T) {
 	handler.handleSpawn(ctx, &protocol.SpawnRequest{
 		RequestID: "req-skip-running",
 		GuildID:   "g1",
-		AgentSpec: protocol.AgentSpec{ID: "a1", ClassName: "test.Agent"},
+		AgentSpec: protocol.AgentSpec{ID: "a1", ClassName: "rustic_ai.core.test.Agent"},
 	})
 
 	// Should NOT have launched
@@ -228,7 +228,7 @@ func TestHandleSpawn_SkipsIfStartingOnDifferentNode(t *testing.T) {
 	handler.handleSpawn(ctx, &protocol.SpawnRequest{
 		RequestID: "req-skip-starting",
 		GuildID:   "g1",
-		AgentSpec: protocol.AgentSpec{ID: "a1", ClassName: "test.Agent"},
+		AgentSpec: protocol.AgentSpec{ID: "a1", ClassName: "rustic_ai.core.test.Agent"},
 	})
 
 	sup.mu.Lock()
@@ -254,7 +254,7 @@ func TestHandleSpawn_ProceedsIfStartingOnSameNode(t *testing.T) {
 	handler.handleSpawn(ctx, &protocol.SpawnRequest{
 		RequestID: "req-same-node",
 		GuildID:   "g1",
-		AgentSpec: protocol.AgentSpec{ID: "a1", ClassName: "test.Agent"},
+		AgentSpec: protocol.AgentSpec{ID: "a1", ClassName: "rustic_ai.core.test.Agent"},
 	})
 
 	// Should have launched (same node = re-entrant)
@@ -270,7 +270,7 @@ func TestHandleSpawn_ProceedsIfNoStatus(t *testing.T) {
 	handler.handleSpawn(ctx, &protocol.SpawnRequest{
 		RequestID: "req-no-status",
 		GuildID:   "g1",
-		AgentSpec: protocol.AgentSpec{ID: "a1", ClassName: "test.Agent"},
+		AgentSpec: protocol.AgentSpec{ID: "a1", ClassName: "rustic_ai.core.test.Agent"},
 	})
 
 	sup.mu.Lock()
@@ -285,7 +285,7 @@ func TestHandleSpawn_WritesStartingToStatusStore(t *testing.T) {
 	handler.handleSpawn(ctx, &protocol.SpawnRequest{
 		RequestID: "req-ack-write",
 		GuildID:   "g1",
-		AgentSpec: protocol.AgentSpec{ID: "a1", ClassName: "test.Agent"},
+		AgentSpec: protocol.AgentSpec{ID: "a1", ClassName: "rustic_ai.core.test.Agent"},
 	})
 
 	status, err := ss.GetStatus(ctx, "g1", "a1")
@@ -306,7 +306,7 @@ func TestHandleSpawn_AlreadyManagedLocally_SendsError(t *testing.T) {
 	handler.handleSpawn(ctx, &protocol.SpawnRequest{
 		RequestID: "req-first",
 		GuildID:   "g1",
-		AgentSpec: protocol.AgentSpec{ID: "a1", ClassName: "test.Agent"},
+		AgentSpec: protocol.AgentSpec{ID: "a1", ClassName: "rustic_ai.core.test.Agent"},
 	})
 
 	sup.mu.Lock()
@@ -317,7 +317,7 @@ func TestHandleSpawn_AlreadyManagedLocally_SendsError(t *testing.T) {
 	handler.handleSpawn(ctx, &protocol.SpawnRequest{
 		RequestID: "req-dup",
 		GuildID:   "g1",
-		AgentSpec: protocol.AgentSpec{ID: "a1", ClassName: "test.Agent"},
+		AgentSpec: protocol.AgentSpec{ID: "a1", ClassName: "rustic_ai.core.test.Agent"},
 	})
 
 	// The second request should get an error response (since same nodeID means the gate doesn't skip)

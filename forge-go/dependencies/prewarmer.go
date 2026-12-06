@@ -15,7 +15,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/rustic-ai/forge/forge-go/forgepath"
 	"github.com/rustic-ai/forge/forge-go/infraevents"
 	"github.com/rustic-ai/forge/forge-go/lockedenv"
 	"github.com/rustic-ai/forge/forge-go/protocol"
@@ -363,16 +362,25 @@ func (c *Coordinator) LockedPrepared(entry *registry.AgentRegistryEntry, agentSp
 	if entry.Runtime != registry.RuntimeUVX || agentSpec.ForgeLock == nil {
 		return c.AgentPrepared(entry, agentSpec.ForgeExtraDeps)
 	}
-	return lockedenv.Ready(agentSpec.ForgeLock, registry.AgentRequirements(entry, agentSpec.ForgeExtraDeps)...)
+	requirements := registry.AgentRequirements(entry, agentSpec.ForgeExtraDeps)
+	if entry.LockDropped {
+		_, err := lockedenv.Read(lockedenv.OverriddenDir(agentSpec.ForgeLock, requirements...))
+		return err == nil
+	}
+	return lockedenv.Ready(agentSpec.ForgeLock, requirements...)
 }
 
 func (c *Coordinator) scheduleLocked(metadata Metadata, entry *registry.AgentRegistryEntry, agentSpec *protocol.AgentSpec) *preparation {
 	prep := &preparation{done: make(chan struct{})}
 	lock := *agentSpec.ForgeLock
 	requirements := registry.AgentRequirements(entry, agentSpec.ForgeExtraDeps)
-	if lockedenv.Ready(&lock, requirements...) {
+	ensure := lockedenv.Ensure
+	if entry.LockDropped {
+		ensure = lockedenv.EnsureOverridden
+	}
+	if lockedenv.Ready(&lock, requirements...) && !entry.LockDropped {
 		// Ensure still checks a ready environment against the trust mode.
-		_, err := lockedenv.Ensure(c.ctx, &lock, requirements)
+		_, err := ensure(c.ctx, &lock, requirements)
 		prep.complete(err)
 		return prep
 	}
@@ -380,7 +388,7 @@ func (c *Coordinator) scheduleLocked(metadata Metadata, entry *registry.AgentReg
 	go func() {
 		start := time.Now()
 		c.emit(metadata, "dependency.prepare.started", infraevents.SeverityInfo, "locked environment preparation started", map[string]any{"key": key, "cache_state": "locked", "lock": lock.File})
-		dir, err := lockedenv.Ensure(c.ctx, &lock, requirements)
+		dir, err := ensure(c.ctx, &lock, requirements)
 		detail := map[string]any{"key": key, "cache_state": "locked", "lock": lock.File, "duration_ms": time.Since(start).Milliseconds()}
 		if err != nil {
 			detail["error"] = err.Error()
@@ -566,31 +574,9 @@ func (c *Coordinator) execute(item work) {
 	c.mu.Unlock()
 }
 
-func (c *Coordinator) runtimeEnv() []string {
-	env := os.Environ()
-	values := map[string]string{
-		"UV_CACHE_DIR":               forgepath.Resolve("uv_cache"),
-		"UV_PYTHON_INSTALL_DIR":      forgepath.Resolve("python"),
-		"UV_PYTHON_DOWNLOADS":        "automatic",
-		"UV_MANAGED_PYTHON":          "1",
-		"UV_PYTHON_INSTALL_REGISTRY": "0",
-		"UV_NO_PROGRESS":             "1",
-	}
-	for key, value := range values {
-		prefix := key + "="
-		replaced := false
-		for i := range env {
-			if strings.HasPrefix(env[i], prefix) {
-				env[i] = prefix + value
-				replaced = true
-			}
-		}
-		if !replaced {
-			env = append(env, prefix+value)
-		}
-	}
-	return env
-}
+// runtimeEnv is the environment uv runs with: the same cache and managed
+// Python as agent launches and locked environments use.
+func (c *Coordinator) runtimeEnv() []string { return lockedenv.RuntimeEnv() }
 
 func (c *Coordinator) emit(metadata Metadata, kind, severity, message string, detail map[string]any) {
 	_ = c.publisher.Emit(c.ctx, infraevents.EmitParams{

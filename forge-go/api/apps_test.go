@@ -13,6 +13,7 @@ import (
 	"github.com/rustic-ai/forge/forge-go/app"
 	"github.com/rustic-ai/forge/forge-go/applayers"
 	"github.com/rustic-ai/forge/forge-go/guild/store"
+	"github.com/rustic-ai/forge/forge-go/protocol"
 	"github.com/rustic-ai/forge/forge-go/registry"
 )
 
@@ -37,11 +38,6 @@ func newAppTestEnv(t *testing.T, hostRegistry string) *appTestEnv {
 		t.Fatal(err)
 	}
 	t.Setenv("FORGE_AGENT_REGISTRY", registryPath)
-	depsPath := filepath.Join(home, "agent-dependencies.yaml")
-	if err := os.WriteFile(depsPath, []byte("{}\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("FORGE_DEPENDENCY_CONFIG", depsPath)
 
 	db, err := store.NewGormStore("sqlite", "file::memory:")
 	if err != nil {
@@ -152,6 +148,9 @@ func (env *appTestEnv) do(method, path string) *httptest.ResponseRecorder {
 
 var installFields = map[string]string{"user_id": "user-1", "organization_id": "org-1"}
 
+// approvedInstallFields also approve the agent access an upgrade adds.
+var approvedInstallFields = map[string]string{"user_id": "user-1", "organization_id": "org-1", "approve_access": "true"}
+
 func decodeJSON[T any](t *testing.T, rr *httptest.ResponseRecorder) T {
 	t.Helper()
 	var out T
@@ -200,12 +199,18 @@ func TestAppInstallListExportUninstall(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	entry, err := reg.Lookup(testAppAgentClass)
+	entry, err := reg.LookupFor(testAppAgentClass, &protocol.AppRef{ID: "com.example.echo", Version: "1.0.0"})
 	if err != nil || entry.SourceApp != "com.example.echo@1.0.0" {
 		t.Fatalf("registry layer not active: %+v %v", entry, err)
 	}
-	if _, err := env.db.GetAgentByClassName(testAppAgentClass); err != nil {
+	if _, err := reg.Lookup(testAppAgentClass); err == nil {
+		t.Fatal("an app's entry is visible outside the app")
+	}
+	if _, err := env.db.GetAppAgentEntry("com.example.echo", "1.0.0", testAppAgentClass); err != nil {
 		t.Fatalf("catalog agent not created: %v", err)
+	}
+	if _, err := env.db.GetAgentByClassName(testAppAgentClass); err == nil {
+		t.Fatal("an app's agent went into the shared catalog")
 	}
 	bp, err := env.db.GetBlueprint(blueprintID)
 	if err != nil {
@@ -280,14 +285,14 @@ func TestAppUninstallRemovesEverything(t *testing.T) {
 	if _, err := env.db.GetBlueprint(blueprintID); err != store.ErrNotFound {
 		t.Fatalf("blueprint left behind: %v", err)
 	}
-	if _, err := env.db.GetAgentByClassName(testAppAgentClass); err == nil {
+	if _, err := env.db.GetAppAgentEntry("com.example.echo", "1.0.0", testAppAgentClass); err == nil {
 		t.Fatalf("catalog agent left behind")
 	}
 	reg, err := registry.Load("", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := reg.Entries()[testAppAgentClass]; ok {
+	if _, ok := reg.AppEntries(protocol.AppRef{ID: "com.example.echo", Version: "1.0.0"})[testAppAgentClass]; ok {
 		t.Fatalf("registry entry still active")
 	}
 	if rr = env.do(http.MethodDelete, "/catalog/apps/com.example.echo/1.0.0"); rr.Code != http.StatusNotFound {
@@ -295,7 +300,7 @@ func TestAppUninstallRemovesEverything(t *testing.T) {
 	}
 }
 
-func TestAppUninstallKeepsSharedEntries(t *testing.T) {
+func TestAppUninstallKeepsOtherAppsEntries(t *testing.T) {
 	env := newAppTestEnv(t, emptyHostRegistry)
 	first := buildTestApp(t, testAppOptions{id: "com.example.first"})
 	second := buildTestApp(t, testAppOptions{id: "com.example.second"})
@@ -311,20 +316,31 @@ func TestAppUninstallKeepsSharedEntries(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if entry, ok := reg.Entries()[testAppAgentClass]; !ok || entry.SourceApp != "com.example.second@1.0.0" {
-		t.Fatalf("shared registry entry not kept: %+v", entry)
+	if entry, err := reg.LookupFor(testAppAgentClass, &protocol.AppRef{ID: "com.example.second", Version: "1.0.0"}); err != nil || entry.SourceApp != "com.example.second@1.0.0" {
+		t.Fatalf("the other app's entry was not kept: %+v %v", entry, err)
 	}
-	if _, err := env.db.GetAgentByClassName(testAppAgentClass); err != nil {
+	if _, err := reg.LookupFor(testAppAgentClass, &protocol.AppRef{ID: "com.example.first", Version: "1.0.0"}); err == nil {
+		t.Fatal("the uninstalled app's entry is still found")
+	}
+	if _, err := env.db.GetAppAgentEntry("com.example.second", "1.0.0", testAppAgentClass); err != nil {
 		t.Fatalf("catalog agent the second app uses was removed: %v", err)
 	}
 }
 
 func TestAppInstallRefusesConflicts(t *testing.T) {
+	// An app may run its own copy of a class the host also lists, but may
+	// not replace a platform class.
+	const platformClass = "rustic_ai.forge.agents.testing.EchoAgent"
 	env := newAppTestEnv(t, "entries:\n  - id: EchoAgent\n    class_name: "+testAppAgentClass+"\n    runtime: uvx\n    package: host-echo\n")
-	pkg := buildTestApp(t, testAppOptions{})
+	if inspect := decodeJSON[AppInspectResponse](t, env.upload(t, "/catalog/apps/inspect", buildTestApp(t, testAppOptions{}), nil)); !inspect.Installable {
+		t.Fatalf("an app's own class was refused: %+v", inspect)
+	}
+	pkg := buildTestApp(t, testAppOptions{registry: "entries:\n  - id: EchoAgent\n    class_name: " + testAppAgentClass +
+		"\n    runtime: uvx\n    package: example-echo\n  - id: Platform\n    class_name: " + platformClass +
+		"\n    runtime: uvx\n    package: example-echo\n"})
 
 	inspect := decodeJSON[AppInspectResponse](t, env.upload(t, "/catalog/apps/inspect", pkg, nil))
-	if inspect.Installable || len(inspect.Conflicts) != 1 || inspect.Conflicts[0].Name != testAppAgentClass {
+	if inspect.Installable || len(inspect.Conflicts) != 1 || inspect.Conflicts[0].Name != platformClass {
 		t.Fatalf("expected one conflict: %+v", inspect)
 	}
 	rr := env.upload(t, "/catalog/apps", pkg, installFields)
@@ -362,7 +378,7 @@ func TestAppInstallRollsBackOnFailure(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(env.appsDir, "com.example.echo")); !os.IsNotExist(err) {
 		t.Fatalf("app folder left after rollback: %v", err)
 	}
-	if _, err := env.db.GetAgentByClassName(testAppAgentClass); err == nil {
+	if _, err := env.db.GetAppAgentEntry("com.example.echo", "1.0.0", testAppAgentClass); err == nil {
 		t.Fatalf("catalog agent left after rollback")
 	}
 	if installs, _ := env.db.ListAppInstalls(); len(installs) != 0 {
@@ -390,9 +406,9 @@ func TestAppInstallRejectsGarbage(t *testing.T) {
 }
 
 func TestExportCatalogBlueprint(t *testing.T) {
-	env := newAppTestEnv(t, "entries:\n  - id: HostAgent\n    class_name: test.host.HostAgent\n    runtime: uvx\n    package: host-agent\n")
+	env := newAppTestEnv(t, "entries:\n  - id: HostAgent\n    class_name: rustic_ai.core.agents.testutils.host_agent.HostAgent\n    runtime: uvx\n    package: host-agent\n")
 	if err := env.db.RegisterAgent(&store.CatalogAgentEntry{
-		QualifiedClassName: "test.host.HostAgent", AgentName: "HostAgent",
+		QualifiedClassName: "rustic_ai.core.agents.testutils.host_agent.HostAgent", AgentName: "HostAgent",
 		AgentPropsSchema: store.JSONB{"type": "object"}, MessageHandlers: store.JSONB{},
 	}); err != nil {
 		t.Fatal(err)
@@ -402,7 +418,7 @@ func TestExportCatalogBlueprint(t *testing.T) {
 		Version: "draft",
 		Spec: store.JSONB{
 			"name": "My Local App", "description": "Made in Studio",
-			"agents": []any{map[string]any{"id": "a", "name": "A", "description": "A", "class_name": "test.host.HostAgent"}},
+			"agents": []any{map[string]any{"id": "a", "name": "A", "description": "A", "class_name": "rustic_ai.core.agents.testutils.host_agent.HostAgent"}},
 		},
 	})
 	if err != nil {

@@ -1,32 +1,15 @@
 package api
 
 import (
-	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+
+	"github.com/rustic-ai/forge/forge-go/dependencies"
+	"github.com/rustic-ai/forge/forge-go/dependencies/deptest"
 
 	"github.com/stretchr/testify/require"
 )
-
-func TestStudioManagedDependencyProfileIsAccepted(t *testing.T) {
-	configPath := filepath.Join(t.TempDir(), "agent-dependencies.yaml")
-	require.NoError(t, os.WriteFile(configPath, []byte(`llm:
-  class_name: example.Resolver
-  provided_type: example.LLM
-  catalog:
-    display_name: Local model
-    provider: local
-    managed_by: rustic-studio
-    capabilities: [chat]
-    aliases: [local]
-    selectable: true
-  properties: {}
-`), 0o600))
-
-	profiles, err := loadConfiguredDependencyProfiles(configPath)
-	require.NoError(t, err)
-	require.Equal(t, "rustic-studio", profiles["llm"].Catalog.ManagedBy)
-}
 
 const (
 	baseKVStoreType  = "rustic_ai.core.guild.agent_ext.depends.kvstore.base.BaseKVStore"
@@ -39,9 +22,19 @@ const (
 	llmType          = "rustic_ai.core.guild.agent_ext.depends.llm.llm.LLM"
 )
 
-func TestBundledDependencyProfilesUseCanonicalTypes(t *testing.T) {
-	profiles, err := loadConfiguredDependencyProfiles(filepath.Join("..", "conf", "agent-dependencies.yaml"))
+func bundledImplementationsDir() string {
+	return filepath.Join("..", "conf", "implementations")
+}
+
+func TestBundledImplementationsUseCanonicalTypes(t *testing.T) {
+	impls, err := dependencies.LoadDir(bundledImplementationsDir())
 	require.NoError(t, err)
+	presets := map[string]*dependencies.Implementation{}
+	for _, impl := range impls {
+		for _, preset := range impl.Presets {
+			presets[preset.ProfileID(impl.ID)] = impl
+		}
+	}
 
 	expected := map[string]string{
 		"kvstore":                baseKVStoreType,
@@ -53,56 +46,48 @@ func TestBundledDependencyProfilesUseCanonicalTypes(t *testing.T) {
 		"textsplitter":           textSplitterType,
 		"kb_backend":             kbBackendType,
 	}
-	for key, profile := range profiles {
-		require.NotEmpty(t, profile.ProvidedType, "profile %q must declare provided_type", key)
-		require.NotNil(t, profile.Catalog.Selectable, "profile %q must explicitly declare catalog.selectable", key)
-	}
 	for key, providedType := range expected {
-		require.Contains(t, profiles, key)
-		require.Equal(t, providedType, profiles[key].ProvidedType, "profile %q", key)
+		require.Contains(t, presets, key)
+		require.Equal(t, providedType, presets[key].ProvidedType, "preset %q", key)
 	}
-
-	nomic := profiles["embeddings_local_nomic"]
-	require.Equal(t, "rustic_ai.langchain.agent_ext.embeddings.openai.OpenAIEmbeddingsResolver", nomic.ClassName)
-	require.Equal(t, "rustic/nomic-embed-default", nomic.Properties["model_name"])
-	require.Contains(t, nomic.Catalog.Capabilities, "embeddings")
-	require.NotContains(t, profiles, "llm_local_nomic_embed")
-
-	for key, profile := range profiles {
-		if key == "llm" || len(key) > 4 && key[:4] == "llm_" {
-			require.Equal(t, llmType, profile.ProvidedType, "chat profile %q", key)
+	for key, impl := range presets {
+		if key == "llm" || strings.HasPrefix(key, "llm_") {
+			require.Equal(t, llmType, impl.ProvidedType, "chat preset %q", key)
+		}
+		if impl.Package != "" {
+			require.Contains(t, impl.Package, "==", "implementation %s pins its package", impl.ID)
 		}
 	}
+	require.Equal(t, "rustic_ai.langchain.agent_ext.embeddings.openai.OpenAIEmbeddingsResolver", presets["embeddings_local_nomic"].ClassName)
+	require.NotContains(t, presets, "llm_local_nomic_embed")
+}
+
+func bundledProfileSource(t *testing.T) profileSource {
+	t.Helper()
+	db := newFixtureStore(t)
+	deptest.Presets(t, db, bundledImplementationsDir(), testOrgID)
+	return newProfileSource(db, testOrgID)
 }
 
 func TestNomicProfileIsReturnedOnlyForEmbeddings(t *testing.T) {
 	t.Setenv("OPENAI_API_KEY", "must-not-affect-readiness")
-	configPath := filepath.Join("..", "conf", "agent-dependencies.yaml")
-	embeddingProfiles, err := safeConfiguredDependencyEntries(configPath, embeddingsType, "", false)
+	source := bundledProfileSource(t)
+	embeddingProfiles, err := safeConfiguredDependencyEntries(source, embeddingsType, "", false)
 	require.NoError(t, err)
 	require.Contains(t, dependencyEntryKeys(embeddingProfiles), "embeddings_local_nomic")
 
-	llmProfiles, err := safeConfiguredDependencyEntries(configPath, llmType, "", false)
+	llmProfiles, err := safeConfiguredDependencyEntries(source, llmType, "", false)
 	require.NoError(t, err)
 	require.NotContains(t, dependencyEntryKeys(llmProfiles), "embeddings_local_nomic")
 
-	allEmbeddingProfiles, err := safeConfiguredDependencyEntries(configPath, embeddingsType, "", true)
+	allEmbeddingProfiles, err := safeConfiguredDependencyEntries(source, embeddingsType, "", true)
 	require.NoError(t, err)
 	require.Contains(t, dependencyEntryKeys(allEmbeddingProfiles), "embeddings")
 	require.Contains(t, dependencyEntryKeys(embeddingProfiles), "embeddings", "credential readiness must not hide profiles")
 }
 
-func TestCredentialPresenceDoesNotAffectProfileAvailability(t *testing.T) {
-	configPath := filepath.Join("..", "conf", "agent-dependencies.yaml")
-	t.Setenv("OPENAI_API_KEY", "ignored")
-
-	ready, err := ReadyDependencyProfileKeys(configPath, func(string) (bool, error) { return false, nil })
-	require.NoError(t, err)
-	require.Contains(t, ready, "embeddings")
-}
-
 func TestEveryCanonicalTypeCanBeQueried(t *testing.T) {
-	configPath := filepath.Join("..", "conf", "agent-dependencies.yaml")
+	source := bundledProfileSource(t)
 	expected := map[string]string{
 		baseKVStoreType:  "kvstore",
 		fileSystemType:   "filesystem",
@@ -114,7 +99,7 @@ func TestEveryCanonicalTypeCanBeQueried(t *testing.T) {
 		llmType:          "llm",
 	}
 	for providedType, expectedKey := range expected {
-		entries, err := safeConfiguredDependencyEntries(configPath, providedType, "", true)
+		entries, err := safeConfiguredDependencyEntries(source, providedType, "", true)
 		require.NoError(t, err, "provided_type %q", providedType)
 		require.Contains(t, dependencyEntryKeys(entries), expectedKey, "provided_type %q", providedType)
 	}

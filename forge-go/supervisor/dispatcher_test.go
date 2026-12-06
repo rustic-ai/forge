@@ -59,7 +59,7 @@ func TestDispatchingSupervisorAllowsSupervisorZMQForNonProcessRuntime(t *testing
 	reg := loadDispatcherTestRegistry(t, `
 entries:
   - id: TestAgent
-    class_name: "test.Agent"
+    class_name: "rustic_ai.core.test.Agent"
     runtime: docker
     image: "busybox:latest"
 `)
@@ -70,7 +70,7 @@ entries:
 	err := dispatcher.Launch(
 		context.Background(),
 		"guild-1",
-		&protocol.AgentSpec{ID: "agent-1", ClassName: "test.Agent"},
+		&protocol.AgentSpec{ID: "agent-1", ClassName: "rustic_ai.core.test.Agent"},
 		reg,
 		envvars.AgentLaunch{LaunchID: "L1", Env: []string{protocol.EnvForgeAgentTransport + "=" + string(protocol.AgentTransportSupervisorZMQ)}},
 	)

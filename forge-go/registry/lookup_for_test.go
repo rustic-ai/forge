@@ -1,7 +1,10 @@
 package registry
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/rustic-ai/forge/forge-go/protocol"
 )
@@ -18,6 +21,11 @@ func TestLookupForUsesTheAppVersion(t *testing.T) {
 	writeLayer(t, appsDir, "com.b", "1.0.0",
 		"entries:\n  - id: B\n    class_name: b.Agent\n    runtime: uvx\n    package: b-1\n", true)
 
+	if err := WriteOverrides(OverridesPath(), Overrides{Global: []AgentRegistryEntry{
+		{ID: "Host", ClassName: "host.Agent", Runtime: RuntimeUVX, Package: "host-pkg"},
+	}}); err != nil {
+		t.Fatal(err)
+	}
 	reg, err := Load(hostPath, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -25,8 +33,8 @@ func TestLookupForUsesTheAppVersion(t *testing.T) {
 	v1 := &protocol.AppRef{ID: "com.a", Version: "1.0.0"}
 	v2 := &protocol.AppRef{ID: "com.a", Version: "2.0.0"}
 
-	if entry, err := reg.Lookup("app.Agent"); err != nil || entry.Package != "a-2" {
-		t.Fatalf("unpinned lookup should use the newest version: %+v %v", entry, err)
+	if _, err := reg.Lookup("app.Agent"); err == nil {
+		t.Fatal("an agent of no app found an app's class")
 	}
 	if entry, err := reg.LookupFor("app.Agent", v1); err != nil || entry.Package != "a-1" || entry.SourceApp != "com.a@1.0.0" {
 		t.Fatalf("pinned to 1.0.0: %+v %v", entry, err)
@@ -34,13 +42,15 @@ func TestLookupForUsesTheAppVersion(t *testing.T) {
 	if entry, err := reg.LookupFor("app.Agent", v2); err != nil || entry.Package != "a-2" {
 		t.Fatalf("pinned to 2.0.0: %+v %v", entry, err)
 	}
-	// Host entries win over an app's own.
-	if entry, err := reg.LookupFor("host.Agent", v2); err != nil || entry.Package != "host-pkg" {
+	// A global override replaces an app's own entry, and the lock no
+	// longer describes the agent.
+	if entry, err := reg.LookupFor("host.Agent", v2); err != nil || entry.Package != "host-pkg" || entry.Override != "global" || !entry.LockDropped {
 		t.Fatalf("host entry: %+v %v", entry, err)
 	}
-	// Other apps' classes resolve; another version's own class doesn't.
-	if entry, err := reg.LookupFor("b.Agent", v1); err != nil || entry.Package != "b-1" {
-		t.Fatalf("other app's class: %+v %v", entry, err)
+	// An app never borrows another app's entry; another version's own class
+	// doesn't resolve either.
+	if _, err := reg.LookupFor("b.Agent", v1); err == nil {
+		t.Fatal("an app borrowed another app's entry")
 	}
 	if _, err := reg.LookupFor("new.Agent", v1); err == nil {
 		t.Fatal("a 1.0.0 agent found a class only 2.0.0 defines")
@@ -79,7 +89,7 @@ func TestLookupForAppliesInjectionsToAppClasses(t *testing.T) {
 			t.Fatalf("%s: %+v %v", ref.Version, entry, err)
 		}
 	}
-	if entry, err := reg.Lookup("later.Agent"); err != nil || len(entry.Network) != 1 {
+	if entry, err := reg.LookupFor("later.Agent", &protocol.AppRef{ID: "com.c", Version: "1.0.0"}); err != nil || len(entry.Network) != 1 {
 		t.Fatalf("later class: %+v %v", entry, err)
 	}
 }
@@ -95,5 +105,77 @@ func TestLookupForFindsAVersionInstalledLater(t *testing.T) {
 	entry, err := reg.LookupFor("app.Agent", &protocol.AppRef{ID: "com.a", Version: "2.0.0"})
 	if err != nil || entry.Package != "a-2" {
 		t.Fatalf("version installed by another process: %+v %v", entry, err)
+	}
+}
+
+func TestLookupForResolutionOrder(t *testing.T) {
+	hostPath, appsDir := layeredRegistry(t)
+	platform := "entries:\n  - id: P\n    class_name: rustic_ai.core.agents.P\n    runtime: uvx\n    package: rusticai-core\n"
+	if err := os.WriteFile(hostPath, []byte(platform), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	writeLayer(t, appsDir, "com.a", "1.0.0",
+		"entries:\n  - id: A\n    class_name: app.Agent\n    runtime: uvx\n    package: a-1\n    needs:\n      - key: llm\n        type: x.LLM\n        scopes: [agent]\n"+
+			"  - id: G\n    class_name: global.Agent\n    runtime: uvx\n    package: g-1\n", true)
+	overrides := filepath.Join(t.TempDir(), "overrides.yaml")
+	t.Setenv(OverridesEnv, overrides)
+	if err := WriteOverrides(overrides, Overrides{
+		Global: []AgentRegistryEntry{
+			{ID: "A", ClassName: "app.Agent", Runtime: RuntimeUVX, Package: "a-global"},
+			{ID: "G", ClassName: "global.Agent", Runtime: RuntimeUVX, Package: "g-1"},
+		},
+		Apps: map[string][]AgentRegistryEntry{"com.a": {{ID: "A", ClassName: "app.Agent", Runtime: RuntimeDocker, Image: "a:app"}}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	reg, err := Load(hostPath, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref := &protocol.AppRef{ID: "com.a", Version: "1.0.0"}
+	if entry, err := reg.LookupFor("rustic_ai.core.agents.P", ref); err != nil || entry.Package != "rusticai-core" {
+		t.Fatalf("platform: %+v %v", entry, err)
+	}
+	entry, err := reg.LookupFor("app.Agent", ref)
+	if err != nil || entry.Image != "a:app" || entry.Override != "app" || !entry.LockDropped {
+		t.Fatalf("per-app override: %+v %v", entry, err)
+	}
+	if len(entry.Needs) != 1 || entry.Needs[0].Key != "llm" {
+		t.Fatalf("an override keeps the class's needs: %+v", entry.Needs)
+	}
+	if entry, err := reg.LookupFor("app.Agent", &protocol.AppRef{ID: "com.b", Version: "1.0.0"}); err != nil || entry.Package != "a-global" {
+		t.Fatalf("global override for another app: %+v %v", entry, err)
+	}
+	if entry, err := reg.LookupFor("global.Agent", ref); err != nil || entry.Override != "global" || entry.LockDropped {
+		t.Fatalf("an override with the same packages keeps the lock: %+v %v", entry, err)
+	}
+	if _, err := reg.LookupFor("none.Agent", ref); err == nil {
+		t.Fatal("a class none defines resolved")
+	}
+}
+
+func TestLookupSeesOverridesSavedAfterLoad(t *testing.T) {
+	hostPath, appsDir := layeredRegistry(t)
+	writeLayer(t, appsDir, "com.a", "1.0.0", "entries:\n  - id: A\n    class_name: app.Agent\n    runtime: uvx\n    package: a-1\n", true)
+	reg, err := Load(hostPath, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref := &protocol.AppRef{ID: "com.a", Version: "1.0.0"}
+	if entry, err := reg.LookupFor("app.Agent", ref); err != nil || entry.Override != "" {
+		t.Fatalf("before the override: %+v %v", entry, err)
+	}
+	if err := WriteOverrides(OverridesPath(), Overrides{Apps: map[string][]AgentRegistryEntry{
+		"com.a": {{ID: "A", ClassName: "app.Agent", Runtime: RuntimeUVX, Package: "a-pinned"}},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	// A lookup checks the files at most once per staleCheckInterval.
+	reg.checkMu.Lock()
+	reg.lastCheck = time.Time{}
+	reg.checkMu.Unlock()
+	entry, err := reg.LookupFor("app.Agent", ref)
+	if err != nil || entry.Package != "a-pinned" || entry.Override != "app" {
+		t.Fatalf("a saved override wasn't picked up: %+v %v", entry, err)
 	}
 }

@@ -2,7 +2,6 @@ package guild
 
 import (
 	"encoding/json"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -210,96 +209,6 @@ func TestNormalizeRuntimeSpecIDs_AssignsGuildScopedDefaults(t *testing.T) {
 	require.Equal(t, "g-123#a-0", spec.Agents[0].ID)
 	require.Equal(t, "g-123#a-1", spec.Agents[1].ID)
 	require.Equal(t, "custom", spec.Agents[2].ID)
-}
-
-func TestMergeDependencies_MissingConfigIsNoop(t *testing.T) {
-	spec := &protocol.GuildSpec{
-		DependencyMap: map[string]protocol.DependencySpec{
-			"llm": {
-				ClassName: "custom.llm.Resolver",
-				Properties: map[string]interface{}{
-					"model": "custom-model",
-				},
-			},
-		},
-	}
-
-	err := mergeDependencies(spec, filepath.Join(t.TempDir(), "does-not-exist.yaml"))
-	require.NoError(t, err)
-
-	// Missing file should be a no-op.
-	require.Equal(t, "custom.llm.Resolver", spec.DependencyMap["llm"].ClassName)
-	require.Len(t, spec.DependencyMap, 1)
-}
-
-func TestMergeDependencies_LoadsClassNameFromYAML(t *testing.T) {
-	spec := &protocol.GuildSpec{
-		DependencyMap: map[string]protocol.DependencySpec{},
-	}
-
-	cfg := []byte(`
-filesystem:
-  class_name: rustic_ai.core.guild.agent_ext.depends.filesystem.FileSystemResolver
-  properties:
-    path_base: /tmp
-`)
-	configPath := filepath.Join(t.TempDir(), "deps.yaml")
-	require.NoError(t, os.WriteFile(configPath, cfg, 0o644))
-
-	err := mergeDependencies(spec, configPath)
-	require.NoError(t, err)
-
-	require.Contains(t, spec.DependencyMap, "filesystem")
-	require.Equal(
-		t,
-		"rustic_ai.core.guild.agent_ext.depends.filesystem.FileSystemResolver",
-		spec.DependencyMap["filesystem"].ClassName,
-	)
-}
-
-func TestMergeRequiredDependencies_RejectsUnregisteredAgent(t *testing.T) {
-	db, err := store.NewGormStore(store.DriverSQLite, filepath.Join(t.TempDir(), "catalog.db"))
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
-
-	spec := &protocol.GuildSpec{Agents: []protocol.AgentSpec{{
-		ID:        "missing-agent",
-		ClassName: "test.UnregisteredAgent",
-	}}}
-
-	err = mergeRequiredDependencies(spec, db, filepath.Join(t.TempDir(), "missing-deps.yaml"))
-	require.ErrorContains(t, err, `agent "missing-agent" uses unregistered class "test.UnregisteredAgent"`)
-}
-
-func TestMergeRequiredDependencies_MaterializesRegisteredCustomDependency(t *testing.T) {
-	db, err := store.NewGormStore(store.DriverSQLite, filepath.Join(t.TempDir(), "catalog.db"))
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
-
-	const className = "test.SearchAgent"
-	require.NoError(t, db.RegisterAgent(&store.CatalogAgentEntry{
-		QualifiedClassName: className,
-		AgentName:          "Search Agent",
-		AgentDependencies: store.JSONB{
-			"search": map[string]interface{}{"required_type": "test.Search"},
-		},
-	}))
-
-	configPath := filepath.Join(t.TempDir(), "deps.yaml")
-	require.NoError(t, os.WriteFile(configPath, []byte(`
-search:
-  class_name: test.SearchResolver
-  properties:
-    endpoint: http://search.test
-`), 0o644))
-	spec := &protocol.GuildSpec{Agents: []protocol.AgentSpec{{
-		ID:        "search-agent",
-		ClassName: className,
-	}}}
-
-	require.NoError(t, mergeRequiredDependencies(spec, db, configPath))
-	require.Contains(t, spec.DependencyMap, "search")
-	require.Equal(t, "test.SearchResolver", spec.DependencyMap["search"].ClassName)
 }
 
 func TestApplyFilesystemGlobalRoot_RewritesPathBaseOnce(t *testing.T) {

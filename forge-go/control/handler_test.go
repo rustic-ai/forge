@@ -33,7 +33,7 @@ func TestHandler_Integration(t *testing.T) {
 	// 2. Setup Dependencies
 	regYaml := "entries:\n" +
 		"  - id: TestAgent\n" +
-		"    class_name: \"test.Agent\"\n" +
+		"    class_name: \"rustic_ai.core.test.Agent\"\n" +
 		"    runtime: binary\n" +
 		"    executable: \"/bin/echo\"\n"
 	tmpfile := filepath.Join(t.TempDir(), "reg.yaml")
@@ -72,7 +72,7 @@ func TestHandler_Integration(t *testing.T) {
 		GuildID:   "guild-abc",
 		AgentSpec: protocol.AgentSpec{
 			ID:        "agent-xyz",
-			ClassName: "test.Agent",
+			ClassName: "rustic_ai.core.test.Agent",
 		},
 	}
 	wrapper := map[string]interface{}{
@@ -142,7 +142,7 @@ func TestHandler_SpawnWithoutGuildStore_UsesFallback(t *testing.T) {
 
 	regYaml := "entries:\n" +
 		"  - id: TestAgent\n" +
-		"    class_name: \"test.Agent\"\n" +
+		"    class_name: \"rustic_ai.core.test.Agent\"\n" +
 		"    runtime: binary\n" +
 		"    executable: \"/bin/echo\"\n"
 	tmpfile := filepath.Join(t.TempDir(), "reg.yaml")
@@ -164,7 +164,7 @@ func TestHandler_SpawnWithoutGuildStore_UsesFallback(t *testing.T) {
 		GuildID:   "guild-missing",
 		AgentSpec: protocol.AgentSpec{
 			ID:        "agent-fallback",
-			ClassName: "test.Agent",
+			ClassName: "rustic_ai.core.test.Agent",
 		},
 		MessagingConfig: &protocol.MessagingConfig{
 			BackendModule: "rustic_ai.redis.messaging.backend",
@@ -230,7 +230,7 @@ func TestHandler_SpawnWithSuppressedResponse_DoesNotReply(t *testing.T) {
 
 	regYaml := "entries:\n" +
 		"  - id: TestAgent\n" +
-		"    class_name: \"test.Agent\"\n" +
+		"    class_name: \"rustic_ai.core.test.Agent\"\n" +
 		"    runtime: binary\n" +
 		"    executable: \"/bin/echo\"\n"
 	tmpfile := filepath.Join(t.TempDir(), "reg.yaml")
@@ -253,7 +253,7 @@ func TestHandler_SpawnWithSuppressedResponse_DoesNotReply(t *testing.T) {
 		ResponseMode: protocol.SpawnResponseModeNone,
 		AgentSpec: protocol.AgentSpec{
 			ID:        "agent-suppressed",
-			ClassName: "test.Agent",
+			ClassName: "rustic_ai.core.test.Agent",
 		},
 		MessagingConfig: &protocol.MessagingConfig{
 			BackendModule: "rustic_ai.redis.messaging.backend",

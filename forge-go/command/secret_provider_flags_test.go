@@ -15,8 +15,15 @@ func TestSecretProviderFlagsUseSecureDefaults(t *testing.T) {
 	if clientFlag == nil || clientFlag.DefValue != "keychain" {
 		t.Fatalf("client --secret-providers default = %#v", clientFlag)
 	}
-	if ClientCmd.Flags().Lookup("dependency-config") == nil {
-		t.Fatal("standalone client must expose --dependency-config")
+	// Profiles live in the server's store: no process reads a dependency
+	// config file any more.
+	for _, cmd := range []*cobra.Command{ServerCmd, ClientCmd} {
+		if cmd.Flags().Lookup("dependency-config") != nil {
+			t.Fatalf("%s still has --dependency-config", cmd.Name())
+		}
+	}
+	if ServerCmd.Flags().Lookup("implementations-dir") == nil {
+		t.Fatal("server must expose --implementations-dir")
 	}
 }
 

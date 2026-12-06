@@ -1,0 +1,249 @@
+# Built in to Forge: converted from the agent-dependencies.yaml profiles
+# of the same keys. Each preset is a profile a host can create.
+id: ai.rustic.litellm-chat
+version: 1.0.0
+display_name: LiteLLM chat model
+class_name: rustic_ai.litellm.agent_ext.llm.LiteLLMResolver
+provided_type: rustic_ai.core.guild.agent_ext.depends.llm.llm.LLM
+package: rusticai-litellm==1.5.1
+capabilities:
+- chat
+presets:
+- id: llm
+  display_name: Qwen 3.5 0.8B Starter
+  description: Default local OpenAI-compatible model
+  provider: local
+  capabilities:
+  - chat
+  aliases:
+  - qwen-0.8b
+  - qwen
+  properties:
+    model: openai/rustic/qwen3.5-0.8b-starter
+    conf:
+      base_url: http://localhost:55262/v1
+- id: llm_local_qwen3_5_0_8b
+  display_name: Qwen 3.5 0.8B Starter
+  description: Lightweight local OpenAI-compatible model
+  provider: local
+  capabilities:
+  - chat
+  aliases:
+  - qwen-0.8b
+  - qwen3.5-0.8b
+  - starter
+  - small
+  - fast
+  properties:
+    model: openai/rustic/qwen3.5-0.8b-starter
+    conf:
+      base_url: http://localhost:55262/v1
+- id: llm_local_qwen3_5_2b
+  display_name: Qwen 3.5 2B Balanced
+  description: Balanced local OpenAI-compatible model
+  provider: local
+  capabilities:
+  - chat
+  - coding
+  - reasoning
+  aliases:
+  - qwen-2b
+  - qwen3.5-2b
+  - standard
+  - balanced
+  - medium
+  properties:
+    model: openai/rustic/qwen3.5-2b-balanced
+    conf:
+      base_url: http://localhost:55262/v1
+- id: llm_local_qwen3_5_4b
+  display_name: Qwen 3.5 4B Quality
+  description: Higher-quality local OpenAI-compatible model
+  provider: local
+  capabilities:
+  - chat
+  - coding
+  - reasoning
+  aliases:
+  - qwen-4b
+  - qwen3.5-4b
+  - quality
+  - large
+  properties:
+    model: openai/rustic/qwen3.5-4b-quality
+    conf:
+      base_url: http://localhost:55262/v1
+- id: llm_local_qwen3_4b_text
+  display_name: Qwen 3 4B Text
+  provider: local
+  capabilities:
+  - chat
+  aliases:
+  - qwen3-4b
+  properties:
+    model: openai/rustic/qwen3-4b-text
+    conf:
+      base_url: http://localhost:55262/v1
+- id: llm_local_gemma3_4b
+  display_name: Gemma 3 4B
+  provider: local
+  capabilities:
+  - chat
+  aliases:
+  - gemma-4b
+  properties:
+    model: openai/rustic/gemma-3-4b-it
+    conf:
+      base_url: http://localhost:55262/v1
+- id: llm_openai
+  display_name: OpenAI GPT-5.4
+  description: OpenAI-hosted general-purpose model
+  provider: openai
+  capabilities:
+  - chat
+  - tools
+  aliases:
+  - gpt-5.4
+  - gpt
+  properties:
+    model: gpt-5.4
+  requirements:
+    secrets:
+    - key: OPENAI_API_KEY
+      env: OPENAI_API_KEY
+      label: OpenAI API Key
+      optional: false
+- id: llm_anthropic_sonnet
+  display_name: Claude Sonnet 4.6
+  provider: anthropic
+  capabilities:
+  - chat
+  - tools
+  aliases:
+  - claude-sonnet
+  - sonnet
+  properties:
+    model: anthropic/claude-sonnet-4-6
+  requirements:
+    secrets:
+    - key: ANTHROPIC_API_KEY
+      env: ANTHROPIC_API_KEY
+      label: Anthropic API Key
+      optional: false
+- id: llm_anthropic_opus
+  display_name: Claude Opus 4.6
+  provider: anthropic
+  capabilities:
+  - chat
+  - tools
+  aliases:
+  - claude-opus
+  - opus
+  properties:
+    model: anthropic/claude-opus-4-6
+  requirements:
+    secrets:
+    - key: ANTHROPIC_API_KEY
+      env: ANTHROPIC_API_KEY
+      label: Anthropic API Key
+      optional: false
+- id: llm_gemini
+  display_name: Gemini 3.1
+  provider: google
+  capabilities:
+  - chat
+  - tools
+  aliases:
+  - gemini
+  properties:
+    model: gemini/gemini-3.1-pro-preview
+  requirements:
+    secrets:
+    - key: GEMINI_API_KEY
+      env: GEMINI_API_KEY
+      label: Gemini API Key
+      optional: false
+- id: llm_vertexai
+  display_name: Vertex AI Gemini 3.1
+  provider: vertex_ai
+  capabilities:
+  - chat
+  - tools
+  aliases:
+  - vertex
+  - vertex-gemini
+  properties:
+    model: vertex_ai/gemini-3.1-pro-preview
+    conf:
+      vertex_project:
+      vertex_location:
+- id: llm_bedrock
+  display_name: AWS Bedrock Claude
+  provider: bedrock
+  capabilities:
+  - chat
+  aliases:
+  - bedrock
+  properties:
+    model: bedrock/anthropic.claude-3-5-sonnet-20241022-v2:0
+    conf:
+      custom_llm_provider: bedrock
+  requirements:
+    secrets:
+    - key: AWS_ACCESS_KEY_ID
+      env: AWS_ACCESS_KEY_ID
+      label: AWS Access Key ID
+      optional: false
+    - key: AWS_SECRET_ACCESS_KEY
+      env: AWS_SECRET_ACCESS_KEY
+      label: AWS Secret Access Key
+      optional: false
+- id: llm_azure
+  display_name: Azure OpenAI
+  provider: azure
+  capabilities:
+  - chat
+  - tools
+  aliases:
+  - azure-openai
+  properties:
+    model: azure/<your-deployment-name>
+    conf:
+      base_url:
+      api_version: '2024-06-01'
+  requirements:
+    secrets:
+    - key: AZURE_API_KEY
+      env: AZURE_API_KEY
+      label: Azure OpenAI API Key
+      optional: false
+- id: llm_cohere
+  display_name: Cohere Command R+
+  provider: cohere
+  capabilities:
+  - chat
+  aliases:
+  - cohere
+  properties:
+    model: cohere_chat/command-r-plus
+  requirements:
+    secrets:
+    - key: COHERE_API_KEY
+      env: COHERE_API_KEY
+      label: Cohere API Key
+      optional: false
+- id: llm_groq
+  display_name: Groq Llama 3.3 70B
+  provider: groq
+  capabilities:
+  - chat
+  aliases:
+  - groq
+  properties:
+    model: groq/llama-3.3-70b-versatile
+  requirements:
+    secrets:
+    - key: GROQ_API_KEY
+      env: GROQ_API_KEY
+      label: Groq API Key
+      optional: false

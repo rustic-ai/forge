@@ -6,11 +6,13 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/rustic-ai/forge/forge-go/applayers"
+	"github.com/rustic-ai/forge/forge-go/forgepath"
 
 	"github.com/rustic-ai/forge/forge-go/version"
 
@@ -47,19 +49,20 @@ type AgentRegistryEntry struct {
 	Requirements     protocol.CredentialRequirements `yaml:"requirements,omitempty"`
 	Network          []string                        `yaml:"network,omitempty"`    // Authorized egress hosts/networks
 	Filesystem       []FilesystemPermission          `yaml:"filesystem,omitempty"` // Host bind mounts
+	// Needs are the dependencies the class needs to start, with the type and
+	// every scope it uses each at. forge app pack writes them from the class.
+	Needs []Need `yaml:"needs,omitempty"`
 
 	// SourceApp is the installed app that added this entry, or empty for the
 	// host registry file. It is not part of the YAML.
 	SourceApp string `yaml:"-"`
-}
-
-// SameDefinition reports whether two entries launch the same agent the same
-// way. It ignores SourceApp and runtime injections.
-func SameDefinition(a, b AgentRegistryEntry) bool {
-	a.SourceApp, b.SourceApp = "", ""
-	left, errLeft := yaml.Marshal(a)
-	right, errRight := yaml.Marshal(b)
-	return errLeft == nil && errRight == nil && bytes.Equal(left, right)
+	// Override says which override supplied the entry: "app" (for one
+	// installed app), "global", or empty when none did. Not part of the YAML.
+	Override string `yaml:"-"`
+	// LockDropped is set when an override changes the packages of a class
+	// the app version defines itself: the app's lock no longer describes it,
+	// so the agent is resolved from the override instead. Not part of the YAML.
+	LockDropped bool `yaml:"-"`
 }
 
 // RegistryConfig maps the root yaml structure
@@ -73,24 +76,107 @@ type injection struct {
 	network    []string
 }
 
-// Registry manages the collection of known agent types. The host registry
-// file comes first; installed apps (FORGE_HOME/apps) add entries below it.
-// It is safe for concurrent use.
+// Registry manages the collection of known agent types. A class resolves to
+// the first of: a platform entry from the host registry file; Studio's
+// override for the agent's installed app; Studio's global override; the
+// agent's installed app version's own entry. An app never borrows another
+// app's entry. It is safe for concurrent use.
 type Registry struct {
-	mu      sync.RWMutex
-	entries map[string]AgentRegistryEntry
+	mu sync.RWMutex
+	// host holds the host registry file's entries, which are platform
+	// classes only.
+	host map[string]AgentRegistryEntry
 	// versions holds every installed app version's own entries, keyed by
 	// "<app id>@<version>" and class name, so an agent pinned to a version
 	// finds that version's definition even when a newer one is installed.
-	versions   map[string]map[string]AgentRegistryEntry
+	versions map[string]map[string]AgentRegistryEntry
+	// global and apps hold Studio's overrides: for every app, and per app id.
+	global     map[string]AgentRegistryEntry
+	apps       map[string]map[string]AgentRegistryEntry
 	path       string
 	oauthMgr   *oauth.Manager
 	injections []injection
 	lastMiss   map[string]time.Time
+	// files are the host and overrides files as last built from; a lookup
+	// rebuilds when either changed (checked at most once per
+	// staleCheckInterval), so an override saved by another process takes
+	// effect without a restart.
+	files     filesStamp
+	checkMu   sync.Mutex
+	lastCheck time.Time
 }
 
 // missReloadInterval limits how often a lookup miss rescans installed apps.
 const missReloadInterval = time.Second
+
+// staleCheckInterval limits how often a lookup checks whether the host or
+// overrides file changed.
+const staleCheckInterval = time.Second
+
+// filesStamp identifies the versions of the files a registry was built from.
+type filesStamp struct {
+	host, overrides string
+}
+
+func fileStamp(path string) string {
+	info, err := os.Stat(path)
+	if err != nil {
+		return ""
+	}
+	return fmt.Sprintf("%d:%d", info.ModTime().UnixNano(), info.Size())
+}
+
+func (r *Registry) currentFiles() filesStamp {
+	return filesStamp{host: fileStamp(r.path), overrides: fileStamp(OverridesPath())}
+}
+
+// DefaultPath is the host registry file Load reads when given no path:
+// FORGE_AGENT_REGISTRY, else conf/forge-agent-registry.yaml.
+func DefaultPath() string {
+	if path := os.Getenv("FORGE_AGENT_REGISTRY"); path != "" {
+		return path
+	}
+	return "conf/forge-agent-registry.yaml"
+}
+
+var shared struct {
+	sync.Mutex
+	key string
+	reg *Registry
+}
+
+// Shared returns the registry at DefaultPath, loaded once per host file,
+// overrides file and apps folder, and kept current: a lookup miss rescans
+// installed apps, and a change to the host or overrides file rebuilds it.
+// Use it instead of Load where a request only reads the registry.
+func Shared() (*Registry, error) {
+	key := DefaultPath() + "\x00" + OverridesPath() + "\x00" + applayers.Root()
+	shared.Lock()
+	defer shared.Unlock()
+	if shared.reg != nil && shared.key == key {
+		return shared.reg, nil
+	}
+	reg, err := Load("", nil)
+	if err != nil {
+		return nil, err
+	}
+	shared.key, shared.reg = key, reg
+	return reg, nil
+}
+
+// ReloadShared rebuilds the shared registry, if one was loaded, so a change
+// Forge just made (an installed app, a saved override) is seen at once.
+func ReloadShared() {
+	shared.Lock()
+	reg := shared.reg
+	shared.Unlock()
+	if reg == nil {
+		return
+	}
+	if err := reg.Reload(); err != nil {
+		slog.Warn("reload agent registry", "error", err)
+	}
+}
 
 // ParseEntries strictly parses registry YAML and validates each entry, as Load
 // does for the host file. source names the file in errors.
@@ -102,64 +188,173 @@ func ParseEntries(data []byte, source string) ([]AgentRegistryEntry, error) {
 		return nil, fmt.Errorf("failed to parse registry YAML %s: %w", source, err)
 	}
 	for i := range config.Entries {
-		entry := &config.Entries[i]
-		if entry.ClassName == "" {
-			return nil, fmt.Errorf("invalid registry entry %s in %s: class_name is required", entry.ID, source)
-		}
-		if entry.Runtime == "" {
-			return nil, fmt.Errorf("invalid registry entry %s in %s: runtime is required", entry.ID, source)
-		}
-		entry.Requirements.Normalize()
-		if err := entry.Requirements.Validate(); err != nil {
-			return nil, fmt.Errorf("invalid registry entry %s in %s requirements: %w", entry.ID, source, err)
+		if err := validateEntry(&config.Entries[i], source); err != nil {
+			return nil, err
 		}
 	}
 	return config.Entries, nil
 }
 
+func validateEntry(entry *AgentRegistryEntry, source string) error {
+	if entry.ClassName == "" {
+		return fmt.Errorf("invalid registry entry %s in %s: class_name is required", entry.ID, source)
+	}
+	if entry.Runtime == "" {
+		return fmt.Errorf("invalid registry entry %s in %s: runtime is required", entry.ID, source)
+	}
+	entry.Requirements.Normalize()
+	if err := entry.Requirements.Validate(); err != nil {
+		return fmt.Errorf("invalid registry entry %s in %s requirements: %w", entry.ID, source, err)
+	}
+	for _, need := range entry.Needs {
+		if err := need.Validate(); err != nil {
+			return fmt.Errorf("invalid registry entry %s in %s: %w", entry.ID, source, err)
+		}
+	}
+	return nil
+}
+
+// OverridesEnv names the file holding Studio's agent overrides; the default
+// is FORGE_HOME/agent-overrides.yaml. Forge writes it from its database.
+const OverridesEnv = "FORGE_AGENT_OVERRIDES"
+
+// OverridesPath is where Studio's agent overrides are kept on disk.
+func OverridesPath() string {
+	if path := strings.TrimSpace(os.Getenv(OverridesEnv)); path != "" {
+		return path
+	}
+	return forgepath.Resolve("agent-overrides.yaml")
+}
+
+// Overrides are Studio's agent overrides: each replaces a whole entry, for
+// every app (Global) or for one installed app (Apps, by app id).
+type Overrides struct {
+	Global []AgentRegistryEntry            `yaml:"global,omitempty"`
+	Apps   map[string][]AgentRegistryEntry `yaml:"apps,omitempty"`
+}
+
+// ReadOverrides reads an overrides file. A missing file has none.
+func ReadOverrides(path string) (Overrides, error) {
+	var overrides Overrides
+	data, err := os.ReadFile(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return overrides, nil
+		}
+		return overrides, err
+	}
+	decoder := yaml.NewDecoder(bytes.NewReader(data))
+	decoder.KnownFields(true)
+	if err := decoder.Decode(&overrides); err != nil && err != io.EOF {
+		return overrides, fmt.Errorf("parse agent overrides %s: %w", path, err)
+	}
+	check := func(entries []AgentRegistryEntry) error {
+		for i := range entries {
+			if err := validateEntry(&entries[i], path); err != nil {
+				return err
+			}
+			if IsPlatformClass(entries[i].ClassName) {
+				return fmt.Errorf("agent overrides %s: %s is a platform class", path, entries[i].ClassName)
+			}
+		}
+		return nil
+	}
+	if err := check(overrides.Global); err != nil {
+		return overrides, err
+	}
+	for _, entries := range overrides.Apps {
+		if err := check(entries); err != nil {
+			return overrides, err
+		}
+	}
+	return overrides, nil
+}
+
+// WriteOverrides writes an overrides file atomically.
+func WriteOverrides(path string, overrides Overrides) error {
+	data, err := yaml.Marshal(overrides)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".agent-overrides-*.yaml")
+	if err != nil {
+		return err
+	}
+	name := tmp.Name()
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(name)
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(name)
+		return err
+	}
+	return os.Rename(name, path)
+}
+
 // Load reads and strictly parses an agent registry YAML file and validates
 // credential declarations. When oauthMgr is non-nil, every OAuth provider and
 // requested scope must also exist in the configured provider catalog.
-// Entries from installed apps are added after the host file's.
+// Installed apps' own entries and Studio's overrides are read with it.
 func Load(path string, oauthMgr *oauth.Manager) (*Registry, error) {
 	if path == "" {
-		path = os.Getenv("FORGE_AGENT_REGISTRY")
-		if path == "" {
-			path = "conf/forge-agent-registry.yaml" // Default fallback
-		}
+		path = DefaultPath()
 	}
-	r := &Registry{path: path, oauthMgr: oauthMgr, lastMiss: map[string]time.Time{}}
-	entries, versions, err := r.build()
+	r := &Registry{path: path, oauthMgr: oauthMgr, lastMiss: map[string]time.Time{}, lastCheck: time.Now()}
+	r.files = r.currentFiles()
+	built, err := r.build()
 	if err != nil {
 		return nil, err
 	}
-	r.entries, r.versions = entries, versions
+	r.set(built)
 	return r, nil
 }
 
-// build reads the host file and the installed app layers into a new map,
-// and each installed app version's own entries.
-func (r *Registry) build() (map[string]AgentRegistryEntry, map[string]map[string]AgentRegistryEntry, error) {
+type builtRegistry struct {
+	host     map[string]AgentRegistryEntry
+	versions map[string]map[string]AgentRegistryEntry
+	global   map[string]AgentRegistryEntry
+	apps     map[string]map[string]AgentRegistryEntry
+}
+
+func (r *Registry) set(b builtRegistry) {
+	r.host, r.versions, r.global, r.apps = b.host, b.versions, b.global, b.apps
+}
+
+// build reads the host file, the installed app layers and the overrides.
+func (r *Registry) build() (builtRegistry, error) {
 	data, err := os.ReadFile(r.path)
 	if err != nil {
-		return nil, nil, fmt.Errorf("failed to read registry file %s: %w", r.path, err)
+		return builtRegistry{}, fmt.Errorf("failed to read registry file %s: %w", r.path, err)
 	}
 	hostEntries, err := ParseEntries(data, r.path)
 	if err != nil {
-		return nil, nil, err
+		return builtRegistry{}, err
 	}
-	entries := make(map[string]AgentRegistryEntry, len(hostEntries))
+	b := builtRegistry{
+		host:     make(map[string]AgentRegistryEntry, len(hostEntries)),
+		versions: map[string]map[string]AgentRegistryEntry{},
+		global:   map[string]AgentRegistryEntry{},
+		apps:     map[string]map[string]AgentRegistryEntry{},
+	}
+	if err := checkHostEntries(hostEntries, r.path); err != nil {
+		return builtRegistry{}, err
+	}
 	for _, entry := range hostEntries {
-		entries[entry.ClassName] = entry
+		if _, exists := b.host[entry.ClassName]; !exists {
+			b.host[entry.ClassName] = entry
+		}
 	}
-	if err := validateOAuth(entries, r.oauthMgr); err != nil {
-		return nil, nil, err
+	if err := validateOAuth(b.host, r.oauthMgr); err != nil {
+		return builtRegistry{}, err
 	}
-	versions := map[string]map[string]AgentRegistryEntry{}
 
-	// App layers never replace an entry. A conflicting one is skipped with a
-	// warning, so one bad install can't stop Forge from starting; installs
-	// refuse conflicts before they reach disk.
+	// A broken app layer or overrides file is skipped with a warning, so it
+	// can't stop Forge from starting.
 	for _, file := range applayers.Files(applayers.RegistryFile) {
 		appID := file.Layer.AppID + "@" + file.Layer.Version
 		data, err := os.ReadFile(file.Path)
@@ -168,85 +363,131 @@ func (r *Registry) build() (map[string]AgentRegistryEntry, map[string]map[string
 			continue
 		}
 		appEntries, err := ParseEntries(data, file.Path)
+		own := make(map[string]AgentRegistryEntry, len(appEntries))
 		if err == nil {
-			appMap := map[string]AgentRegistryEntry{}
 			for _, entry := range appEntries {
-				appMap[entry.ClassName] = entry
+				if IsPlatformClass(entry.ClassName) {
+					err = fmt.Errorf("%s defines platform class %s", file.Path, entry.ClassName)
+					break
+				}
+				entry.SourceApp = appID
+				own[entry.ClassName] = entry
 			}
-			err = validateOAuth(appMap, r.oauthMgr)
+		}
+		if err == nil {
+			err = validateOAuth(own, r.oauthMgr)
 		}
 		if err != nil {
 			slog.Warn("skipping app registry layer", "app", appID, "error", err)
 			continue
 		}
-		own := make(map[string]AgentRegistryEntry, len(appEntries))
-		for _, entry := range appEntries {
-			entry.SourceApp = appID
-			own[entry.ClassName] = entry
-		}
-		versions[appID] = own
-		for _, entry := range appEntries {
-			if existing, ok := entries[entry.ClassName]; ok {
-				if !SameDefinition(existing, entry) {
-					slog.Warn("app registry entry conflicts with an existing entry; keeping the existing one",
-						"app", appID, "class_name", entry.ClassName, "existing_source", sourceLabel(existing))
-				}
-				continue
-			}
-			entry.SourceApp = appID
-			entries[entry.ClassName] = entry
-		}
+		b.versions[appID] = own
 	}
 
+	r.readOverrides(&b)
+
 	for _, inj := range r.injections {
-		applyInjection(entries, inj)
-		for _, own := range versions {
+		applyInjection(b.host, inj)
+		applyInjection(b.global, inj)
+		for _, own := range b.versions {
+			applyInjection(own, inj)
+		}
+		for _, own := range b.apps {
 			applyInjection(own, inj)
 		}
 	}
-	return entries, versions, nil
+	return b, nil
 }
 
-func sourceLabel(entry AgentRegistryEntry) string {
-	if entry.SourceApp == "" {
-		return "host registry"
+// checkHostEntries refuses a host registry entry for a class outside the
+// platform: the host file holds platform entries only. App agents come from
+// their packages, and Studio changes how one runs with an override.
+func checkHostEntries(entries []AgentRegistryEntry, path string) error {
+	var outside []string
+	for _, entry := range entries {
+		if !IsPlatformClass(entry.ClassName) {
+			outside = append(outside, entry.ClassName)
+		}
 	}
-	return entry.SourceApp
+	if len(outside) == 0 {
+		return nil
+	}
+	return fmt.Errorf("registry file %s holds platform entries only (classes under %s), but lists %s; "+
+		"an app package defines its own agents, and an agent override (%s) changes how one runs",
+		path, strings.Join(platformClassPrefixes, " or "), strings.Join(outside, ", "), OverridesPath())
 }
 
-// Reload rebuilds the registry from the host file and the installed apps,
-// keeping runtime filesystem and network injections. On error the current
-// entries stay in place.
+// readOverrides adds Studio's overrides to b. An overrides file that can't be
+// read, or a set of overrides whose OAuth isn't configured, is skipped with a
+// warning, so it can't stop Forge from starting.
+func (r *Registry) readOverrides(b *builtRegistry) {
+	overrides, err := ReadOverrides(OverridesPath())
+	if err != nil {
+		slog.Warn("skipping agent overrides", "error", err)
+		return
+	}
+	global := overrideEntries(overrides.Global, "global")
+	if err := validateOAuth(global, r.oauthMgr); err != nil {
+		slog.Warn("skipping global agent overrides", "error", err)
+	} else {
+		b.global = global
+	}
+	for appID, entries := range overrides.Apps {
+		own := overrideEntries(entries, "app")
+		if err := validateOAuth(own, r.oauthMgr); err != nil {
+			slog.Warn("skipping agent overrides for app", "app", appID, "error", err)
+			continue
+		}
+		b.apps[appID] = own
+	}
+}
+
+func overrideEntries(entries []AgentRegistryEntry, kind string) map[string]AgentRegistryEntry {
+	out := make(map[string]AgentRegistryEntry, len(entries))
+	for _, entry := range entries {
+		entry.Override = kind
+		out[entry.ClassName] = entry
+	}
+	return out
+}
+
+// Reload rebuilds the registry from the host file, the installed apps and
+// the overrides, keeping runtime filesystem and network injections. On error
+// the current entries stay in place.
 func (r *Registry) Reload() error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	entries, versions, err := r.build()
+	files := r.currentFiles()
+	built, err := r.build()
 	if err != nil {
 		return err
 	}
-	r.entries, r.versions = entries, versions
+	r.set(built)
+	r.files = files
+	r.lastMiss = map[string]time.Time{}
 	return nil
 }
 
-// Lookup finds an agent registry entry by its fully qualified class name. A
-// miss rescans the installed apps (at most once a second per class), so an app
-// installed by another process is found without a restart.
+// Lookup finds an agent registry entry by its fully qualified class name,
+// for an agent of no installed app: a platform entry or a global override.
 func (r *Registry) Lookup(className string) (*AgentRegistryEntry, error) {
 	return r.LookupFor(className, nil)
 }
 
 // LookupAgent finds the registry entry for an agent spec: its class, as the
-// installed app version the agent belongs to defines it.
+// installed app version the agent belongs to sees it.
 func (r *Registry) LookupAgent(spec *protocol.AgentSpec) (*AgentRegistryEntry, error) {
 	return r.LookupFor(spec.ClassName, spec.App())
 }
 
-// LookupFor finds an agent class as the given installed app version sees it:
-// the host registry first, then that version's own entries, then entries
-// other apps add. Other versions of the same app are never used, so a guild
-// pinned to a version keeps that version's definition when a newer one is
-// installed. With app nil it is Lookup.
+// LookupFor finds an agent class as the given installed app version sees it,
+// in the order the Registry documents. Other versions of the same app and
+// other apps are never used, so a guild pinned to a version keeps that
+// version's definition when a newer one is installed. A miss rescans the
+// installed apps (at most once a second per class and version), so an app
+// installed by another process is found without a restart.
 func (r *Registry) LookupFor(className string, app *protocol.AppRef) (*AgentRegistryEntry, error) {
+	r.reloadIfStale()
 	r.mu.RLock()
 	entry, exists := r.find(className, app)
 	r.mu.RUnlock()
@@ -264,14 +505,14 @@ func (r *Registry) LookupFor(className string, app *protocol.AppRef) (*AgentRegi
 			r.lastMiss = map[string]time.Time{}
 		}
 		r.lastMiss[missKey] = time.Now()
-		if entries, versions, err := r.build(); err == nil {
-			r.entries, r.versions = entries, versions
+		if built, err := r.build(); err == nil {
+			r.set(built)
 			entry, exists = r.find(className, app)
 		}
 	}
 	r.mu.Unlock()
 	if !exists {
-		if app != nil {
+		if app != nil && app.ID != "" {
 			return nil, fmt.Errorf("agent class not found in registry for %s@%s: %s", app.ID, app.Version, className)
 		}
 		return nil, fmt.Errorf("agent class not found in registry: %s", className)
@@ -279,40 +520,101 @@ func (r *Registry) LookupFor(className string, app *protocol.AppRef) (*AgentRegi
 	return &entry, nil
 }
 
-// find resolves a class for an app version. The caller holds r.mu.
-func (r *Registry) find(className string, app *protocol.AppRef) (AgentRegistryEntry, bool) {
-	entry, exists := r.entries[className]
-	if app == nil || app.ID == "" {
-		return entry, exists
+// reloadIfStale rebuilds the registry when its host or overrides file
+// changed since it was built. A failed rebuild keeps the current entries.
+func (r *Registry) reloadIfStale() {
+	if r.path == "" {
+		return
 	}
-	if exists && entry.SourceApp == "" {
-		return entry, true
+	r.checkMu.Lock()
+	if time.Since(r.lastCheck) < staleCheckInterval {
+		r.checkMu.Unlock()
+		return
 	}
-	if own, ok := r.versions[app.ID+"@"+app.Version][className]; ok {
-		return own, true
+	r.lastCheck = time.Now()
+	r.checkMu.Unlock()
+
+	current := r.currentFiles()
+	r.mu.RLock()
+	changed := current != r.files
+	r.mu.RUnlock()
+	if !changed {
+		return
 	}
-	if exists && !strings.HasPrefix(entry.SourceApp, app.ID+"@") {
-		return entry, true
+	if err := r.Reload(); err != nil {
+		slog.Warn("agent registry changed but could not be reloaded; keeping the current entries", "error", err)
 	}
-	// The merged view picked another version of this app; another app may
-	// still define the class.
-	for key, own := range r.versions {
-		if strings.HasPrefix(key, app.ID+"@") {
-			continue
-		}
-		if candidate, ok := own[className]; ok {
-			return candidate, true
-		}
-	}
-	return AgentRegistryEntry{}, false
 }
 
-// Entries returns a copy of every entry, keyed by class name.
-func (r *Registry) Entries() map[string]AgentRegistryEntry {
+// find resolves a class for an app version. The caller holds r.mu.
+func (r *Registry) find(className string, app *protocol.AppRef) (AgentRegistryEntry, bool) {
+	if entry, ok := r.host[className]; ok && IsPlatformClass(className) {
+		return entry, true
+	}
+	var own AgentRegistryEntry
+	hasOwn := false
+	if app != nil && app.ID != "" {
+		own, hasOwn = r.versions[app.ID+"@"+app.Version][className]
+	}
+	override, overridden := AgentRegistryEntry{}, false
+	if app != nil && app.ID != "" {
+		override, overridden = r.apps[app.ID][className]
+	}
+	if !overridden {
+		override, overridden = r.global[className]
+	}
+	if overridden {
+		if hasOwn && !samePackages(own, override) {
+			override.LockDropped = true
+		}
+		if hasOwn && len(override.Needs) == 0 {
+			// An override changes how a class runs, not what it needs.
+			override.Needs = own.Needs
+		}
+		return override, true
+	}
+	return own, hasOwn
+}
+
+// samePackages reports whether two entries install the same Python packages.
+func samePackages(a, b AgentRegistryEntry) bool {
+	if a.Runtime != b.Runtime || strings.TrimSpace(a.Package) != strings.TrimSpace(b.Package) {
+		return false
+	}
+	if len(a.WithDependencies) != len(b.WithDependencies) {
+		return false
+	}
+	for i := range a.WithDependencies {
+		if strings.TrimSpace(a.WithDependencies[i]) != strings.TrimSpace(b.WithDependencies[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+// AppEntries returns a copy of an installed app version's own entries, keyed
+// by class name, or nil when the version isn't installed.
+func (r *Registry) AppEntries(app protocol.AppRef) map[string]AgentRegistryEntry {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	out := make(map[string]AgentRegistryEntry, len(r.entries))
-	for k, v := range r.entries {
+	own, ok := r.versions[app.ID+"@"+app.Version]
+	if !ok {
+		return nil
+	}
+	out := make(map[string]AgentRegistryEntry, len(own))
+	for k, v := range own {
+		out[k] = v
+	}
+	return out
+}
+
+// PlatformEntries returns a copy of the host registry file's entries, which
+// are the platform's, keyed by class name.
+func (r *Registry) PlatformEntries() map[string]AgentRegistryEntry {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	out := make(map[string]AgentRegistryEntry, len(r.host))
+	for k, v := range r.host {
 		out[k] = v
 	}
 	return out
@@ -343,8 +645,16 @@ func (r *Registry) InjectFilesystem(className string, fs FilesystemPermission) e
 // inject applies an injection to the merged entries and every app version's
 // own entries. The caller holds r.mu.
 func (r *Registry) inject(inj injection) error {
-	found := applyInjection(r.entries, inj)
+	found := applyInjection(r.host, inj)
+	if applyInjection(r.global, inj) {
+		found = true
+	}
 	for _, own := range r.versions {
+		if applyInjection(own, inj) {
+			found = true
+		}
+	}
+	for _, own := range r.apps {
 		if applyInjection(own, inj) {
 			found = true
 		}
@@ -369,8 +679,8 @@ func (r *Registry) InjectNetwork(className string, networks []string) error {
 func (r *Registry) ClassNames() []string {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	classNames := make([]string, 0, len(r.entries))
-	for className := range r.entries {
+	classNames := make([]string, 0, len(r.host))
+	for className := range r.host {
 		classNames = append(classNames, className)
 	}
 	return classNames
@@ -381,7 +691,18 @@ func (r *Registry) ClassNames() []string {
 func (r *Registry) ValidateOAuth(oauthMgr *oauth.Manager) error {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	return validateOAuth(r.entries, oauthMgr)
+	if err := validateOAuth(r.host, oauthMgr); err != nil {
+		return err
+	}
+	if err := validateOAuth(r.global, oauthMgr); err != nil {
+		return err
+	}
+	for _, own := range r.apps {
+		if err := validateOAuth(own, oauthMgr); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func validateOAuth(entries map[string]AgentRegistryEntry, oauthMgr *oauth.Manager) error {

@@ -317,6 +317,10 @@
           },
           "organization_id": {
             "type": "string"
+          },
+          "approve_access": {
+            "type": "boolean",
+            "description": "Approves the agent access this version asks for beyond what was approved for the installed version. Without it, such an install answers 409 with access_to_approve."
           }
         }
       },
@@ -685,6 +689,37 @@
           "organization_id": {
             "type": "string",
             "description": "Organization of the created blueprint. Defaults to the local identity."
+          },
+          "approve_access": {
+            "type": "boolean",
+            "description": "Approves the agent access this version asks for beyond what was approved for the installed version. Without it, such an install answers 409 with access_to_approve. Install only."
+          }
+        }
+      },
+      "AppInstallConflict": {
+        "type": "object",
+        "title": "AppInstallConflict",
+        "description": "Why an install was refused with 409: the version is already installed (blueprint_id), or it asks for agent access that wasn't approved for the installed version (access_to_approve; install again with approve_access).",
+        "required": [
+          "detail"
+        ],
+        "properties": {
+          "detail": {
+            "type": "string"
+          },
+          "blueprint_id": {
+            "type": "string",
+            "description": "The installed version's blueprint, when the version is already installed."
+          },
+          "access_to_approve": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The agent access this version asks for beyond what was approved for the installed version."
+          },
+          "inspection": {
+            "$ref": "#/components/schemas/AppInspectResponse"
           }
         }
       },
@@ -1195,7 +1230,8 @@
           "agents",
           "software",
           "access",
-          "requirements_added"
+          "requirements_added",
+          "access_to_approve"
         ],
         "properties": {
           "from_version": {
@@ -1221,6 +1257,13 @@
             "items": {
               "type": "string"
             }
+          },
+          "access_to_approve": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The agent access this version asks for that wasn't approved for the installed version. Installing it needs approve_access."
           }
         }
       },
@@ -3764,7 +3807,7 @@
             ]
           },
           "id": {"type": "string"},
-          "kind": {"enum": ["secret", "oauth"], "type": "string"},
+          "kind": {"enum": ["secret", "oauth", "dependency"], "type": "string"},
           "label": {"type": "string"},
           "missing_scopes": {"items": {"type": "string"}, "type": "array"},
           "optional": {"type": "boolean"},
@@ -3773,7 +3816,17 @@
             "items": {"$ref": "#/components/schemas/LaunchRequirementSource"},
             "type": "array"
           },
-          "status": {"enum": ["configured", "missing", "insufficient_scope", "provider_unavailable", "expired"], "type": "string"}
+          "status": {"enum": ["configured", "missing", "insufficient_scope", "provider_unavailable", "expired"], "type": "string"},
+          "dependency": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/LaunchDependencyNeed"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
         },
         "required": ["id", "kind", "label", "optional", "status", "sources"],
         "type": "object"
@@ -5220,6 +5273,638 @@
         },
         "required": ["version", "capabilities"],
         "type": "object"
+      },
+      "AppStoreDependency": {
+        "type": "object",
+        "title": "AppStoreDependency",
+        "description": "A dependency implementation version a store offers.",
+        "required": [
+          "store",
+          "id",
+          "version",
+          "provided_type",
+          "signed_by",
+          "added"
+        ],
+        "properties": {
+          "store": {
+            "$ref": "#/components/schemas/AppStoreRef"
+          },
+          "id": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          },
+          "provided_type": {
+            "type": "string"
+          },
+          "display_name": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "publisher": {
+            "type": "string"
+          },
+          "signed_by": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AppStoreSigner"
+            }
+          },
+          "added": {
+            "type": "boolean",
+            "description": "This version is already stored in Forge."
+          }
+        }
+      },
+      "LaunchDependencyNeed": {
+        "type": "object",
+        "title": "LaunchDependencyNeed",
+        "required": [
+          "key",
+          "scopes",
+          "shared",
+          "agent_ids",
+          "agent_names"
+        ],
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "provided_type": {
+            "type": "string"
+          },
+          "scopes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "shared": {
+            "type": "boolean",
+            "description": "Bound once for the whole guild (guild or org scope)."
+          },
+          "agent_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "agent_names": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "app_id": {
+            "type": "string"
+          },
+          "preferred_implementation": {
+            "type": "string"
+          },
+          "capabilities": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "What the bound profile must be able to do; a profile lacking one doesn't satisfy the need."
+          },
+          "via": {
+            "type": "string",
+            "description": "The profile whose implementation needs it, for a need of a resolver rather than of an agent."
+          },
+          "reasons": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Why bindings that exist for the key don't satisfy it."
+          }
+        }
+      },
+      "AddDependencyImplementationRequest": {
+        "type": "object",
+        "title": "AddDependencyImplementationRequest",
+        "required": [
+          "store_id",
+          "id",
+          "version"
+        ],
+        "properties": {
+          "store_id": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          }
+        }
+      },
+      "AgentOverride": {
+        "type": "object",
+        "title": "AgentOverride",
+        "required": [
+          "class_name",
+          "entry",
+          "updated_at"
+        ],
+        "properties": {
+          "app_id": {
+            "type": "string"
+          },
+          "global": {
+            "type": "boolean",
+            "description": "Set for an override of every app, which only a host administrator may change."
+          },
+          "class_name": {
+            "type": "string"
+          },
+          "entry": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "updated_by": {
+            "type": "string"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "AgentOverrideRequest": {
+        "type": "object",
+        "title": "AgentOverrideRequest",
+        "required": [
+          "entry"
+        ],
+        "properties": {
+          "app_id": {
+            "type": "string",
+            "description": "The installed app it applies to; empty for every app."
+          },
+          "entry": {
+            "type": "object",
+            "additionalProperties": true,
+            "description": "A registry entry, as in registry.yaml."
+          }
+        }
+      },
+      "DependencyBinding": {
+        "type": "object",
+        "title": "DependencyBinding",
+        "required": [
+          "level",
+          "key",
+          "profile_id",
+          "updated_at"
+        ],
+        "properties": {
+          "level": {
+            "type": "string",
+            "enum": [
+              "org",
+              "app"
+            ]
+          },
+          "app_id": {
+            "type": "string"
+          },
+          "key": {
+            "type": "string"
+          },
+          "provided_type": {
+            "type": "string"
+          },
+          "profile_id": {
+            "type": "string"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "DependencyBindingRequest": {
+        "type": "object",
+        "title": "DependencyBindingRequest",
+        "required": [
+          "level",
+          "key",
+          "profile_id"
+        ],
+        "properties": {
+          "level": {
+            "type": "string",
+            "enum": [
+              "org",
+              "app"
+            ]
+          },
+          "app_id": {
+            "type": "string"
+          },
+          "key": {
+            "type": "string"
+          },
+          "provided_type": {
+            "type": "string"
+          },
+          "profile_id": {
+            "type": "string"
+          }
+        }
+      },
+      "UpdateProfileImplementationRequest": {
+        "type": "object",
+        "title": "UpdateProfileImplementationRequest",
+        "required": [
+          "version"
+        ],
+        "properties": {
+          "version": {
+            "type": "string"
+          }
+        }
+      },
+      "SaveDependencyProfileRequest": {
+        "type": "object",
+        "title": "SaveDependencyProfileRequest",
+        "required": [
+          "implementation_id"
+        ],
+        "properties": {
+          "display_name": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "provider": {
+            "type": "string"
+          },
+          "implementation_id": {
+            "type": "string"
+          },
+          "implementation_version": {
+            "type": "string",
+            "description": "Defaults to the newest stored version."
+          },
+          "preset": {
+            "type": "string",
+            "description": "Fills in what the request leaves out from this preset."
+          },
+          "capabilities": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "aliases": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "properties": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "requirements": {
+            "type": "object",
+            "additionalProperties": true
+          }
+        }
+      },
+      "DependencyProfile": {
+        "type": "object",
+        "title": "DependencyProfile",
+        "required": [
+          "id",
+          "display_name",
+          "implementation_id",
+          "implementation_version",
+          "provided_type",
+          "capabilities",
+          "aliases",
+          "properties",
+          "requirements",
+          "updated_at"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "display_name": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "provider": {
+            "type": "string"
+          },
+          "implementation_id": {
+            "type": "string"
+          },
+          "implementation_version": {
+            "type": "string"
+          },
+          "provided_type": {
+            "type": "string"
+          },
+          "capabilities": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "aliases": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "properties": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "requirements": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "problem": {
+            "type": "string",
+            "description": "Why the profile can't be used, when it can't."
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "DependencyProfileUsage": {
+        "type": "object",
+        "title": "DependencyProfileUsage",
+        "required": [
+          "bindings",
+          "chats"
+        ],
+        "properties": {
+          "detail": {
+            "type": "string",
+            "description": "Set when a delete was refused."
+          },
+          "bindings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DependencyBinding"
+            }
+          },
+          "chats": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DependencyProfileChatUse"
+            }
+          }
+        }
+      },
+      "DependencyProfileChatUse": {
+        "type": "object",
+        "title": "DependencyProfileChatUse",
+        "required": [
+          "guild_id",
+          "guild_name",
+          "agent_names"
+        ],
+        "properties": {
+          "guild_id": {
+            "type": "string"
+          },
+          "guild_name": {
+            "type": "string"
+          },
+          "agent_names": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The chat's agents bound to the profile; empty when the chat only offers it for agents added later."
+          }
+        }
+      },
+      "DependencyFitFailure": {
+        "type": "object",
+        "title": "DependencyFitFailure",
+        "required": [
+          "detail"
+        ],
+        "properties": {
+          "detail": {
+            "type": "string"
+          },
+          "timed_out": {
+            "type": "boolean",
+            "description": "The check didn't finish in time; the environments keep building, so a retry reuses them."
+          },
+          "conflicts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DependencyFitConflict"
+            }
+          }
+        }
+      },
+      "DependencyFitConflict": {
+        "type": "object",
+        "title": "DependencyFitConflict",
+        "required": [
+          "app_id",
+          "version",
+          "lock",
+          "agent_names",
+          "resolvers",
+          "error"
+        ],
+        "properties": {
+          "app_id": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          },
+          "lock": {
+            "type": "string"
+          },
+          "agent_names": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "resolvers": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "error": {
+            "type": "string"
+          }
+        }
+      },
+      "DependencyImplementation": {
+        "type": "object",
+        "title": "DependencyImplementation",
+        "required": [
+          "id",
+          "version",
+          "display_name",
+          "class_name",
+          "provided_type",
+          "requirements",
+          "needs",
+          "presets",
+          "source",
+          "built_in",
+          "added_at"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          },
+          "display_name": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "class_name": {
+            "type": "string"
+          },
+          "provided_type": {
+            "type": "string"
+          },
+          "package": {
+            "type": "string",
+            "description": "The resolver's Python package, pinned; empty for a platform resolver."
+          },
+          "capabilities": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "properties_schema": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "requirements": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "needs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ImplementationNeed"
+            }
+          },
+          "presets": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DependencyPreset"
+            }
+          },
+          "source": {
+            "type": "string",
+            "description": "builtin, or the id of the store it was added from."
+          },
+          "built_in": {
+            "type": "boolean",
+            "description": "Shared by every organization; otherwise the requesting organization added it."
+          },
+          "signer": {
+            "type": "string",
+            "description": "Who signed the implementation's package, as people see it."
+          },
+          "publisher": {
+            "type": "string",
+            "description": "The trusted publisher the signer belongs to."
+          },
+          "added_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "DependencyPreset": {
+        "type": "object",
+        "title": "DependencyPreset",
+        "required": [
+          "display_name"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "The profile id a preset creates; defaults to the implementation id."
+          },
+          "display_name": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "provider": {
+            "type": "string"
+          },
+          "capabilities": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "aliases": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "properties": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "requirements": {
+            "type": "object",
+            "additionalProperties": true
+          }
+        }
+      },
+      "ImplementationNeed": {
+        "type": "object",
+        "title": "ImplementationNeed",
+        "required": [
+          "type"
+        ],
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "key_from_property": {
+            "type": "string",
+            "description": "The property of a profile that names the key."
+          },
+          "type": {
+            "type": "string"
+          }
+        }
       }
     }
   },
@@ -5446,6 +6131,53 @@
               }
             },
             "description": "Apps"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "description": "No organization"
+          }
+        }
+      }
+    },
+    "/catalog/app-stores/dependencies": {
+      "get": {
+        "operationId": "listAppStoreDependencies",
+        "summary": "List Dependencies In App Stores",
+        "description": "Dependency implementations (.rdep packages) the organization's stores offer, with whether each version is already added.",
+        "tags": [
+          "dependencies"
+        ],
+        "parameters": [
+          {
+            "name": "organization_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The organization whose stores these are. Defaults to Forge's local organization."
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/AppStoreDependency"
+                  }
+                }
+              }
+            },
+            "description": "Dependency implementations"
           },
           "422": {
             "content": {
@@ -5839,12 +6571,11 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object",
-                  "additionalProperties": true
+                  "$ref": "#/components/schemas/AppInstallConflict"
                 }
               }
             },
-            "description": "This version is already installed"
+            "description": "This version is already installed, or it asks for agent access that needs approve_access"
           },
           "422": {
             "content": {
@@ -5956,12 +6687,11 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object",
-                  "additionalProperties": true
+                  "$ref": "#/components/schemas/AppInstallConflict"
                 }
               }
             },
-            "description": "This version is already installed"
+            "description": "This version is already installed, or it asks for agent access that needs approve_access"
           },
           "422": {
             "content": {
@@ -8494,6 +9224,24 @@
               "title": "Sqldb",
               "type": "string"
             }
+          },
+          {
+            "name": "app_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Read the class as this installed app defines it."
+          },
+          {
+            "name": "app_version",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The app version."
           }
         ],
         "responses": {
@@ -10820,6 +11568,882 @@
         "tags": [
           "dependencies"
         ]
+      }
+    },
+    "/catalog/agent-overrides": {
+      "get": {
+        "operationId": "listAgentOverrides",
+        "summary": "List Agent Overrides",
+        "description": "The organization's app overrides and the global ones.",
+        "tags": [
+          "dependencies"
+        ],
+        "parameters": [
+          {
+            "name": "organization_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The organization. Defaults to Forge's local organization; a front end's X-Forge-Effective-Org wins, and naming another is refused."
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/AgentOverride"
+                  }
+                }
+              }
+            },
+            "description": "Stored overrides"
+          }
+        }
+      },
+      "put": {
+        "operationId": "saveAgentOverride",
+        "summary": "Save Agent Override",
+        "description": "Replaces an agent class's registry entry for one app the organization installed, or, for a host administrator only, for every app.",
+        "tags": [
+          "dependencies"
+        ],
+        "parameters": [
+          {
+            "name": "organization_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The organization. Defaults to Forge's local organization; a front end's X-Forge-Effective-Org wins, and naming another is refused."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AgentOverrideRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentOverride"
+                }
+              }
+            },
+            "description": "Override saved"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "description": "Another organization overrides the same app's class"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "description": "Not a valid entry, a platform class, or an app the organization didn't install"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "description": "Request from another site, or a global override by someone other than a host administrator"
+          }
+        }
+      },
+      "delete": {
+        "operationId": "deleteAgentOverride",
+        "summary": "Delete Agent Override",
+        "tags": [
+          "dependencies"
+        ],
+        "parameters": [
+          {
+            "name": "organization_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The organization. Defaults to Forge's local organization; a front end's X-Forge-Effective-Org wins, and naming another is refused."
+          },
+          {
+            "name": "app_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The app; empty for a global override."
+          },
+          {
+            "name": "class_name",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The class."
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Override deleted"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "description": "No such override"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "description": "Request from another site"
+          }
+        }
+      }
+    },
+    "/catalog/dependency-bindings": {
+      "get": {
+        "operationId": "listDependencyBindings",
+        "summary": "List Dependency Bindings",
+        "tags": [
+          "dependencies"
+        ],
+        "parameters": [
+          {
+            "name": "organization_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The organization. Defaults to Forge's local organization."
+          },
+          {
+            "name": "app_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Only this app's bindings."
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/DependencyBinding"
+                  }
+                }
+              }
+            },
+            "description": "The organization's bindings"
+          }
+        }
+      },
+      "put": {
+        "operationId": "saveDependencyBinding",
+        "summary": "Save Dependency Binding",
+        "tags": [
+          "dependencies"
+        ],
+        "parameters": [
+          {
+            "name": "organization_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The organization. Defaults to Forge's local organization."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DependencyBindingRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DependencyBinding"
+                }
+              }
+            },
+            "description": "Binding saved"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DependencyFitFailure"
+                }
+              }
+            },
+            "description": "The profile's packages don't fit an installed app's locked agents"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DependencyFitFailure"
+                }
+              }
+            },
+            "description": "The fit check didn't finish in time; retry"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "description": "The profile can't serve the need"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "description": "Request from another site"
+          }
+        }
+      },
+      "delete": {
+        "operationId": "deleteDependencyBinding",
+        "summary": "Delete Dependency Binding",
+        "tags": [
+          "dependencies"
+        ],
+        "parameters": [
+          {
+            "name": "organization_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The organization. Defaults to Forge's local organization."
+          },
+          {
+            "name": "level",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "org or app"
+          },
+          {
+            "name": "app_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The app, for an app binding."
+          },
+          {
+            "name": "key",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The need key."
+          },
+          {
+            "name": "provided_type",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The need type."
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Binding deleted"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "description": "No such binding"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "description": "Request from another site"
+          }
+        }
+      }
+    },
+    "/catalog/dependency-profiles/{profile_id}/implementation": {
+      "post": {
+        "operationId": "updateDependencyProfileImplementation",
+        "summary": "Update Profile Implementation",
+        "description": "Moves a profile to another stored version of its implementation.",
+        "tags": [
+          "dependencies"
+        ],
+        "parameters": [
+          {
+            "name": "profile_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "organization_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The organization. Defaults to Forge's local organization."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateProfileImplementationRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DependencyProfile"
+                }
+              }
+            },
+            "description": "Profile updated"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DependencyFitFailure"
+                }
+              }
+            },
+            "description": "The version provides another type than the profile's bindings, or its packages don't fit an installed app's locked agents"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DependencyFitFailure"
+                }
+              }
+            },
+            "description": "The fit check didn't finish in time; retry"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "description": "No such profile"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "description": "The version is missing or doesn't fit the profile"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "description": "Request from another site"
+          }
+        }
+      }
+    },
+    "/catalog/dependency-profiles/{profile_id}/usage": {
+      "get": {
+        "operationId": "getDependencyProfileUsage",
+        "summary": "Get Dependency Profile Usage",
+        "description": "Lists the bindings and chats that use a profile, as deleting it would report them.",
+        "tags": [
+          "dependencies"
+        ],
+        "parameters": [
+          {
+            "name": "profile_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "organization_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The organization. Defaults to Forge's local organization."
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DependencyProfileUsage"
+                }
+              }
+            },
+            "description": "The profile's uses"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "description": "No such profile"
+          }
+        }
+      }
+    },
+    "/catalog/dependency-profiles/{profile_id}": {
+      "put": {
+        "operationId": "saveDependencyProfile",
+        "summary": "Save Dependency Profile",
+        "tags": [
+          "dependencies"
+        ],
+        "parameters": [
+          {
+            "name": "profile_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "organization_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The organization. Defaults to Forge's local organization."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SaveDependencyProfileRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DependencyProfile"
+                }
+              }
+            },
+            "description": "Profile replaced"
+          },
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DependencyProfile"
+                }
+              }
+            },
+            "description": "Profile created"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DependencyFitFailure"
+                }
+              }
+            },
+            "description": "The change would leave a binding with another type, or its packages don't fit an installed app's locked agents"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DependencyFitFailure"
+                }
+              }
+            },
+            "description": "The fit check didn't finish in time; retry"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "description": "The implementation is missing or the properties don't fit it"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "description": "Request from another site"
+          }
+        }
+      },
+      "delete": {
+        "operationId": "deleteDependencyProfile",
+        "summary": "Delete Dependency Profile",
+        "tags": [
+          "dependencies"
+        ],
+        "parameters": [
+          {
+            "name": "profile_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "organization_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The organization. Defaults to Forge's local organization."
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Profile deleted"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "description": "No such profile"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DependencyProfileUsage"
+                }
+              }
+            },
+            "description": "The profile is bound or a chat uses it; the body lists the uses"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "description": "Request from another site"
+          }
+        }
+      }
+    },
+    "/catalog/dependency-profiles": {
+      "get": {
+        "operationId": "listDependencyProfiles",
+        "summary": "List Dependency Profiles",
+        "tags": [
+          "dependencies"
+        ],
+        "parameters": [
+          {
+            "name": "organization_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The organization. Defaults to Forge's local organization."
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/DependencyProfile"
+                  }
+                }
+              }
+            },
+            "description": "The organization's profiles"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "description": "No organization"
+          }
+        }
+      }
+    },
+    "/catalog/dependency-implementations": {
+      "get": {
+        "operationId": "listDependencyImplementations",
+        "summary": "List Dependency Implementations",
+        "tags": [
+          "dependencies"
+        ],
+        "parameters": [
+          {
+            "name": "organization_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The organization. Defaults to Forge's local organization."
+          },
+          {
+            "name": "provided_type",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Only implementations of this type."
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/DependencyImplementation"
+                  }
+                }
+              }
+            },
+            "description": "Stored implementations"
+          }
+        }
+      },
+      "post": {
+        "operationId": "addDependencyImplementation",
+        "summary": "Add Dependency Implementation",
+        "description": "Fetches a signed implementation from an added store, verifies it and stores it.",
+        "tags": [
+          "dependencies"
+        ],
+        "parameters": [
+          {
+            "name": "organization_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The organization. Defaults to Forge's local organization."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AddDependencyImplementationRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DependencyImplementation"
+                }
+              }
+            },
+            "description": "Implementation added"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "description": "The organization, or the built-ins, hold this version with other content"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "description": "No such store or implementation"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "description": "The implementation couldn't be fetched or verified"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "description": "Request from another site"
+          }
+        }
       }
     }
   }

@@ -202,7 +202,9 @@ func buildUpgradeTestApp(t *testing.T, version string, agents []string, pkg, not
 
 func (env *upgradeTestEnv) install(t *testing.T, pkg *app.Package) string {
 	t.Helper()
-	rr := env.upload(t, "/catalog/apps", pkg, installFields)
+	// Each version here asks for a new package; the tests are about what an
+	// upgrade does once its access is approved.
+	rr := env.upload(t, "/catalog/apps", pkg, approvedInstallFields)
 	require.Equal(t, http.StatusCreated, rr.Code, rr.Body.String())
 	return decodeJSON[map[string]string](t, rr)["blueprint_id"]
 }
@@ -217,7 +219,7 @@ func (env *upgradeTestEnv) launch(t *testing.T, blueprintID, guildID string) *st
 		GuildID: &guildID, GuildName: "Chat " + guildID, UserID: "user-1", OrgID: "org-1",
 	})
 	require.NoError(t, err)
-	model, err := guild.BootstrapWithDependencyProfiles(context.Background(), env.db, env.pusher, nil, launch.Spec, "org-1", "user-1", dependencyConfigPath(), launch.DependencyProfiles)
+	model, err := guild.BootstrapWithDependencyProfiles(context.Background(), env.db, env.pusher, nil, launch.Spec, "org-1", "user-1", launch.DependencyProfiles)
 	require.NoError(t, err)
 	require.NoError(t, env.db.AddGuildToBlueprint(blueprintID, model.ID))
 	stored, err := env.db.GetGuild(model.ID)
@@ -352,10 +354,10 @@ func TestAppLaunchPinsGuildToItsVersion(t *testing.T) {
 	other := decodeJSON[GuildAppResponse](t, env.call(t, http.MethodGet, "/api/guilds/pinned-guild/app?user_id=someone&org_id=org-1", nil))
 	require.False(t, other.CanUpdate)
 
-	// The catalog agent row is 0.2.0's now.
-	agentRow, err := env.db.GetAgentByClassName(testAppAgentClass)
-	require.NoError(t, err)
-	require.Equal(t, "Agent 0.2.0", agentRow.AgentName)
+	// Each version keeps its own catalog entry.
+	for version, name := range map[string]string{"0.1.0": "Agent 0.1.0", "0.2.0": "Agent 0.2.0"} {
+		require.Equal(t, name, appAgentName(t, env.db, version))
+	}
 }
 
 func TestGuildAppRecordBackfill(t *testing.T) {
@@ -824,23 +826,32 @@ func TestGuildDeletionRemovesAnUnusedOldVersion(t *testing.T) {
 	// The latest version stays, and its catalog agent row too.
 	_, err := env.db.GetAppInstall(upgradeTestApp, "0.2.0")
 	require.NoError(t, err)
-	row, err := env.db.GetAgentByClassName(testAppAgentClass)
-	require.NoError(t, err)
-	require.Equal(t, "Agent 0.2.0", row.AgentName)
+	require.Equal(t, "Agent 0.2.0", appAgentName(t, env.db, "0.2.0"))
+	_, err = env.db.GetAppAgentEntry(upgradeTestApp, "0.1.0", testAppAgentClass)
+	require.ErrorIs(t, err, store.ErrNotFound)
 }
 
-func TestUninstallingANewerVersionRestoresCatalogAgents(t *testing.T) {
+// appAgentName is the catalog agent name an installed version gives the
+// test class.
+func appAgentName(t *testing.T, db store.Store, version string) string {
+	t.Helper()
+	row, err := db.GetAppAgentEntry(upgradeTestApp, version, testAppAgentClass)
+	require.NoError(t, err)
+	entry, err := catalogEntryFromDoc(testAppAgentClass, json.RawMessage(row.Catalog))
+	require.NoError(t, err)
+	return entry.AgentName
+}
+
+func TestUninstallingANewerVersionKeepsTheOlderCatalogAgents(t *testing.T) {
 	env := newUpgradeTestEnv(t)
 	env.install(t, buildUpgradeTestApp(t, "0.1.0", []string{"Assistant"}, "helper-1", ""))
 	env.install(t, buildUpgradeTestApp(t, "0.2.0", []string{"Assistant"}, "helper-2", ""))
-	row, err := env.db.GetAgentByClassName(testAppAgentClass)
-	require.NoError(t, err)
-	require.Equal(t, "Agent 0.2.0", row.AgentName)
+	require.Equal(t, "Agent 0.2.0", appAgentName(t, env.db, "0.2.0"))
 	rr := env.call(t, http.MethodDelete, "/catalog/apps/"+upgradeTestApp+"/0.2.0?organization_id=org-1", nil)
 	require.Equal(t, http.StatusNoContent, rr.Code, rr.Body.String())
-	row, err = env.db.GetAgentByClassName(testAppAgentClass)
-	require.NoError(t, err)
-	require.Equal(t, "Agent 0.1.0", row.AgentName)
+	require.Equal(t, "Agent 0.1.0", appAgentName(t, env.db, "0.1.0"))
+	_, err := env.db.GetAppAgentEntry(upgradeTestApp, "0.2.0", testAppAgentClass)
+	require.ErrorIs(t, err, store.ErrNotFound)
 
 	listed := decodeJSON[[]AppInstallResponse](t, env.call(t, http.MethodGet, "/catalog/apps?organization_id=org-1", nil))
 	require.Len(t, listed, 1)

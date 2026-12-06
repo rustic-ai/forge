@@ -35,7 +35,7 @@ func createActionGuild(t *testing.T, db store.Store, guildID string) {
 	}))
 	for _, id := range []string{guildID + "#a-0", "upa-user-1"} {
 		require.NoError(t, db.CreateAgent(&store.AgentModel{
-			ID: id, GuildID: &guildID, Name: id, ClassName: "test.Agent", Status: store.AgentStatusRunning,
+			ID: id, GuildID: &guildID, Name: id, ClassName: "rustic_ai.core.test.Agent", Status: store.AgentStatusRunning,
 		}))
 	}
 }
@@ -361,7 +361,7 @@ func TestRetryGuild_EmptyAgentIDsMeansAll(t *testing.T) {
 			createActionGuild(t, db, guildID)
 			otherID := guildID
 			require.NoError(t, db.CreateAgent(&store.AgentModel{
-				ID: "upa-user-2", GuildID: &otherID, Name: "upa-user-2", ClassName: "test.Agent", Status: store.AgentStatusRunning,
+				ID: "upa-user-2", GuildID: &otherID, Name: "upa-user-2", ClassName: "rustic_ai.core.test.Agent", Status: store.AgentStatusRunning,
 			}))
 			for _, id := range []string{guildID + "#a-0", "upa-user-1", "upa-user-2"} {
 				failAgent(t, db, guildID, id)

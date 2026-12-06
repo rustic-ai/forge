@@ -34,6 +34,9 @@ type Catalog struct {
 	Icon        string       `json:"icon,omitempty"`
 	GeneratedAt time.Time    `json:"generated_at"`
 	Apps        []CatalogApp `json:"apps"`
+	// Dependencies are signed dependency implementations (.rdep packages)
+	// an admin can add.
+	Dependencies []CatalogDependency `json:"dependencies,omitempty"`
 }
 
 // CatalogApp is one app and its versions, newest first.
@@ -97,6 +100,87 @@ type CatalogSigner struct {
 	Publisher string `json:"publisher,omitempty"`
 }
 
+// CatalogDependency is one dependency implementation and its versions,
+// newest first, as apps are listed.
+type CatalogDependency struct {
+	ID          string `json:"id"`
+	Publisher   string `json:"publisher,omitempty"`
+	DisplayName string `json:"display_name,omitempty"`
+	Description string `json:"description,omitempty"`
+	// Versions are the implementation's downloadable .rdep packages.
+	Versions []CatalogDependencyVersion `json:"versions"`
+}
+
+// CatalogDependencyVersion is one downloadable version of an
+// implementation.
+type CatalogDependencyVersion struct {
+	Version string `json:"version"`
+	// URL is where the .rdep package is downloaded from; relative URLs are
+	// relative to the catalog.
+	URL          string          `json:"url"`
+	SHA256       string          `json:"sha256"`
+	Size         int64           `json:"size"`
+	ProvidedType string          `json:"provided_type"`
+	Capabilities []string        `json:"capabilities,omitempty"`
+	SignedBy     []CatalogSigner `json:"signed_by,omitempty"`
+}
+
+// DependencyRelease is one version of an implementation with the fields of
+// the implementation it belongs to.
+type DependencyRelease struct {
+	CatalogDependencyVersion
+	ID          string
+	Publisher   string
+	DisplayName string
+	Description string
+}
+
+// Dependency returns the catalog's entry for an implementation version, or nil.
+func (c *Catalog) Dependency(id, version string) *DependencyRelease {
+	for _, release := range c.DependencyReleases() {
+		if release.ID == id && release.Version == version {
+			return &release
+		}
+	}
+	return nil
+}
+
+// DependencyReleases lists every version of every implementation.
+func (c *Catalog) DependencyReleases() []DependencyRelease {
+	var out []DependencyRelease
+	for _, dep := range c.Dependencies {
+		for _, version := range dep.Versions {
+			out = append(out, DependencyRelease{
+				CatalogDependencyVersion: version, ID: dep.ID,
+				Publisher: dep.Publisher, DisplayName: dep.DisplayName, Description: dep.Description,
+			})
+		}
+	}
+	return out
+}
+
+// AddDependencyVersion adds a version of an implementation, creating its
+// entry when it is the first, and keeps versions newest first.
+func (c *Catalog) AddDependencyVersion(dep CatalogDependency, version CatalogDependencyVersion) {
+	for i := range c.Dependencies {
+		if c.Dependencies[i].ID == dep.ID {
+			entry := &c.Dependencies[i]
+			entry.Versions = append(entry.Versions, version)
+			sortDependencyVersions(entry.Versions)
+			return
+		}
+	}
+	dep.Versions = []CatalogDependencyVersion{version}
+	c.Dependencies = append(c.Dependencies, dep)
+	sort.SliceStable(c.Dependencies, func(i, j int) bool { return c.Dependencies[i].ID < c.Dependencies[j].ID })
+}
+
+func sortDependencyVersions(versions []CatalogDependencyVersion) {
+	sort.SliceStable(versions, func(i, j int) bool {
+		return app.CompareVersions(versions[i].Version, versions[j].Version) > 0
+	})
+}
+
 // Parse decodes and checks a catalog. Apps and versions that are malformed
 // are dropped with a warning rather than failing the whole catalog. Versions
 // are sorted newest first.
@@ -157,7 +241,68 @@ func Parse(data []byte) (*Catalog, []string, error) {
 		apps = append(apps, entry)
 	}
 	catalog.Apps = apps
+	deps, depWarnings := parseDependencies(catalog.Dependencies)
+	warnings = append(warnings, depWarnings...)
+	catalog.Dependencies = deps
 	return &catalog, warnings, nil
+}
+
+// parseDependencies checks a catalog's implementations as Parse checks its
+// apps: malformed entries and versions are dropped with a warning.
+func parseDependencies(entries []CatalogDependency) ([]CatalogDependency, []string) {
+	var warnings []string
+	seen := map[string]bool{}
+	out := make([]CatalogDependency, 0, len(entries))
+	for _, dep := range entries {
+		switch {
+		case !app.ValidAppID(dep.ID):
+			warnings = append(warnings, fmt.Sprintf("skipped a dependency with id %q, which isn't a valid id", dep.ID))
+			continue
+		case seen[dep.ID]:
+			warnings = append(warnings, fmt.Sprintf("skipped a second entry for dependency %s", dep.ID))
+			continue
+		}
+		seen[dep.ID] = true
+		seenVersions := map[string]bool{}
+		versions := make([]CatalogDependencyVersion, 0, len(dep.Versions))
+		for _, version := range dep.Versions {
+			key := dep.ID + "@" + version.Version
+			if problem := checkDependencyVersion(version); problem != "" {
+				warnings = append(warnings, fmt.Sprintf("skipped dependency %s: %s", key, problem))
+				continue
+			}
+			if seenVersions[version.Version] {
+				warnings = append(warnings, fmt.Sprintf("skipped a second entry for dependency %s", key))
+				continue
+			}
+			seenVersions[version.Version] = true
+			version.SHA256 = strings.ToLower(version.SHA256)
+			versions = append(versions, version)
+		}
+		if len(versions) == 0 {
+			warnings = append(warnings, fmt.Sprintf("skipped dependency %s, which has no usable versions", dep.ID))
+			continue
+		}
+		sortDependencyVersions(versions)
+		dep.Versions = versions
+		out = append(out, dep)
+	}
+	return out, warnings
+}
+
+func checkDependencyVersion(version CatalogDependencyVersion) string {
+	switch {
+	case !app.ValidAppVersion(version.Version):
+		return "the version isn't valid"
+	case strings.TrimSpace(version.ProvidedType) == "":
+		return "it needs a provided_type"
+	case strings.TrimSpace(version.URL) == "" || !validSHA256(version.SHA256) || version.Size <= 0:
+		return "it needs a URL, a sha256 and a size"
+	}
+	if _, err := url.Parse(version.URL); err != nil {
+		return "its download URL can't be parsed"
+	}
+	return ""
 }
 
 func checkVersion(version CatalogVersion) string {
@@ -201,6 +346,11 @@ func (c *Catalog) Resolve(base *url.URL) {
 		entry.Listing.Icon = resolveURL(base, entry.Listing.Icon)
 		for j := range entry.Versions {
 			entry.Versions[j].URL = resolveURL(base, entry.Versions[j].URL)
+		}
+	}
+	for i := range c.Dependencies {
+		for j := range c.Dependencies[i].Versions {
+			c.Dependencies[i].Versions[j].URL = resolveURL(base, c.Dependencies[i].Versions[j].URL)
 		}
 	}
 }

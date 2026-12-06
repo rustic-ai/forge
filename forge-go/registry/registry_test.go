@@ -1,6 +1,7 @@
 package registry
 
 import (
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -21,7 +22,7 @@ func TestParseRegistry(t *testing.T) {
     runtime: "uvx"
     package: "rusticai-core"
   - id: TestEchoAgent
-    class_name: "test.echo.EchoAgent"
+    class_name: "rustic_ai.core.test.echo.EchoAgent"
     description: "Test binary entry"
     runtime: "binary"
     executable: "python"
@@ -55,7 +56,7 @@ func TestParseRegistry(t *testing.T) {
 	}
 
 	// 3. Lookup known binary class
-	entry2, err := reg.Lookup("test.echo.EchoAgent")
+	entry2, err := reg.Lookup("rustic_ai.core.test.echo.EchoAgent")
 	if err != nil {
 		t.Fatalf("Expected to find entry2, got: %v", err)
 	}
@@ -76,27 +77,79 @@ func TestParseRegistry(t *testing.T) {
 	}
 }
 
-func TestBundledRegistryUsesStandaloneShowcaseAgentPackages(t *testing.T) {
+// TestBundledRegistryIsPlatformOnlyWithNeeds checks Studio's host registry:
+// platform classes only, each with the needs its class declares. The
+// catalog (agents.json) lists the dependencies rustic-ai's AgentRegistry
+// records per class; every one must be a need of the class's entry, with
+// the same type and scope.
+func TestBundledRegistryIsPlatformOnlyWithNeeds(t *testing.T) {
+	t.Setenv(OverridesEnv, filepath.Join(t.TempDir(), "overrides.yaml"))
+	t.Setenv("FORGE_APPS_DIR", t.TempDir())
 	reg, err := Load(filepath.Join("..", "conf", "forge-agent-registry.yaml"), nil)
 	if err != nil {
 		t.Fatalf("Load bundled registry: %v", err)
 	}
-
-	tests := []struct {
-		className string
-		pkg       string
-	}{
-		{"rustic_ai.fact_checker.agent.FactCheckerAgent", "rusticai-fact-checker"},
-		{"rustic_ai.research_manager.agent.ResearchManager", "rusticai-research-manager"},
+	entries := reg.PlatformEntries()
+	if len(entries) == 0 {
+		t.Fatal("the bundled registry has no platform entries")
 	}
-	for _, tt := range tests {
-		entry, err := reg.Lookup(tt.className)
-		if err != nil {
-			t.Fatalf("Lookup(%q): %v", tt.className, err)
+	data, err := os.ReadFile(filepath.Join("..", "conf", "agents.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var catalog map[string]struct {
+		AgentDependencies []struct {
+			Key          string `json:"dependency_key"`
+			RequiredType string `json:"required_type"`
+			GuildLevel   bool   `json:"guild_level"`
+			OrgLevel     bool   `json:"org_level"`
+		} `json:"agent_dependencies"`
+	}
+	if err := json.Unmarshal(data, &catalog); err != nil {
+		t.Fatal(err)
+	}
+	for className, agent := range catalog {
+		entry, ok := entries[className]
+		if !ok {
+			t.Errorf("%s is in agents.json but not in the registry", className)
+			continue
 		}
-		if entry.Package != tt.pkg {
-			t.Errorf("Lookup(%q) package = %q, want %q", tt.className, entry.Package, tt.pkg)
+		for _, dep := range agent.AgentDependencies {
+			scope := ScopeAgent
+			switch {
+			case dep.OrgLevel:
+				scope = ScopeOrg
+			case dep.GuildLevel:
+				scope = ScopeGuild
+			}
+			found := false
+			for _, need := range entry.Needs {
+				if need.Key == dep.Key && need.Type == dep.RequiredType && containsString(need.Scopes, scope) {
+					found = true
+				}
+			}
+			if !found {
+				t.Errorf("%s declares %s (%s, %s scope), but its registry entry's needs don't: %+v", className, dep.Key, dep.RequiredType, scope, entry.Needs)
+			}
 		}
+	}
+	for className := range entries {
+		if _, ok := catalog[className]; !ok {
+			t.Errorf("%s is in the registry but not in agents.json", className)
+		}
+	}
+}
+
+func TestLoadRefusesNonPlatformHostEntries(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "registry.yaml")
+	yml := "entries:\n  - id: P\n    class_name: rustic_ai.core.agents.P\n    runtime: uvx\n" +
+		"  - id: LLM\n    class_name: rustic_ai.llm_agent.llm_agent.LLMAgent\n    runtime: uvx\n    package: rusticai-llm-agent\n"
+	if err := os.WriteFile(path, []byte(yml), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, err := Load(path, nil)
+	if err == nil || !strings.Contains(err.Error(), "platform entries only") || !strings.Contains(err.Error(), "rustic_ai.llm_agent.llm_agent.LLMAgent") {
+		t.Fatalf("err = %v", err)
 	}
 }
 
@@ -160,7 +213,7 @@ func TestResolveUVXCommand_UsesConfiguredFallback(t *testing.T) {
 func TestValidate_RejectsEntryWithUnknownOAuthProvider(t *testing.T) {
 	yml := `entries:
   - id: AgentA
-    class_name: "test.AgentA"
+    class_name: "rustic_ai.core.test.AgentA"
     runtime: "binary"
     executable: "python"
     requirements:
@@ -168,7 +221,7 @@ func TestValidate_RejectsEntryWithUnknownOAuthProvider(t *testing.T) {
         - provider: "github"
           env: "GITHUB_TOKEN"
   - id: AgentB
-    class_name: "test.AgentB"
+    class_name: "rustic_ai.core.test.AgentB"
     runtime: "binary"
     executable: "python"
     requirements:
@@ -210,7 +263,7 @@ func TestLoadRejectsInvalidCredentialRequirementShapes(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "registry.yaml")
-			yml := "entries:\n  - id: Agent\n    class_name: test.Agent\n    runtime: binary\n    requirements:\n      " + test.requirement + "\n"
+			yml := "entries:\n  - id: Agent\n    class_name: rustic_ai.core.test.Agent\n    runtime: binary\n    requirements:\n      " + test.requirement + "\n"
 			require.NoError(t, os.WriteFile(path, []byte(yml), 0o600))
 			_, err := Load(path, nil)
 			require.ErrorContains(t, err, test.want)
@@ -221,7 +274,7 @@ func TestLoadRejectsInvalidCredentialRequirementShapes(t *testing.T) {
 func TestValidate_NilManagerIsNoop(t *testing.T) {
 	yml := `entries:
   - id: AgentA
-    class_name: "test.AgentA"
+    class_name: "rustic_ai.core.test.AgentA"
     runtime: "binary"
     executable: "python"
     requirements:
@@ -240,7 +293,7 @@ func TestValidate_NilManagerIsNoop(t *testing.T) {
 		t.Fatalf("Load failed: %v", err)
 	}
 
-	if _, err := reg.Lookup("test.AgentA"); err != nil {
+	if _, err := reg.Lookup("rustic_ai.core.test.AgentA"); err != nil {
 		t.Errorf("Load(nil) should be a no-op; AgentA should still be present: %v", err)
 	}
 }
@@ -248,7 +301,7 @@ func TestValidate_NilManagerIsNoop(t *testing.T) {
 func TestValidate_NoOAuthEntryUnaffected(t *testing.T) {
 	yml := `entries:
   - id: AgentA
-    class_name: "test.AgentA"
+    class_name: "rustic_ai.core.test.AgentA"
     runtime: "binary"
     executable: "python"`
 
@@ -265,7 +318,7 @@ func TestValidate_NoOAuthEntryUnaffected(t *testing.T) {
 		t.Fatalf("Load failed: %v", err)
 	}
 
-	if _, err := reg.Lookup("test.AgentA"); err != nil {
+	if _, err := reg.Lookup("rustic_ai.core.test.AgentA"); err != nil {
 		t.Errorf("Agent with no oauth needs should not be removed: %v", err)
 	}
 }

@@ -149,6 +149,21 @@ class GuildManagerAgent(Agent[GuildManagerAgentProps], GuildLaunchMixin):
     def _ensure_agent_row(self, agent_spec: AgentSpec) -> None:
         self.metastore.ensure_agent(self.guild_id, agent_spec)
 
+    def _add_agent(
+        self, agent_spec: AgentSpec, ctx: Optional[ProcessContext] = None
+    ) -> bool:
+        """Store the agent in Forge first, then register and launch the spec
+        Forge stored: Forge pins it to the guild's app and lock and binds its
+        dependencies, so that spec, not the requested one, is what runs."""
+        if self.guild is None:
+            raise RuntimeError("Guild is not initialized")
+        response = self.metastore.ensure_agent(self.guild_id, agent_spec)
+        stored = self._stored_agent_spec(
+            response if isinstance(response, dict) else {}, agent_spec
+        )
+        self.guild.register_agent(stored)
+        return self._launch_unless_running(ctx, stored)
+
     def _store_status(
         self,
         agent_id: str,
@@ -279,10 +294,25 @@ class GuildManagerAgent(Agent[GuildManagerAgentProps], GuildLaunchMixin):
             )
             return
 
-        ensure_response = self.metastore.ensure_agent(
-            self.guild_id, agent_spec, profile_keys
-        )
+        try:
+            ensure_response = self.metastore.ensure_agent(
+                self.guild_id, agent_spec, profile_keys
+            )
+        except ManagerAPIError as err:
+            if err.status_code != 422:
+                raise
+            # Forge refused the agent: its class isn't one the guild's app defines,
+            # or a dependency it needs has no binding. Say why rather than crash.
+            ctx.send_error(
+                ErrorMessage(
+                    agent_type=self.get_qualified_class_name(),
+                    error_type="AGENT_REFUSED",
+                    error_message=str(err),
+                )
+            )
+            return
         created = ensure_response.get("created", True)
+        agent_spec = self._stored_agent_spec(ensure_response, agent_spec)
         self.guild.register_agent(agent_spec)
         # The requester hears the outcome (ready or failed) as an AgentLaunchResult, along this
         # request's routes, once it is known.
@@ -324,6 +354,23 @@ class GuildManagerAgent(Agent[GuildManagerAgentProps], GuildLaunchMixin):
         self._announce_guild_refresh(ctx)
 
     @staticmethod
+    def _stored_agent_spec(
+        ensure_response: dict[str, Any], requested: AgentSpec
+    ) -> AgentSpec:
+        """The agent as Forge stored it (pinned to the guild's app and lock,
+        with Forge's dependency bindings), which is what runs. A Forge that
+        doesn't return it leaves the requested spec."""
+        stored = ensure_response.get("agent_spec")
+        if not isinstance(stored, dict):
+            return requested
+        spec = AgentSpec.model_validate(stored)
+        if spec.id != requested.id:
+            raise RuntimeError(
+                f"Forge stored agent {spec.id!r} for a request to add {requested.id!r}"
+            )
+        return spec
+
+    @staticmethod
     def _find_agent_name_conflict(
         existing_agents: List[AgentSpec], requested_agent: AgentSpec
     ) -> Optional[AgentSpec]:
@@ -337,6 +384,17 @@ class GuildManagerAgent(Agent[GuildManagerAgentProps], GuildLaunchMixin):
             None,
         )
 
+    def _app_ref(self) -> tuple[Optional[str], Optional[str]]:
+        """The app (id, version) the guild runs, from its ``forge_app``
+        record. An added agent is always an agent of the guild's app: what
+        the requester says about its app is not trusted."""
+        record = self.guild_spec.properties.get("forge_app")
+        if isinstance(record, dict):
+            app_id, app_version = record.get("id"), record.get("version")
+            if isinstance(app_id, str) and isinstance(app_version, str):
+                return app_id, app_version
+        return None, None
+
     def _materialize_dependency_selections(
         self, request: AgentLaunchRequest
     ) -> tuple[AgentSpec, list[str]]:
@@ -347,7 +405,10 @@ class GuildManagerAgent(Agent[GuildManagerAgentProps], GuildLaunchMixin):
         catalogs = self.guild_spec.properties.get("dependency_selections", {})
         resolved_profile_keys: list[str] = []
 
-        catalog_agent = self.metastore.get_catalog_agent(agent_spec.class_name)
+        app_id, app_version = self._app_ref()
+        catalog_agent = self.metastore.get_catalog_agent(
+            agent_spec.class_name, app_id=app_id, app_version=app_version
+        )
         if catalog_agent.get("qualified_class_name") != agent_spec.class_name:
             raise ValueError(
                 f"Catalog metadata does not match agent class {agent_spec.class_name!r}"

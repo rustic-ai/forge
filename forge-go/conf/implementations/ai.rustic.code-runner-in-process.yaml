@@ -1,0 +1,16 @@
+# Built in to Forge: converted from the agent-dependencies.yaml profiles
+# of the same keys. Each preset is a profile a host can create.
+id: ai.rustic.code-runner-in-process
+version: 1.0.0
+display_name: In-process code runner
+class_name: rustic_ai.core.guild.agent_ext.depends.code_execution.stateless.InProcessCodeInterpreterResolver
+provided_type: rustic_ai.core.guild.agent_ext.depends.code_execution.stateless.code_runner.CodeRunner
+capabilities: &id001
+- code-execution
+presets:
+- id: code_runner
+  display_name: In-process Code Runner
+  provider: builtin
+  capabilities: *id001
+  aliases:
+  - python

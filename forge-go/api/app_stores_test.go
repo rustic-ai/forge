@@ -331,3 +331,35 @@ func TestParseStoreWithoutCatalog(t *testing.T) {
 		}
 	}
 }
+
+func TestAppStoreListsDependencies(t *testing.T) {
+	env := newStoreTestEnv(t)
+	fake := newFakeStore(t)
+	sum := strings.Repeat("ab", 32)
+	fake.catalog.Dependencies = []appstore.CatalogDependency{{
+		ID: "com.example.search", DisplayName: "Search",
+		Versions: []appstore.CatalogDependencyVersion{
+			{Version: "1.1.0", ProvidedType: "x.Search", URL: "deps/b.rdep", SHA256: sum, Size: 10},
+			{Version: "1.0.0", ProvidedType: "x.Search", URL: "deps/a.rdep", SHA256: sum, Size: 10},
+		},
+	}}
+	env.addStore(t, fake.server.URL)
+	if err := env.db.SaveDependencyImplementation(&store.DependencyImplementation{ID: "com.example.search", Version: "1.0.0", ProvidedType: "x.Search", Source: "builtin"}); err != nil {
+		t.Fatal(err)
+	}
+
+	rr := env.send(http.MethodGet, "/catalog/app-stores/dependencies"+orgQuery, nil, nil)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status %d: %s", rr.Code, rr.Body.String())
+	}
+	var deps []StoreDependency
+	if err := json.Unmarshal(rr.Body.Bytes(), &deps); err != nil {
+		t.Fatal(err)
+	}
+	if len(deps) != 2 || deps[0].Version != "1.1.0" || deps[0].Added || !deps[1].Added || deps[0].DisplayName != "Search" || deps[1].DisplayName != "Search" {
+		t.Fatalf("deps = %+v", deps)
+	}
+	if deps[0].Store.Name != "Test store" || deps[0].SignedBy == nil {
+		t.Fatalf("store ref or signers missing: %+v", deps[0])
+	}
+}

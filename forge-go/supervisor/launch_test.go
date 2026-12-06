@@ -70,7 +70,7 @@ func (s staticSecrets) Resolve(_ context.Context, key string) (string, error) {
 	return "", secrets.ErrSecretNotFound
 }
 
-// shellRegistry registers test.Agent as a binary runtime running script under /bin/sh.
+// shellRegistry registers rustic_ai.core.test.Agent as a binary runtime running script under /bin/sh.
 func shellRegistry(t *testing.T, script string) *registry.Registry {
 	t.Helper()
 	encoded, err := json.Marshal(script)
@@ -78,7 +78,7 @@ func shellRegistry(t *testing.T, script string) *registry.Registry {
 	return loadDispatcherTestRegistry(t, `
 entries:
   - id: TestAgent
-    class_name: "test.Agent"
+    class_name: "rustic_ai.core.test.Agent"
     runtime: binary
     executable: "/bin/sh"
     args: ["-c", `+string(encoded)+`]
@@ -123,7 +123,7 @@ func TestProcessSupervisorLaunchesLargeGuildThroughManifest(t *testing.T) {
 	sup := NewProcessSupervisor(store, WithWorkDirBase(dataDir), WithOrganizationID("org-1"), withProcessTerminationTimeouts(100*time.Millisecond, 2*time.Second))
 	t.Cleanup(func() { _ = sup.StopAll(context.Background()) })
 
-	agentSpec := protocol.AgentSpec{ID: "agent-big", Name: "Big", ClassName: "test.Agent"}
+	agentSpec := protocol.AgentSpec{ID: "agent-big", Name: "Big", ClassName: "rustic_ai.core.test.Agent"}
 	guild := largeGuild("guild-big", agentSpec, 300*1024)
 	launch := buildTestLaunch(t, guild, &agentSpec, protocol.NewCredentialRequirements(), staticSecrets{})
 
@@ -181,7 +181,7 @@ func TestProcessSupervisorSetsLegacyVariablesThatFitForBinaryRuntime(t *testing.
 	sup := NewProcessSupervisor(nil, WithWorkDirBase(dataDir), withProcessTerminationTimeouts(100*time.Millisecond, 2*time.Second))
 	t.Cleanup(func() { _ = sup.StopAll(context.Background()) })
 
-	agentSpec := protocol.AgentSpec{ID: "agent-small", Name: "Small", ClassName: "test.Agent"}
+	agentSpec := protocol.AgentSpec{ID: "agent-small", Name: "Small", ClassName: "rustic_ai.core.test.Agent"}
 	guild := largeGuild("guild-small", agentSpec, 10)
 	launch := buildTestLaunch(t, guild, &agentSpec, protocol.NewCredentialRequirements(), staticSecrets{})
 	require.NoError(t, sup.Launch(context.Background(), guild.ID, &agentSpec, reg, launch))
@@ -207,7 +207,7 @@ func TestProcessSupervisorRefusesOversizedSecretWithoutExec(t *testing.T) {
 	sup := NewProcessSupervisor(nil, WithWorkDirBase(dataDir))
 	t.Cleanup(func() { _ = sup.StopAll(context.Background()) })
 
-	agentSpec := protocol.AgentSpec{ID: "agent-secret", Name: "Secret", ClassName: "test.Agent"}
+	agentSpec := protocol.AgentSpec{ID: "agent-secret", Name: "Secret", ClassName: "rustic_ai.core.test.Agent"}
 	guild := largeGuild("guild-secret", agentSpec, 10)
 	requirements := protocol.CredentialRequirements{Secrets: []protocol.SecretNeed{{Key: "BIG_SECRET", Env: "BIG_SECRET"}}}
 	provider := staticSecrets{secrets.SecretStoreKey("org-1", "BIG_SECRET"): strings.Repeat("s", 200*1024)}
@@ -237,7 +237,7 @@ func TestLaunchFileLifecycle(t *testing.T) {
 	sup := NewProcessSupervisor(nil, WithWorkDirBase(dataDir), WithOrganizationID("org-1"))
 	t.Cleanup(func() { _ = sup.StopAll(context.Background()) })
 
-	agentSpec := protocol.AgentSpec{ID: "agent-life", Name: "Life", ClassName: "test.Agent"}
+	agentSpec := protocol.AgentSpec{ID: "agent-life", Name: "Life", ClassName: "rustic_ai.core.test.Agent"}
 	guild := largeGuild("guild-life", agentSpec, 10)
 	requirements := protocol.CredentialRequirements{Secrets: []protocol.SecretNeed{{Key: "API_TOKEN", Env: "API_TOKEN"}}}
 	provider := staticSecrets{secrets.SecretStoreKey("org-1", "API_TOKEN"): "very-secret-value"}
@@ -542,11 +542,11 @@ func TestDispatcherReportsSandboxUnavailable(t *testing.T) {
 	reg := loadDispatcherTestRegistry(t, `
 entries:
   - id: DockerAgent
-    class_name: "test.Docker"
+    class_name: "rustic_ai.core.test.Docker"
     runtime: docker
     image: "busybox:latest"
   - id: PlainAgent
-    class_name: "test.Plain"
+    class_name: "rustic_ai.core.test.Plain"
     runtime: binary
     executable: "/bin/true"
 `)
@@ -554,21 +554,21 @@ entries:
 
 	// A docker agent on a node without docker no longer falls back to a plain process.
 	d := NewDispatchingSupervisor("", "direct", process, nil, nil)
-	err := d.Launch(context.Background(), "g", &protocol.AgentSpec{ID: "a", ClassName: "test.Docker"}, reg, envvars.AgentLaunch{LaunchID: "L"})
+	err := d.Launch(context.Background(), "g", &protocol.AgentSpec{ID: "a", ClassName: "rustic_ai.core.test.Docker"}, reg, envvars.AgentLaunch{LaunchID: "L"})
 	require.Error(t, err)
 	assert.Equal(t, launchevents.ReasonSandboxUnavailable, LaunchFailureReason(err, ""))
 	assert.False(t, process.launched)
 
 	// A node forced into bubblewrap runs nothing outside it.
 	d = NewDispatchingSupervisor("bwrap", "direct", process, nil, nil)
-	err = d.Launch(context.Background(), "g", &protocol.AgentSpec{ID: "b", ClassName: "test.Plain"}, reg, envvars.AgentLaunch{LaunchID: "L"})
+	err = d.Launch(context.Background(), "g", &protocol.AgentSpec{ID: "b", ClassName: "rustic_ai.core.test.Plain"}, reg, envvars.AgentLaunch{LaunchID: "L"})
 	require.Error(t, err)
 	assert.Equal(t, launchevents.ReasonSandboxUnavailable, LaunchFailureReason(err, ""))
 	assert.False(t, process.launched)
 
 	// A plain agent still runs as a process.
 	d = NewDispatchingSupervisor("", "direct", process, nil, nil)
-	require.NoError(t, d.Launch(context.Background(), "g", &protocol.AgentSpec{ID: "c", ClassName: "test.Plain"}, reg, envvars.AgentLaunch{LaunchID: "L"}))
+	require.NoError(t, d.Launch(context.Background(), "g", &protocol.AgentSpec{ID: "c", ClassName: "rustic_ai.core.test.Plain"}, reg, envvars.AgentLaunch{LaunchID: "L"}))
 	assert.True(t, process.launched)
 }
 

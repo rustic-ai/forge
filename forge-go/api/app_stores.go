@@ -118,6 +118,9 @@ type addAppStoreRequest struct {
 type storeInstallRequest struct {
 	UserID         string `json:"user_id"`
 	OrganizationID string `json:"organization_id"`
+	// ApproveAccess approves the agent access an upgrade asks for beyond
+	// what was approved for the installed version.
+	ApproveAccess bool `json:"approve_access,omitempty"`
 }
 
 // appStoreService holds what store routes share: the fetch client and
@@ -656,6 +659,60 @@ func (s *Server) handleListStoreApps() http.HandlerFunc {
 	}
 }
 
+// StoreDependency is a dependency implementation version a store offers.
+type StoreDependency struct {
+	Store        AppStoreRef              `json:"store"`
+	ID           string                   `json:"id"`
+	Version      string                   `json:"version"`
+	ProvidedType string                   `json:"provided_type"`
+	DisplayName  string                   `json:"display_name,omitempty"`
+	Description  string                   `json:"description,omitempty"`
+	Publisher    string                   `json:"publisher,omitempty"`
+	SignedBy     []appstore.CatalogSigner `json:"signed_by"`
+	// Added is true when this version is already stored.
+	Added bool `json:"added"`
+}
+
+func (s *Server) handleListStoreDependencies() http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		orgID := s.storeOrgID(r, "")
+		if orgID == "" {
+			ReplyError(w, http.StatusUnprocessableEntity, "organization_id is required")
+			return
+		}
+		stores, err := s.orgStores(orgID)
+		if err != nil {
+			ReplyError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		resp := []StoreDependency{}
+		for _, parsed := range stores {
+			if parsed.catalog == nil {
+				continue
+			}
+			for _, dep := range parsed.catalog.DependencyReleases() {
+				signedBy := dep.SignedBy
+				if signedBy == nil {
+					signedBy = []appstore.CatalogSigner{}
+				}
+				_, err := s.store.GetOrgDependencyImplementation(orgID, dep.ID, dep.Version)
+				resp = append(resp, StoreDependency{
+					Store: parsed.ref(), ID: dep.ID, Version: dep.Version, ProvidedType: dep.ProvidedType,
+					DisplayName: dep.DisplayName, Description: dep.Description, Publisher: dep.Publisher,
+					SignedBy: signedBy, Added: err == nil,
+				})
+			}
+		}
+		sort.SliceStable(resp, func(i, j int) bool {
+			if resp[i].ID != resp[j].ID {
+				return resp[i].ID < resp[j].ID
+			}
+			return app.CompareVersions(resp[i].Version, resp[j].Version) > 0
+		})
+		ReplyJSON(w, http.StatusOK, resp)
+	}
+}
+
 func iconCacheDir() string {
 	return forgepath.Resolve(filepath.Join("app-store-cache", "icons"))
 }
@@ -817,7 +874,7 @@ func (s *Server) handleInstallStoreApp() http.HandlerFunc {
 			return
 		}
 		status, body := s.installPackage(r.Context(), pkg, installRequest{
-			userID: s.storeUserID(r, req.UserID), orgID: orgID, source: appSourceStore,
+			userID: s.storeUserID(r, req.UserID), orgID: orgID, source: appSourceStore, approveAccess: req.ApproveAccess,
 			origin: &storeOrigin{StoreID: source.ID, StoreURL: source.URL, SHA256: entry.SHA256},
 		})
 		ReplyJSON(w, status, body)
@@ -828,6 +885,7 @@ func (s *Server) registerAppStoreRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /catalog/app-stores", s.handleListAppStores())
 	mux.HandleFunc("POST /catalog/app-stores", sameSiteOnly(s.handleAddAppStore()))
 	mux.HandleFunc("GET /catalog/app-stores/apps", s.handleListStoreApps())
+	mux.HandleFunc("GET /catalog/app-stores/dependencies", s.handleListStoreDependencies())
 	mux.HandleFunc("DELETE /catalog/app-stores/{store_id}", sameSiteOnly(s.handleRemoveAppStore()))
 	mux.HandleFunc("POST /catalog/app-stores/{store_id}/refresh", sameSiteOnly(s.handleRefreshAppStore()))
 	mux.HandleFunc("GET /catalog/app-stores/{store_id}/apps/{app_id}/icon", s.handleStoreAppIcon())

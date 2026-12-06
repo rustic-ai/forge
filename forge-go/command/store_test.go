@@ -19,6 +19,7 @@ import (
 	"github.com/rustic-ai/forge/forge-go/app"
 	"github.com/rustic-ai/forge/forge-go/app/signing"
 	"github.com/rustic-ai/forge/forge-go/appstore"
+	"github.com/rustic-ai/forge/forge-go/dependencies"
 )
 
 const hostileText = "Hi <script>alert(1)</script> {% include x %} {{ site.secret }} [x](javascript:alert(1))"
@@ -373,5 +374,70 @@ func TestStoreExportGitHubReleases(t *testing.T) {
 	})
 	if _, err := f.export(t, formatJSON, ""); err != nil {
 		t.Fatalf("cached export: %v", err)
+	}
+}
+
+func writeDepPackage(t *testing.T, dir, id string, key ed25519.PrivateKey) string {
+	t.Helper()
+	pkg, err := dependencies.NewDepPackage([]byte("id: "+id+"\nversion: 1.0.0\ndisplay_name: Search\nclass_name: search.Resolver\nprovided_type: test.Search\npackage: search-resolver==1.0.0\n"), "Example")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if key != nil {
+		manifest, err := pkg.ManifestJSON()
+		if err != nil {
+			t.Fatal(err)
+		}
+		signature, err := signing.SignEd25519(manifest, key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := pkg.AddSignature(signing.TypeEd25519, signature); err != nil {
+			t.Fatal(err)
+		}
+	}
+	data, err := pkg.Pack()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, pkg.FileName())
+	if err := os.WriteFile(path, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestStoreExportListsSignedDependencies(t *testing.T) {
+	f := newStoreFixture(t)
+	writePackage(t, filepath.Join(f.dir, "packages"), storeTestPackage(t, "com.example.echo", "1.0.0", f.key))
+	writeDepPackage(t, filepath.Join(f.dir, "deps"), "com.example.search", f.key)
+	f.writeConfig(t, "dependencies:\n  - deps/*.rdep\n")
+
+	if _, err := f.export(t, formatJSON, "signed"); err != nil {
+		t.Fatal(err)
+	}
+	catalog, warnings, err := appstore.Parse([]byte(f.read(t, "rustic-store.json")))
+	if err != nil || len(warnings) != 0 {
+		t.Fatalf("catalog: %v %v", err, warnings)
+	}
+	if len(catalog.Dependencies) != 1 || len(catalog.Dependencies[0].Versions) != 1 {
+		t.Fatalf("dependencies are listed by id, with their versions: %+v", catalog.Dependencies)
+	}
+	dep := catalog.Dependency("com.example.search", "1.0.0")
+	if dep == nil || dep.ProvidedType != "test.Search" || dep.URL != "dependencies/com.example.search-1.0.0.rdep" ||
+		len(dep.SignedBy) != 1 || dep.SignedBy[0].Publisher != "Example Inc" {
+		t.Fatalf("dependency = %+v", dep)
+	}
+	if _, err := dependencies.ReadDepPackage([]byte(f.read(t, dep.URL))); err != nil {
+		t.Fatalf("the copied package doesn't read: %v", err)
+	}
+
+	// An unsigned one is refused when signatures are required.
+	writeDepPackage(t, filepath.Join(f.dir, "deps"), "com.example.unsigned", nil)
+	if _, err := f.export(t, formatJSON, "signed"); err == nil || !strings.Contains(err.Error(), "com.example.unsigned") {
+		t.Fatalf("err = %v", err)
 	}
 }

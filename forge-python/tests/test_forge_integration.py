@@ -193,23 +193,20 @@ class TestForgeRedisIntegration(IntegrationTestABC):
         python_bin = sys.executable
 
         with tempfile.TemporaryDirectory() as tmpdir:
+            # The host registry holds platform classes only; the test's own
+            # agents are added as agent overrides once Forge runs.
+            runner = {
+                "runtime": "binary",
+                "executable": python_bin,
+                "args": ["-m", "rustic_ai.forge.agent_runner"],
+            }
+            test_agents = [
+                {"id": "initiator", "class_name": initiator_cls, **runner},
+                {"id": "responder", "class_name": responder_cls, **runner},
+                {"id": "local", "class_name": local_cls, **runner},
+            ]
             registry_yaml = f"""
 entries:
-  - id: initiator
-    class_name: {initiator_cls}
-    runtime: binary
-    executable: "{python_bin}"
-    args: ["-m", "rustic_ai.forge.agent_runner"]
-  - id: responder
-    class_name: {responder_cls}
-    runtime: binary
-    executable: "{python_bin}"
-    args: ["-m", "rustic_ai.forge.agent_runner"]
-  - id: local
-    class_name: {local_cls}
-    runtime: binary
-    executable: "{python_bin}"
-    args: ["-m", "rustic_ai.forge.agent_runner"]
   - id: manager
     class_name: rustic_ai.forge.agents.system.guild_manager_agent.GuildManagerAgent
     runtime: binary
@@ -299,6 +296,14 @@ entries:
                     "Forge client node never registered. Log: "
                     + (Path(tmpdir) / "forge.log").read_text()
                 )
+
+            for entry in test_agents:
+                resp = requests.put(
+                    f"{server_url}/catalog/agent-overrides",
+                    json={"entry": entry},
+                    timeout=10,
+                )
+                assert resp.ok, f"agent override failed: {resp.status_code} {resp.text}"
 
             # Forge dispatches spawns only for guilds in its store. The test
             # builds its guild in-process, so register it the way a guild

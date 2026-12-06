@@ -1,0 +1,12 @@
+# The agent classes this app runs. An app ships an entry for every class it
+# uses except the platform's (rustic_ai.core, rustic_ai.forge). `forge app
+# pack` installs each entry's packages, imports the class and adds the
+# dependencies it needs (needs:) and its catalog entry. Dependency resolvers,
+# such as the one serving the LLM need, come from the host when the need is
+# bound, so they don't belong here.
+entries:
+  - id: LLMAgent
+    class_name: rustic_ai.llm_agent.llm_agent.LLMAgent
+    description: Answers with the language model bound to its llm need.
+    runtime: uvx
+    package: rusticai-llm-agent

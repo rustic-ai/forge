@@ -89,7 +89,7 @@ func newTestDockerSupervisor(t *testing.T, cli *client.Client) *DockerSupervisor
 const dockerTestRegistry = `
 entries:
   - id: TestAgent
-    class_name: "test.Agent"
+    class_name: "rustic_ai.core.test.Agent"
     runtime: docker
     image: "example.test/agent:1"
     executable: "/bin/true"
@@ -101,7 +101,7 @@ func TestDockerLaunch_StopDuringPullCreatesNoContainer(t *testing.T) {
 	fake, cli := newFakeDockerDaemon(t, false)
 	d := newTestDockerSupervisor(t, cli)
 	reg := loadDispatcherTestRegistry(t, dockerTestRegistry)
-	agentSpec := protocol.AgentSpec{ID: "agent-docker", Name: "Docker", ClassName: "test.Agent"}
+	agentSpec := protocol.AgentSpec{ID: "agent-docker", Name: "Docker", ClassName: "rustic_ai.core.test.Agent"}
 	guild := &protocol.GuildSpec{ID: "guild-docker", Name: "Docker guild", Description: "d", Agents: []protocol.AgentSpec{agentSpec}}
 	launch := buildTestLaunch(t, guild, &agentSpec, protocol.CredentialRequirements{}, secrets.NewEnvSecretProvider())
 
@@ -147,7 +147,7 @@ func TestDockerLaunch_RefusesAMissingLaunchFile(t *testing.T) {
 			fake, cli := newFakeDockerDaemon(t, false)
 			d := newTestDockerSupervisor(t, cli)
 			reg := loadDispatcherTestRegistry(t, dockerTestRegistry)
-			agentSpec := protocol.AgentSpec{ID: "agent-docker", Name: "Docker", ClassName: "test.Agent"}
+			agentSpec := protocol.AgentSpec{ID: "agent-docker", Name: "Docker", ClassName: "rustic_ai.core.test.Agent"}
 			guild := &protocol.GuildSpec{ID: "guild-docker", Name: "Docker guild", Description: "d", Agents: []protocol.AgentSpec{agentSpec}}
 			launch := buildTestLaunch(t, guild, &agentSpec, protocol.CredentialRequirements{}, secrets.NewEnvSecretProvider())
 

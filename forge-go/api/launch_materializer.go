@@ -87,7 +87,8 @@ func materializeBlueprintLaunchWith(
 	}
 	// Templates see the selected profiles with their names; the guild keeps the keys.
 	configuration := guildSpec.Configuration
-	guildSpec.Configuration = profileSelectionTemplateValuesFor(blueprint, configuration, dependencyConfigPath(), appRef)
+	profiles := newProfileSource(s, req.OrgID)
+	guildSpec.Configuration = profileSelectionTemplateValues(blueprint, configuration, profiles)
 	rendered, err := guild.RenderConfiguration(&guildSpec)
 	if err != nil {
 		return nil, fmt.Errorf("invalid guild spec: %w", err)
@@ -104,8 +105,8 @@ func materializeBlueprintLaunchWith(
 	if req.Description != nil {
 		guildSpec.Description = *req.Description
 	}
-	dependencyProfiles, err := materializeBlueprintDependencySelectionsFor(
-		s, blueprint, &guildSpec, guildSpec.Configuration, dependencyConfigPath(), appRef,
+	dependencyProfiles, err := materializeBlueprintDependencySelections(
+		s, blueprint, &guildSpec, guildSpec.Configuration, profiles,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("invalid dependency selection: %w", err)
@@ -145,31 +146,49 @@ func attachAppLocks(s store.Store, blueprintID string, spec *protocol.GuildSpec)
 	if install == nil {
 		return
 	}
+	for i := range spec.Agents {
+		if lock := appLockFor(install, spec.Agents[i].Name, spec.Agents[i].ClassName); lock != nil {
+			spec.Agents[i].ForgeLock = lock
+		}
+	}
+}
+
+// appLockFor returns the lock an installed app version gives an agent, or
+// nil. Locks are found by agent name first: agents of one class can have
+// different requirements, and so different locks. Names are required,
+// unique and kept from the blueprint; ids may be generated at launch.
+// Environments, by class, holds only classes with a single lock.
+func appLockFor(install *store.AppInstall, agentName, className string) *protocol.AgentLock {
+	manifest, ok := installManifest(install)
+	if !ok || manifest.Locks == nil {
+		return nil
+	}
+	file, ok := manifest.Locks.Agents[agentName]
+	if !ok {
+		file, ok = manifest.Locks.Environments[className]
+	}
+	if !ok || manifest.Files[file] == "" {
+		return nil
+	}
+	return &protocol.AgentLock{
+		App: install.AppID, Version: install.Version, File: file, SHA256: manifest.Files[file], Python: manifest.Locks.Python,
+	}
+}
+
+// installManifest reads an installed app version's manifest.
+func installManifest(install *store.AppInstall) (*app.Manifest, bool) {
+	if install == nil {
+		return nil, false
+	}
 	data, err := json.Marshal(install.Manifest)
 	if err != nil {
-		return
+		return nil, false
 	}
 	var manifest app.Manifest
-	if err := json.Unmarshal(data, &manifest); err != nil || manifest.Locks == nil {
-		return
+	if err := json.Unmarshal(data, &manifest); err != nil {
+		return nil, false
 	}
-	for i := range spec.Agents {
-		agent := &spec.Agents[i]
-		// Locks are found by agent name first: agents of one class can have
-		// different requirements, and so different locks. Names are required,
-		// unique and kept from the blueprint; ids may be generated at launch.
-		// Environments, by class, holds only classes with a single lock.
-		file, ok := manifest.Locks.Agents[agent.Name]
-		if !ok {
-			file, ok = manifest.Locks.Environments[agent.ClassName]
-		}
-		if !ok || manifest.Files[file] == "" {
-			continue
-		}
-		agent.ForgeLock = &protocol.AgentLock{
-			App: install.AppID, Version: install.Version, File: file, SHA256: manifest.Files[file], Python: manifest.Locks.Python,
-		}
-	}
+	return &manifest, true
 }
 
 func assignStableBlueprintAgentIDs(blueprint *store.Blueprint, spec map[string]interface{}) {

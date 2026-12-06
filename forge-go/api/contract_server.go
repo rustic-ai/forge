@@ -190,7 +190,7 @@ func (s *Server) GetAgents(c *gin.Context, _ contract.GetAgentsParams) {
 }
 
 func (s *Server) ListConfiguredDependencies(c *gin.Context, _ contract.ListConfiguredDependenciesParams) {
-	s.dispatch(c, handleListConfiguredDependencies(), nil)
+	s.dispatch(c, handleListConfiguredDependencies(s.store, s.dependencyOrgID), nil)
 }
 
 func (s *Server) RegisterAgent(c *gin.Context, _ contract.RegisterAgentParams) {
@@ -440,6 +440,10 @@ func (s *Server) ListAppStoreApps(c *gin.Context, _ contract.ListAppStoreAppsPar
 	s.dispatch(c, s.handleListStoreApps(), nil)
 }
 
+func (s *Server) ListAppStoreDependencies(c *gin.Context, _ contract.ListAppStoreDependenciesParams) {
+	s.dispatch(c, s.handleListStoreDependencies(), nil)
+}
+
 func (s *Server) RemoveAppStore(c *gin.Context, storeID string, _ contract.RemoveAppStoreParams) {
 	s.dispatch(c, sameSiteOnly(s.handleRemoveAppStore()), map[string]string{"store_id": storeID})
 }
@@ -494,4 +498,56 @@ func (s *Server) CancelGuildUpgrade(c *gin.Context, guildID, upgradeID string, _
 
 func (s *Server) ApplyGuildUpgrade(c *gin.Context, guildID, upgradeID string, _ contract.ApplyGuildUpgradeParams) {
 	s.dispatch(c, sameSiteOnly(s.HandleApplyGuildUpgrade), map[string]string{"id": guildID, "upgrade_id": upgradeID})
+}
+
+func (s *Server) ListDependencyImplementations(c *gin.Context, _ contract.ListDependencyImplementationsParams) {
+	s.dispatch(c, s.handleListDependencyImplementations(), nil)
+}
+
+func (s *Server) AddDependencyImplementation(c *gin.Context, _ contract.AddDependencyImplementationParams) {
+	s.dispatch(c, sameSiteOnly(s.handleAddDependencyImplementation()), nil)
+}
+
+func (s *Server) ListDependencyProfiles(c *gin.Context, _ contract.ListDependencyProfilesParams) {
+	s.dispatch(c, s.handleListDependencyProfiles(), nil)
+}
+
+func (s *Server) SaveDependencyProfile(c *gin.Context, profileID string, _ contract.SaveDependencyProfileParams) {
+	s.dispatch(c, sameSiteOnly(s.handleSaveDependencyProfile()), map[string]string{"profile_id": profileID})
+}
+
+func (s *Server) GetDependencyProfileUsage(c *gin.Context, profileID string, _ contract.GetDependencyProfileUsageParams) {
+	s.dispatch(c, s.handleDependencyProfileUsage(), map[string]string{"profile_id": profileID})
+}
+
+func (s *Server) DeleteDependencyProfile(c *gin.Context, profileID string, _ contract.DeleteDependencyProfileParams) {
+	s.dispatch(c, sameSiteOnly(s.handleDeleteDependencyProfile()), map[string]string{"profile_id": profileID})
+}
+
+func (s *Server) UpdateDependencyProfileImplementation(c *gin.Context, profileID string, _ contract.UpdateDependencyProfileImplementationParams) {
+	s.dispatch(c, sameSiteOnly(s.handleUpdateProfileImplementation()), map[string]string{"profile_id": profileID})
+}
+
+func (s *Server) ListDependencyBindings(c *gin.Context, _ contract.ListDependencyBindingsParams) {
+	s.dispatch(c, s.handleListDependencyBindings(), nil)
+}
+
+func (s *Server) SaveDependencyBinding(c *gin.Context, _ contract.SaveDependencyBindingParams) {
+	s.dispatch(c, sameSiteOnly(s.handleSaveDependencyBinding()), nil)
+}
+
+func (s *Server) DeleteDependencyBinding(c *gin.Context, _ contract.DeleteDependencyBindingParams) {
+	s.dispatch(c, sameSiteOnly(s.handleDeleteDependencyBinding()), nil)
+}
+
+func (s *Server) ListAgentOverrides(c *gin.Context, _ contract.ListAgentOverridesParams) {
+	s.dispatch(c, s.handleListAgentOverrides(), nil)
+}
+
+func (s *Server) SaveAgentOverride(c *gin.Context, _ contract.SaveAgentOverrideParams) {
+	s.dispatch(c, sameSiteOnly(s.handleSaveAgentOverride()), nil)
+}
+
+func (s *Server) DeleteAgentOverride(c *gin.Context, _ contract.DeleteAgentOverrideParams) {
+	s.dispatch(c, sameSiteOnly(s.handleDeleteAgentOverride()), nil)
 }

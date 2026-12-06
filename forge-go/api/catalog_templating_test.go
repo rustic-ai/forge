@@ -41,7 +41,7 @@ func varBlueprintSpec() store.JSONB {
 			map[string]any{
 				"name":        "{{ agent1 }}",
 				"description": "A simple agent with variable properties",
-				"class_name":  "test.agents.SimpleAgentWithProps",
+				"class_name":  "rustic_ai.core.test.agents.SimpleAgentWithProps",
 				"properties": map[string]any{
 					"prop1": "{{ model_id }}",
 					"prop2": "{{ model_version }}",
@@ -73,7 +73,7 @@ func TestLaunchBlueprint_RendersConfiguration(t *testing.T) {
 
 	// Blueprint create validation requires the agent class to exist in the catalog.
 	if err := db.RegisterAgent(&store.CatalogAgentEntry{
-		QualifiedClassName: "test.agents.SimpleAgentWithProps",
+		QualifiedClassName: "rustic_ai.core.test.agents.SimpleAgentWithProps",
 		AgentName:          "SimpleAgentWithProps",
 		AgentDoc:           ptrString("simple agent with props"),
 		AgentPropsSchema:   store.JSONB{"type": "object"},
@@ -84,7 +84,7 @@ func TestLaunchBlueprint_RendersConfiguration(t *testing.T) {
 	registryPath := filepath.Join(t.TempDir(), "agent-registry.yaml")
 	if err := os.WriteFile(registryPath, []byte(`entries:
   - id: SimpleAgentWithProps
-    class_name: test.agents.SimpleAgentWithProps
+    class_name: rustic_ai.core.test.agents.SimpleAgentWithProps
     runtime: binary
     executable: test-agent
 `), 0o600); err != nil {

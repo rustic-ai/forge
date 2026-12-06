@@ -330,7 +330,7 @@ func (s *Server) planGuildUpgrade(r *http.Request, model *store.GuildModel, user
 		resp.Errors = append(resp.Errors, err.Error())
 	}
 	if fromPkg, err := installedPackage(record.ID, record.Version); err == nil {
-		host, _ := appHost(record.ID)
+		host, _ := s.appHost(model.OrganizationID)
 		diff = diffAppPackages(fromPkg, pkg, host.Registry)
 	} else {
 		resp.Warnings = append(resp.Warnings, fmt.Sprintf("The files of %s are gone, so changes can't be listed.", record.Version))
@@ -423,7 +423,7 @@ func (s *Server) planGuildUpgrade(r *http.Request, model *store.GuildModel, user
 			delete(spec.Properties, key)
 		}
 	}
-	guildModel, agentModels, err := guild.BuildGuildModels(spec, s.store, model.OrganizationID, model.CreatedBy, dependencyConfigPath(), launch.DependencyProfiles)
+	guildModel, agentModels, err := guild.BuildGuildModels(spec, s.store, model.OrganizationID, model.CreatedBy, launch.DependencyProfiles)
 	if err != nil {
 		resp.Errors = append(resp.Errors, err.Error())
 		plan.response = resp

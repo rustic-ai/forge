@@ -152,6 +152,14 @@ def test_manager_client_gets_catalog_agent_with_encoded_class_name():
     assert captured["raw_path"] == b"/catalog/agents/example.Agent%2Fvariant"
     assert captured["headers"]["x-forge-manager-token"] == "tkn"
 
+    metastore.get_catalog_agent(
+        "example.Agent/variant", app_id="com.example.app", app_version="1.0.0"
+    )
+    assert captured["raw_path"] == (
+        b"/catalog/agents/example.Agent%2Fvariant"
+        b"?app_id=com.example.app&app_version=1.0.0"
+    )
+
 
 def test_parse_credential_needs_reads_forges_missing_credentials():
     from rustic_ai.forge.metastore.manager_client import parse_credential_needs

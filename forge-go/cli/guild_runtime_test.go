@@ -3,7 +3,12 @@ package cli
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+
+	"github.com/rustic-ai/forge/forge-go/dependencies"
+	"github.com/rustic-ai/forge/forge-go/protocol"
+	"github.com/rustic-ai/forge/forge-go/registry"
 )
 
 // writeTemp writes content to a file named name inside a fresh temp dir and
@@ -71,5 +76,47 @@ func TestLoadGuild_UnsupportedExtension(t *testing.T) {
 	_, err := (&GuildRuntime{}).LoadGuild(path)
 	if err == nil {
 		t.Fatal("expected an error for an unsupported extension, got nil")
+	}
+}
+
+func TestPlanRunBindingsChoosesBuiltinImplementations(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "registry.yaml")
+	registryYAML := "entries:\n" +
+		"  - id: LLM\n    class_name: rustic_ai.core.agents.llm.simple_llm_agent.SimpleLLMAgent\n    runtime: uvx\n" +
+		"    needs:\n      - {key: llm, type: t.LLM, scopes: [agent]}\n" +
+		"  - id: Vec\n    class_name: rustic_ai.core.agents.indexing.vector_agent.VectorAgent\n    runtime: uvx\n" +
+		"    needs:\n      - {key: filesystem, type: t.FS, scopes: [guild]}\n"
+	if err := os.WriteFile(path, []byte(registryYAML), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FORGE_APPS_DIR", filepath.Join(dir, "apps"))
+	t.Setenv(registry.OverridesEnv, filepath.Join(dir, "overrides.yaml"))
+	reg, err := registry.Load(path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec := &protocol.GuildSpec{Agents: []protocol.AgentSpec{
+		{Name: "Chat", ClassName: "rustic_ai.core.agents.llm.simple_llm_agent.SimpleLLMAgent"},
+		{Name: "Vectors", ClassName: "rustic_ai.core.agents.indexing.vector_agent.VectorAgent"},
+	}}
+	impls := []*dependencies.Implementation{
+		{ID: "ai.rustic.a-llm", ProvidedType: "t.LLM", Presets: []dependencies.Preset{{ID: "a-default"}}},
+		{ID: "ai.rustic.b-llm", ProvidedType: "t.LLM"},
+		{ID: "ai.rustic.local-fs", ProvidedType: "t.FS"},
+	}
+	if _, err := PlanRunBindings(spec, reg, impls, nil, nil); err == nil || !strings.Contains(err.Error(), "none is preferred") {
+		t.Fatalf("two fitting implementations and no preference: %v", err)
+	}
+	plan, err := PlanRunBindings(spec, reg, impls, map[string]string{"llm": "ai.rustic.a-llm"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plan) != 2 || plan[0].Need.Key != "filesystem" || plan[0].Implementation != "ai.rustic.local-fs" || plan[0].Profile != "ai.rustic.local-fs" ||
+		plan[1].Implementation != "ai.rustic.a-llm" || plan[1].Profile != "a-default" {
+		t.Fatalf("plan = %+v", plan)
+	}
+	if plan, err = PlanRunBindings(spec, reg, impls, nil, map[string]bool{"llm": true}); err != nil || len(plan) != 1 {
+		t.Fatalf("a bound need is left alone: %+v %v", plan, err)
 	}
 }

@@ -142,7 +142,7 @@ func (s *Server) WithSecureStores(provider *secrets.CachedProvider) error {
 	if err != nil {
 		return fmt.Errorf("load credential declarations from agent registry: %w", err)
 	}
-	profiles, err := loadConfiguredDependencyProfiles(dependencyConfigPath())
+	profiles, err := allStoredProfiles(s.store)
 	if err != nil {
 		return err
 	}
@@ -150,10 +150,8 @@ func (s *Server) WithSecureStores(provider *secrets.CachedProvider) error {
 		return fmt.Errorf("validate credential declarations: %w", err)
 	}
 	for key, profile := range profiles {
-		for _, requirement := range profile.Requirements.OAuth {
-			if err := s.oauthManager.ActivateProviderRequirements(requirement.Provider, requirement.Scopes); err != nil {
-				return fmt.Errorf("dependency profile %q OAuth requirements: %w", key, err)
-			}
+		if err := s.activateProfileOAuth(key, profile.Requirements); err != nil {
+			return err
 		}
 	}
 	s.credentialRegistry = credentialRegistry
@@ -170,11 +168,25 @@ func (s *Server) WithSecureStores(provider *secrets.CachedProvider) error {
 // ResolveAgentCredentialRequirements recomputes the exact Forge-owned
 // credential declaration for one persisted agent. The result is carried only
 // in the internal spawn envelope and is never written into AgentSpec.
-func (s *Server) ResolveAgentCredentialRequirements(agent *protocol.AgentSpec, dependencyProfiles []string, configPath string) (protocol.CredentialRequirements, error) {
+func (s *Server) ResolveAgentCredentialRequirements(agent *protocol.AgentSpec, dependencyProfiles []string, orgID string) (protocol.CredentialRequirements, error) {
 	if s.credentialRegistry == nil {
 		return protocol.CredentialRequirements{}, fmt.Errorf("credential registry is not configured")
 	}
-	return ResolveAgentCredentialRequirements(agent, dependencyProfiles, s.credentialRegistry, configPath)
+	return ResolveAgentCredentialRequirements(agent, dependencyProfiles, s.credentialRegistry, s.store, orgID)
+}
+
+// activateProfileOAuth lets the OAuth manager request the scopes a
+// profile's requirements name.
+func (s *Server) activateProfileOAuth(key string, requirements protocol.CredentialRequirements) error {
+	if s.oauthManager == nil {
+		return nil
+	}
+	for _, requirement := range requirements.OAuth {
+		if err := s.oauthManager.ActivateProviderRequirements(requirement.Provider, requirement.Scopes); err != nil {
+			return fmt.Errorf("dependency profile %q OAuth requirements: %w", key, err)
+		}
+	}
+	return nil
 }
 
 func (s *Server) ClearSecureCaches() {
@@ -199,16 +211,12 @@ func (s *Server) SecretManager() *secrets.Manager {
 
 // ReadyDependencyProfiles evaluates the embedded node against the value-free
 // local secret metadata index, avoiding keychain reads during registration.
-func (s *Server) ReadyDependencyProfiles(configPath string) ([]string, error) {
+// Profiles live in the store, so the embedded node can run any of them.
+func (s *Server) ReadyDependencyProfiles() ([]string, error) {
 	if err := s.ValidateConfiguration(); err != nil {
 		return nil, err
 	}
-	if s.secretManager == nil {
-		return nil, fmt.Errorf("secret manager is not configured")
-	}
-	return ReadyDependencyProfileKeys(configPath, func(name string) (bool, error) {
-		return s.secretManager.Exists(s.localUI.org.ID, name), nil
-	})
+	return []string{AllDependencyProfiles}, nil
 }
 
 func (s *Server) WithObservability(mode, sqliteDBPath string) *Server {
@@ -216,17 +224,14 @@ func (s *Server) WithObservability(mode, sqliteDBPath string) *Server {
 	return s
 }
 
-func (s *Server) WithModelFit(catalogPath, dependencyConfigPath string, profiler modelfit.Profiler) *Server {
+func (s *Server) WithModelFit(catalogPath string, profiler modelfit.Profiler) *Server {
 	if profiler == nil {
 		profiler = modelfit.DefaultProfiler{}
 	}
 	if strings.TrimSpace(catalogPath) == "" {
 		catalogPath = forgepath.LocalModelCatalogPath()
 	}
-	if strings.TrimSpace(dependencyConfigPath) == "" {
-		dependencyConfigPath = forgepath.DependencyConfigPath()
-	}
-	s.modelFit = newModelFitService(catalogPath, dependencyConfigPath, profiler)
+	s.modelFit = newModelFitService(catalogPath, profiler)
 	return s
 }
 
@@ -296,8 +301,8 @@ func (s *Server) buildRouter() *gin.Engine {
 	gemGen, _ := protocol.NewGemstoneGenerator(1)
 	if enablePublic {
 		router.GET("/catalog/blueprints/:blueprint_id/dependencies", wrapHTTPWithPathValues(handleGetBlueprintDependencies(s.store), "blueprint_id"))
-		router.GET("/dependencies", wrapHTTP(handleListConfiguredDependencies()))
-		router.GET("/dependencies/provided-type/:provided_type", wrapHTTPWithPathValues(handleListConfiguredDependencies(), "provided_type"))
+		router.GET("/dependencies", wrapHTTP(handleListConfiguredDependencies(s.store, s.dependencyOrgID)))
+		router.GET("/dependencies/provided-type/:provided_type", wrapHTTPWithPathValues(handleListConfiguredDependencies(s.store, s.dependencyOrgID), "provided_type"))
 		router.GET("/catalog/agents/:class_name/dependencies", wrapHTTPWithPathValues(handleGetCatalogAgentDependenciesByClassName(s.store), "class_name"))
 		router.GET("/ws/guilds/:id/usercomms/:user_id/:user_name", wrapHTTPWithPathValues(gateway.UserCommsHandler(s.msgClient, s.store, gemGen), "id", "user_id", "user_name"))
 		router.GET("/ws/guilds/:id/syscomms/:user_id", wrapHTTPWithPathValues(gateway.SysCommsHandler(s.msgClient, s.store, gemGen), "id", "user_id"))
@@ -324,8 +329,8 @@ func (s *Server) buildRouter() *gin.Engine {
 		router.GET("/rustic/modelfit/capabilities", wrapHTTP(s.handleGetModelFitCapabilities()))
 		router.GET("/rustic/observe/guilds/:guild_id/messages/:msg_id/spans", wrapHTTPWithPathValues(s.handleObserveMessageSpans(), "guild_id", "msg_id"))
 		router.GET("/rustic/catalog/blueprints/:blueprint_id/dependencies", wrapHTTPWithPathValues(handleGetBlueprintDependencies(s.store), "blueprint_id"))
-		router.GET("/rustic/dependencies", wrapHTTP(handleListConfiguredDependencies()))
-		router.GET("/rustic/dependencies/provided-type/:provided_type", wrapHTTPWithPathValues(handleListConfiguredDependencies(), "provided_type"))
+		router.GET("/rustic/dependencies", wrapHTTP(handleListConfiguredDependencies(s.store, s.dependencyOrgID)))
+		router.GET("/rustic/dependencies/provided-type/:provided_type", wrapHTTPWithPathValues(handleListConfiguredDependencies(s.store, s.dependencyOrgID), "provided_type"))
 		router.GET("/rustic/catalog/agents/:class_name/dependencies", wrapHTTPWithPathValues(handleGetCatalogAgentDependenciesByClassName(s.store), "class_name"))
 		contract.RegisterHandlersWithOptions(router, s, contract.GinServerOptions{
 			BaseURL: "/rustic",

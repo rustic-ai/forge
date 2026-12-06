@@ -1,0 +1,284 @@
+package api
+
+import (
+	"bytes"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/rustic-ai/forge/forge-go/dependencies"
+	"github.com/rustic-ai/forge/forge-go/dependencies/deptest"
+	"github.com/rustic-ai/forge/forge-go/guild"
+	"github.com/rustic-ai/forge/forge-go/guild/store"
+	"github.com/rustic-ai/forge/forge-go/protocol"
+	"github.com/rustic-ai/forge/forge-go/registry"
+)
+
+const testSearchType = "test.SearchTool"
+
+// testSearcherClass is the class useNeedsRegistry defines.
+const testSearcherClass = "test.Searcher"
+
+func callHandler(t *testing.T, handler http.HandlerFunc, method, target string, body interface{}, pathValues map[string]string) *httptest.ResponseRecorder {
+	t.Helper()
+	var reader *bytes.Reader
+	if body != nil {
+		data, err := json.Marshal(body)
+		require.NoError(t, err)
+		reader = bytes.NewReader(data)
+	} else {
+		reader = bytes.NewReader(nil)
+	}
+	req := httptest.NewRequest(method, target, reader)
+	req.Header.Set("Content-Type", "application/json")
+	for key, value := range pathValues {
+		req.SetPathValue(key, value)
+	}
+	rr := httptest.NewRecorder()
+	handler(rr, req)
+	return rr
+}
+
+func TestDependencyProfilesAndBindingsAPI(t *testing.T) {
+	db := newFixtureStore(t)
+	deptest.Implementation(t, db, dependencies.Implementation{
+		ID: "ai.rustic.search", ClassName: "search.Resolver", ProvidedType: testSearchType, Package: "search-resolver==1.0.0",
+		PropertiesSchema: map[string]interface{}{
+			"type": "object", "required": []interface{}{"endpoint"},
+			"properties": map[string]interface{}{"endpoint": map[string]interface{}{"type": "string"}},
+		},
+		Presets: []dependencies.Preset{{ID: "search", DisplayName: "Search", Properties: map[string]interface{}{"endpoint": "http://search.test"}}},
+	})
+	s := NewServer(db, nil, nil, nil, nil, ":0")
+	q := "?organization_id=" + testOrgID
+
+	// A profile from a preset takes the preset's properties.
+	rr := callHandler(t, s.handleSaveDependencyProfile(), http.MethodPut, "/catalog/dependency-profiles/search"+q,
+		SaveDependencyProfileRequest{ImplementationID: "ai.rustic.search", Preset: "search"}, map[string]string{"profile_id": "search"})
+	require.Equal(t, http.StatusCreated, rr.Code, rr.Body.String())
+	saved := decodeJSON[DependencyProfileResponse](t, rr)
+	require.Equal(t, "http://search.test", saved.Properties["endpoint"])
+	require.Equal(t, "1.0.0", saved.ImplementationVersion)
+
+	// Properties that don't fit the implementation's schema are refused.
+	rr = callHandler(t, s.handleSaveDependencyProfile(), http.MethodPut, "/catalog/dependency-profiles/bad"+q,
+		SaveDependencyProfileRequest{ImplementationID: "ai.rustic.search", Properties: map[string]interface{}{"endpoint": 3}}, map[string]string{"profile_id": "bad"})
+	require.Equal(t, http.StatusUnprocessableEntity, rr.Code, rr.Body.String())
+
+	// A binding of the wrong type is refused; the right one is stored.
+	rr = callHandler(t, s.handleSaveDependencyBinding(), http.MethodPut, "/catalog/dependency-bindings"+q,
+		DependencyBindingRequest{Level: "org", Key: "search", ProvidedType: "test.Other", ProfileID: "search"}, nil)
+	require.Equal(t, http.StatusUnprocessableEntity, rr.Code, rr.Body.String())
+	appBinding := DependencyBindingRequest{Level: "app", AppID: "com.example.app", Key: "search", ProvidedType: testSearchType, ProfileID: "search"}
+	// An app the organization didn't install can't be bound.
+	rr = callHandler(t, s.handleSaveDependencyBinding(), http.MethodPut, "/catalog/dependency-bindings"+q, appBinding, nil)
+	require.Equal(t, http.StatusUnprocessableEntity, rr.Code, rr.Body.String())
+	require.NoError(t, db.CreateAppInstall(&store.AppInstall{AppID: "com.example.app", Version: "1.0.0", OrgID: testOrgID, BlueprintID: "bp"}))
+	rr = callHandler(t, s.handleSaveDependencyBinding(), http.MethodPut, "/catalog/dependency-bindings"+q, appBinding, nil)
+	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+	bindings := decodeJSON[[]DependencyBindingResponse](t, callHandler(t, s.handleListDependencyBindings(), http.MethodGet, "/catalog/dependency-bindings"+q, nil, nil))
+	require.Len(t, bindings, 1)
+	require.Equal(t, "com.example.app", bindings[0].AppID)
+
+	// A bound profile can't be deleted until its bindings go; the refusal
+	// lists them, as the usage endpoint does.
+	rr = callHandler(t, s.handleDeleteDependencyProfile(), http.MethodDelete, "/catalog/dependency-profiles/search"+q, nil, map[string]string{"profile_id": "search"})
+	require.Equal(t, http.StatusConflict, rr.Code, rr.Body.String())
+	refused := decodeJSON[DependencyProfileUsageResponse](t, rr)
+	require.Len(t, refused.Bindings, 1)
+	require.Contains(t, refused.Detail, "for app com.example.app")
+	usage := decodeJSON[DependencyProfileUsageResponse](t, callHandler(t, s.handleDependencyProfileUsage(), http.MethodGet,
+		"/catalog/dependency-profiles/search/usage"+q, nil, map[string]string{"profile_id": "search"}))
+	require.Len(t, usage.Bindings, 1)
+	require.Empty(t, usage.Chats)
+
+	// A profile can't change the type its bindings name.
+	deptest.Implementation(t, db, dependencies.Implementation{ID: "ai.rustic.other", ClassName: "other.Resolver", ProvidedType: "test.Other"})
+	rr = callHandler(t, s.handleSaveDependencyProfile(), http.MethodPut, "/catalog/dependency-profiles/search"+q,
+		SaveDependencyProfileRequest{ImplementationID: "ai.rustic.other"}, map[string]string{"profile_id": "search"})
+	require.Equal(t, http.StatusConflict, rr.Code, rr.Body.String())
+	rr = callHandler(t, s.handleDeleteDependencyBinding(), http.MethodDelete,
+		"/catalog/dependency-bindings"+q+"&level=app&app_id=com.example.app&key=search&provided_type="+testSearchType, nil, nil)
+	require.Equal(t, http.StatusNoContent, rr.Code, rr.Body.String())
+	rr = callHandler(t, s.handleDeleteDependencyProfile(), http.MethodDelete, "/catalog/dependency-profiles/search"+q, nil, map[string]string{"profile_id": "search"})
+	require.Equal(t, http.StatusNoContent, rr.Code, rr.Body.String())
+
+	// Another organization sees none of it.
+	other := decodeJSON[[]DependencyProfileResponse](t, callHandler(t, s.handleListDependencyProfiles(), http.MethodGet, "/catalog/dependency-profiles?organization_id=org-other", nil, nil))
+	require.Empty(t, other)
+}
+
+func TestDependencyAdminKeepsOrganizationsApart(t *testing.T) {
+	db := newFixtureStore(t)
+	deptest.Implementation(t, db, dependencies.Implementation{ID: "ai.rustic.search", ClassName: "search.Resolver", ProvidedType: testSearchType})
+	require.NoError(t, db.SaveDependencyImplementation(&store.DependencyImplementation{
+		OrgID: "org-other", ID: "ai.example.private", Version: "1.0.0", ClassName: "private.Resolver", ProvidedType: testSearchType,
+	}))
+	require.NoError(t, db.CreateAppInstall(&store.AppInstall{AppID: "com.example.theirs", Version: "1.0.0", OrgID: "org-other", BlueprintID: "bp"}))
+	s := NewServer(db, nil, nil, nil, nil, ":0")
+	q := "?organization_id=" + testOrgID
+
+	// The front end's organization wins; naming another is refused.
+	req := httptest.NewRequest(http.MethodGet, "/catalog/dependency-profiles?organization_id=org-other", nil)
+	req.Header.Set("X-Forge-Effective-Org", testOrgID)
+	rr := httptest.NewRecorder()
+	s.handleListDependencyProfiles()(rr, req)
+	require.Equal(t, http.StatusForbidden, rr.Code, rr.Body.String())
+
+	// Each organization sees the built-ins and its own implementations.
+	mine := decodeJSON[[]DependencyImplementationResponse](t, callHandler(t, s.handleListDependencyImplementations(), http.MethodGet, "/catalog/dependency-implementations"+q, nil, nil))
+	require.Len(t, mine, 1)
+	require.True(t, mine[0].BuiltIn)
+	theirs := decodeJSON[[]DependencyImplementationResponse](t, callHandler(t, s.handleListDependencyImplementations(), http.MethodGet, "/catalog/dependency-implementations?organization_id=org-other", nil, nil))
+	require.Len(t, theirs, 2)
+
+	// Another organization's implementation can't back a profile here.
+	rr = callHandler(t, s.handleSaveDependencyProfile(), http.MethodPut, "/catalog/dependency-profiles/p"+q,
+		SaveDependencyProfileRequest{ImplementationID: "ai.example.private"}, map[string]string{"profile_id": "p"})
+	require.Equal(t, http.StatusUnprocessableEntity, rr.Code, rr.Body.String())
+	require.Contains(t, rr.Body.String(), "no implementation ai.example.private is stored")
+
+	// Nor can an app another organization installed be bound here.
+	rr = callHandler(t, s.handleSaveDependencyProfile(), http.MethodPut, "/catalog/dependency-profiles/p"+q,
+		SaveDependencyProfileRequest{ImplementationID: "ai.rustic.search"}, map[string]string{"profile_id": "p"})
+	require.Equal(t, http.StatusCreated, rr.Code, rr.Body.String())
+	rr = callHandler(t, s.handleSaveDependencyBinding(), http.MethodPut, "/catalog/dependency-bindings"+q,
+		DependencyBindingRequest{Level: "app", AppID: "com.example.theirs", Key: "search", ProvidedType: testSearchType, ProfileID: "p"}, nil)
+	require.Equal(t, http.StatusUnprocessableEntity, rr.Code, rr.Body.String())
+
+	// A profile a chat uses can't be deleted; the chat is named.
+	guildID := "g-uses"
+	require.NoError(t, db.CreateGuild(&store.GuildModel{ID: guildID, Name: "Uses", OrganizationID: testOrgID, CreatedBy: "u"}))
+	require.NoError(t, db.CreateGuild(&store.GuildModel{ID: "g-other", Name: "Other", OrganizationID: "org-other", CreatedBy: "u",
+		Properties: store.JSONB{"dependency_selections": map[string]interface{}{"f": map[string]interface{}{"profiles": map[string]interface{}{"p": true}}}}}))
+	require.NoError(t, db.CreateAgent(&store.AgentModel{ID: "a", GuildID: &guildID, Name: "Agent", ClassName: "c", DependencyProfiles: store.JSONBStringList{"p"}}))
+	rr = callHandler(t, s.handleDeleteDependencyProfile(), http.MethodDelete, "/catalog/dependency-profiles/p"+q, nil, map[string]string{"profile_id": "p"})
+	require.Equal(t, http.StatusConflict, rr.Code, rr.Body.String())
+	usage := decodeJSON[DependencyProfileUsageResponse](t, rr)
+	require.Equal(t, []store.ProfileUse{{GuildID: guildID, GuildName: "Uses", AgentNames: []string{"Agent"}}}, usage.Chats)
+}
+
+func TestAgentOverridesNeedTheRightAuthority(t *testing.T) {
+	db := newFixtureStore(t)
+	require.NoError(t, db.CreateAppInstall(&store.AppInstall{AppID: "com.example.mine", Version: "1.0.0", OrgID: testOrgID, BlueprintID: "bp"}))
+	require.NoError(t, db.CreateAppInstall(&store.AppInstall{AppID: "com.example.theirs", Version: "1.0.0", OrgID: "org-other", BlueprintID: "bp2"}))
+	s := NewServer(db, nil, nil, nil, nil, ":0")
+	entry := map[string]interface{}{"class_name": "test.apps.Agent", "runtime": "uvx", "package": "agent-2"}
+	asOrgUser := func(body AgentOverrideRequest) *httptest.ResponseRecorder {
+		data, err := json.Marshal(body)
+		require.NoError(t, err)
+		req := httptest.NewRequest(http.MethodPut, "/catalog/agent-overrides", bytes.NewReader(data))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Forge-Effective-Org", testOrgID)
+		rr := httptest.NewRecorder()
+		s.handleSaveAgentOverride()(rr, req)
+		return rr
+	}
+
+	// An organization's user can't override every app...
+	rr := asOrgUser(AgentOverrideRequest{Entry: entry})
+	require.Equal(t, http.StatusForbidden, rr.Code, rr.Body.String())
+	// ...nor an app it didn't install...
+	rr = asOrgUser(AgentOverrideRequest{AppID: "com.example.theirs", Entry: entry})
+	require.Equal(t, http.StatusUnprocessableEntity, rr.Code, rr.Body.String())
+	// ...but may override its own app's agent.
+	rr = asOrgUser(AgentOverrideRequest{AppID: "com.example.mine", Entry: entry})
+	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+	rows, err := db.ListAgentOverrides(testOrgID)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	require.Equal(t, testOrgID, rows[0].OrgID)
+	others, err := db.ListAgentOverrides("org-other")
+	require.NoError(t, err)
+	require.Empty(t, others)
+}
+
+// useNeedsRegistry gives guild creation a test.Searcher, which needs a
+// guild-scoped search tool and an agent-scoped one. The host registry holds
+// platform classes only, so it comes as an agent override.
+func useNeedsRegistry(t *testing.T) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "agent-overrides.yaml")
+	require.NoError(t, registry.WriteOverrides(path, registry.Overrides{Global: []registry.AgentRegistryEntry{{
+		ID: "Searcher", ClassName: "test.Searcher", Runtime: registry.RuntimeUVX, Package: "test-searcher",
+		Needs: []registry.Need{{Key: "search", Type: testSearchType, Scopes: []string{"guild", "agent"}}},
+	}}}))
+	t.Setenv(registry.OverridesEnv, path)
+}
+
+func TestPreflightReportsUnboundNeedsAsDependencyRequirements(t *testing.T) {
+	useNeedsRegistry(t)
+	db := newFixtureStore(t)
+	s := NewServer(db, nil, nil, nil, nil, ":0")
+	spec := &protocol.GuildSpec{ID: "g", Name: "G", Agents: []protocol.AgentSpec{
+		{ID: "g#a", Name: "A", ClassName: testSearcherClass},
+		{ID: "g#b", Name: "B", ClassName: testSearcherClass},
+	}}
+
+	blocked, err := s.evaluateRequirements(spec, nil, testOrgID)
+	require.NoError(t, err)
+	require.False(t, blocked.Ready)
+	require.Len(t, blocked.Requirements, 1, "a need shared by two agents is one requirement")
+	need := blocked.Requirements[0]
+	require.Equal(t, "dependency", need.Kind)
+	require.Equal(t, "missing", need.Status)
+	require.NotNil(t, need.Dependency)
+	require.Equal(t, "search", need.Dependency.Key)
+	require.Equal(t, testSearchType, need.Dependency.ProvidedType)
+	require.True(t, need.Dependency.Shared)
+	require.Equal(t, []string{"g#a", "g#b"}, need.Dependency.AgentIDs)
+	require.Equal(t, "bind_dependency", need.Action.Kind)
+
+	deptest.Bound(t, db, testOrgID, "search", testSearchType, "search.Resolver", nil)
+	ready, err := s.evaluateRequirements(spec, nil, testOrgID)
+	require.NoError(t, err)
+	require.True(t, ready.Ready, "%+v", ready.Requirements)
+}
+
+func TestEnsureAgentPinsToTheAppAndBindsNeeds(t *testing.T) {
+	useNeedsRegistry(t)
+	ts, db := newManagerTestServer(t)
+	const guildID = "g-added"
+	app := &protocol.AppRef{ID: "com.example.search", Version: "1.0.0"}
+	resp := jsonRequest(t, http.MethodPost, ts.URL+"/manager/guilds/ensure",
+		EnsureGuildRequest{GuildSpec: &protocol.GuildSpec{ID: guildID, Name: "G", Description: "d"}, OrganizationID: testOrgID, CreatedBy: "user-1"}, nil)
+	_ = resp.Body.Close()
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	model, err := db.GetGuild(guildID)
+	require.NoError(t, err)
+	if model.Properties == nil {
+		model.Properties = store.JSONB{}
+	}
+	model.Properties[guild.AppRecordKey] = map[string]interface{}{"id": app.ID, "version": app.Version}
+	require.NoError(t, db.UpdateGuild(model))
+
+	agent := protocol.AgentSpec{ID: guildID + "#s", Name: "S", Description: "d", ClassName: testSearcherClass}
+
+	// The app doesn't define the class.
+	status, _ := ensureAgent(t, ts, guildID, agent)
+	require.Equal(t, http.StatusUnprocessableEntity, status)
+
+	require.NoError(t, db.ReplaceAppAgentEntries(app.ID, app.Version, []store.AppAgentEntry{{
+		AppID: app.ID, Version: app.Version, ClassName: testSearcherClass, Entry: store.RawJSON(`{}`), Catalog: store.RawJSON(`{}`),
+	}}))
+	// Defined, but its need has no binding.
+	status, _ = ensureAgent(t, ts, guildID, agent)
+	require.Equal(t, http.StatusUnprocessableEntity, status)
+
+	deptest.Implementation(t, db, dependencies.Implementation{ID: "ai.rustic.search", ClassName: "search.Resolver", ProvidedType: testSearchType, Package: "search-resolver==1.0.0"})
+	deptest.Profile(t, db, testOrgID, "search", "ai.rustic.search", map[string]interface{}{"endpoint": "x"}, nil)
+	deptest.AppBinding(t, db, testOrgID, app.ID, "search", testSearchType, "search")
+	status, _ = ensureAgent(t, ts, guildID, agent)
+	require.Equal(t, http.StatusCreated, status)
+
+	stored, err := db.GetAgent(guildID, agent.ID)
+	require.NoError(t, err)
+	added := store.ToAgentSpec(stored)
+	require.Equal(t, "search.Resolver", added.DependencyMap["search"].ClassName)
+	require.Equal(t, app.ID, added.App().ID)
+	require.Contains(t, added.ForgeExtraDeps, "search-resolver==1.0.0")
+}

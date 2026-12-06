@@ -198,7 +198,9 @@ func TestLaunchGuild(t *testing.T) {
 	// returns immediately.
 	seedStatus(t, mr, statusKey("guild-1", "guild-1#manager_agent"), `{"state":"running","pid":1}`)
 
-	spec := &protocol.GuildSpec{Name: "Echo", Agents: []protocol.AgentSpec{{Name: "EchoAgent"}}}
+	// EchoAgent needs nothing, so the run binds nothing.
+	r.config.AgentRegistry = "../conf/forge-agent-registry.yaml"
+	spec := &protocol.GuildSpec{Name: "Echo", Agents: []protocol.AgentSpec{{Name: "EchoAgent", ClassName: "rustic_ai.core.agents.testutils.echo_agent.EchoAgent"}}}
 	guildID, err := r.LaunchGuild(spec)
 	if err != nil {
 		t.Fatalf("LaunchGuild: %v", err)

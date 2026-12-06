@@ -1,0 +1,221 @@
+package guild
+
+import (
+	"encoding/json"
+	"fmt"
+	"reflect"
+	"sort"
+	"strings"
+
+	"github.com/rustic-ai/forge/forge-go/dependencies"
+	"github.com/rustic-ai/forge/forge-go/guild/store"
+	"github.com/rustic-ai/forge/forge-go/protocol"
+	"github.com/rustic-ai/forge/forge-go/registry"
+)
+
+// LoadRegistry returns the agent registry guild creation reads needs from:
+// the process's shared registry, which follows installs and overrides.
+// Tests replace it.
+var LoadRegistry = registry.Shared
+
+// AppNeeds is what an installed app version's manifest says about needs:
+// each blueprint agent's plugin needs, and the implementation it prefers per
+// need key.
+type AppNeeds struct {
+	Agents    map[string][]registry.Need `json:"agent_needs,omitempty"`
+	Preferred map[string]string          `json:"preferred_implementation,omitempty"`
+}
+
+// LoadAppNeeds reads the needs an installed app version's manifest records.
+func LoadAppNeeds(db store.Store, app *protocol.AppRef) AppNeeds {
+	needs := AppNeeds{}
+	if db == nil || app == nil || app.ID == "" {
+		return needs
+	}
+	install, err := db.GetAppInstall(app.ID, app.Version)
+	if err != nil {
+		return needs
+	}
+	data, err := json.Marshal(install.Manifest)
+	if err != nil {
+		return needs
+	}
+	_ = json.Unmarshal(data, &needs)
+	return needs
+}
+
+// AgentNeeds lists an agent's needs: its class's, as the resolved registry
+// entry declares them, its plugins', from the app's manifest, and any other
+// additional_dependencies, untyped.
+func AgentNeeds(entry *registry.AgentRegistryEntry, agent *protocol.AgentSpec, appNeeds AppNeeds) ([]registry.Need, error) {
+	plugin := appNeeds.Agents[agent.Name]
+	var extra []registry.Need
+	for _, ref := range agent.AdditionalDependencies {
+		key, scope := registry.ParseDependencyRef(ref)
+		if key == "" {
+			continue
+		}
+		extra = append(extra, registry.Need{Key: key, Scopes: []string{scope}})
+	}
+	return registry.MergeNeeds(entry.Needs, plugin, extra)
+}
+
+// BindingPlan resolves a guild's needs without changing it. launchProfiles
+// maps an agent id to the profiles chosen for it at launch; each is matched
+// to the key of the agent's dependency_map that holds it.
+func BindingPlan(spec *protocol.GuildSpec, db store.Store, orgID string, launchProfiles map[string][]string) (*dependencies.Resolution, error) {
+	catalog, err := dependencies.LoadCatalog(db, orgID)
+	if err != nil {
+		return nil, fmt.Errorf("load dependency profiles: %w", err)
+	}
+	return BindingPlanWith(catalog, spec, db, launchProfiles)
+}
+
+// BindingPlanWith is BindingPlan against an organization's catalog the
+// caller already loaded.
+func BindingPlanWith(catalog *dependencies.Catalog, spec *protocol.GuildSpec, db store.Store, launchProfiles map[string][]string) (*dependencies.Resolution, error) {
+	reg, err := LoadRegistry()
+	if err != nil {
+		return nil, fmt.Errorf("load agent registry: %w", err)
+	}
+	app := spec.App()
+	appNeeds := LoadAppNeeds(db, app)
+	input := dependencies.Input{App: app, GuildExplicit: spec.DependencyMap, Preferred: appNeeds.Preferred}
+	for i := range spec.Agents {
+		agent := &spec.Agents[i]
+		agentInput, err := bindingInput(reg, catalog, agent, appNeeds, launchProfiles[agent.ID])
+		if err != nil {
+			return nil, err
+		}
+		input.Agents = append(input.Agents, agentInput)
+	}
+	return dependencies.Resolve(catalog, input)
+}
+
+// AgentBindingPlan resolves the needs of one agent added to a running guild.
+// launchProfiles are the profiles chosen for it; guildMap is the guild's
+// dependency_map, whose keys count as bound.
+func AgentBindingPlan(agent *protocol.AgentSpec, guildSpec *protocol.GuildSpec, db store.Store, orgID string, launchProfiles []string) (*dependencies.Resolution, error) {
+	reg, err := LoadRegistry()
+	if err != nil {
+		return nil, fmt.Errorf("load agent registry: %w", err)
+	}
+	catalog, err := dependencies.LoadCatalog(db, orgID)
+	if err != nil {
+		return nil, fmt.Errorf("load dependency profiles: %w", err)
+	}
+	app := agent.App()
+	appNeeds := LoadAppNeeds(db, app)
+	agentInput, err := bindingInput(reg, catalog, agent, appNeeds, launchProfiles)
+	if err != nil {
+		return nil, err
+	}
+	return dependencies.Resolve(catalog, dependencies.Input{
+		App: app, Agents: []dependencies.AgentInput{agentInput}, GuildExplicit: guildSpec.DependencyMap, Preferred: appNeeds.Preferred,
+	})
+}
+
+func bindingInput(reg *registry.Registry, catalog *dependencies.Catalog, agent *protocol.AgentSpec, appNeeds AppNeeds, launchProfiles []string) (dependencies.AgentInput, error) {
+	entry, err := reg.LookupAgent(agent)
+	if err != nil {
+		return dependencies.AgentInput{}, fmt.Errorf("agent %q: %w", agentLabel(agent), err)
+	}
+	needs, err := AgentNeeds(entry, agent, appNeeds)
+	if err != nil {
+		return dependencies.AgentInput{}, fmt.Errorf("agent %q: %w", agentLabel(agent), err)
+	}
+	input := dependencies.AgentInput{
+		ID: agent.ID, Name: agentLabel(agent), ClassName: agent.ClassName, Needs: needs,
+		Explicit: map[string]protocol.DependencySpec{}, LaunchProfiles: map[string]string{},
+	}
+	for key, dep := range agent.DependencyMap {
+		if profileID := matchingProfile(dep, launchProfiles, catalog); profileID != "" {
+			input.LaunchProfiles[key] = profileID
+			continue
+		}
+		if !isProfileSpec(dep, catalog) {
+			return dependencies.AgentInput{}, fmt.Errorf("agent %q binds %q to %s itself; dependencies are bound in Forge (a launch choice, the app's binding or the organization's default), never by an agent's spec", agentLabel(agent), key, dep.ClassName)
+		}
+		// A binding Forge resolved earlier, kept in a stored spec.
+		input.Explicit[key] = dep
+	}
+	return input, nil
+}
+
+// matchingProfile returns the launch profile whose spec dep is, if any.
+func matchingProfile(dep protocol.DependencySpec, launchProfiles []string, catalog *dependencies.Catalog) string {
+	for _, profileID := range launchProfiles {
+		if profile, ok := catalog.Profiles[profileID]; ok && sameDependency(dep, profile.Spec()) {
+			return profileID
+		}
+	}
+	return ""
+}
+
+// isProfileSpec reports whether dep is the spec of one of the
+// organization's profiles: a binding Forge made, not one an agent brought.
+func isProfileSpec(dep protocol.DependencySpec, catalog *dependencies.Catalog) bool {
+	for _, profile := range catalog.Profiles {
+		if sameDependency(dep, profile.Spec()) {
+			return true
+		}
+	}
+	return false
+}
+
+func sameDependency(a, b protocol.DependencySpec) bool {
+	a.ProvidedType, b.ProvidedType = "", ""
+	if a.Properties == nil {
+		a.Properties = map[string]interface{}{}
+	}
+	if b.Properties == nil {
+		b.Properties = map[string]interface{}{}
+	}
+	left, errLeft := json.Marshal(a)
+	right, errRight := json.Marshal(b)
+	return errLeft == nil && errRight == nil && reflect.DeepEqual(left, right)
+}
+
+func agentLabel(agent *protocol.AgentSpec) string {
+	if strings.TrimSpace(agent.Name) != "" {
+		return agent.Name
+	}
+	return agent.ID
+}
+
+// bindDependencies resolves a new guild's needs and writes the bindings into
+// its spec. It returns, per agent, the profiles bound to it (with those
+// chosen at launch), which the agent's credentials and placement follow.
+func bindDependencies(spec *protocol.GuildSpec, db store.Store, orgID string, launchProfiles map[string][]string) (map[string][]string, error) {
+	plan, err := BindingPlan(spec, db, orgID, launchProfiles)
+	if err != nil {
+		return nil, err
+	}
+	if err := plan.Error(); err != nil {
+		return nil, err
+	}
+	plan.Apply(spec)
+	plan.AddResolverPackages(spec)
+	profiles := map[string][]string{}
+	for id, keys := range launchProfiles {
+		profiles[id] = append([]string(nil), keys...)
+	}
+	for id, bound := range plan.ProfilesByAgent() {
+		for _, profileID := range bound {
+			if !containsString(profiles[id], profileID) {
+				profiles[id] = append(profiles[id], profileID)
+			}
+		}
+		sort.Strings(profiles[id])
+	}
+	return profiles, nil
+}
+
+func containsString(values []string, value string) bool {
+	for _, v := range values {
+		if v == value {
+			return true
+		}
+	}
+	return false
+}
