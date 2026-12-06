@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -107,6 +108,9 @@ type AppInstallResponse struct {
 	AvailableVersion string `json:"available_version,omitempty"`
 	// Yanked is why a store withdrew this version, if it did.
 	Yanked *string `json:"yanked,omitempty"`
+	// Needs lists the dependencies this version's agents need, by key and
+	// type, with the agents that need each.
+	Needs []registry.NeedUse `json:"needs"`
 }
 
 func (s *Server) registerAppRoutes(mux *http.ServeMux) {
@@ -648,6 +652,87 @@ func (s *Server) registerPackageAgents(pkg *app.Package) error {
 	return nil
 }
 
+// installsNeeds lists each installed app version's needs, by index: each
+// blueprint agent's class needs, from the version's own agent entry (the
+// host registry's for a platform class), with its plugin needs from the
+// manifest. The blueprints and the agent entries of every install are read
+// in one query each. What can't be read is logged and left out.
+func (s *Server) installsNeeds(installs []store.AppInstall) [][]registry.NeedUse {
+	out := make([][]registry.NeedUse, len(installs))
+	orgInstalls := make([]store.OrgAppInstall, len(installs))
+	var appIDs []string
+	for i := range installs {
+		out[i] = []registry.NeedUse{}
+		orgInstalls[i] = store.OrgAppInstall{Install: installs[i], BlueprintID: installs[i].BlueprintID}
+		if !slices.Contains(appIDs, installs[i].AppID) {
+			appIDs = append(appIDs, installs[i].AppID)
+		}
+	}
+	if len(installs) == 0 {
+		return out
+	}
+	specs, err := s.installSpecs(orgInstalls)
+	if err != nil {
+		slog.Warn("read installed apps' blueprints", "error", err)
+		return out
+	}
+	rows, err := s.store.ListAppAgentEntriesForApps(appIDs)
+	if err != nil {
+		slog.Warn("read installed apps' agent entries", "error", err)
+		return out
+	}
+	entries := map[string]map[string]registry.AgentRegistryEntry{}
+	for _, row := range rows {
+		var entry registry.AgentRegistryEntry
+		if err := json.Unmarshal(row.Entry, &entry); err != nil {
+			continue
+		}
+		key := row.AppID + "@" + row.Version
+		if entries[key] == nil {
+			entries[key] = map[string]registry.AgentRegistryEntry{}
+		}
+		entries[key][row.ClassName] = entry
+	}
+	var platform map[string]registry.AgentRegistryEntry
+	for i := range installs {
+		install := &installs[i]
+		spec, ok := specs[install.BlueprintID]
+		if !ok {
+			slog.Warn("read an installed app's needs", "app", install.AppID, "version", install.Version, "error", "blueprint not found")
+			continue
+		}
+		var agentNeeds map[string][]registry.Need
+		if manifest, ok := installManifest(install); ok {
+			agentNeeds = manifest.AgentNeeds
+		}
+		own := entries[install.AppID+"@"+install.Version]
+		var agents []registry.AgentNeedList
+		for j := range spec.Agents {
+			agent := &spec.Agents[j]
+			entry, ok := own[agent.ClassName]
+			if !ok && registry.IsPlatformClass(agent.ClassName) {
+				if platform == nil {
+					if reg, err := s.agentRegistry(); err != nil {
+						slog.Warn("read the agent registry", "error", err)
+						platform = map[string]registry.AgentRegistryEntry{}
+					} else {
+						platform = reg.PlatformEntries()
+					}
+				}
+				entry = platform[agent.ClassName]
+			}
+			needs, err := registry.MergeNeeds(entry.Needs, agentNeeds[agent.Name])
+			if err != nil {
+				slog.Warn("read an installed app's needs", "app", install.AppID, "version", install.Version, "agent", agent.Name, "error", err)
+				continue
+			}
+			agents = append(agents, registry.AgentNeedList{AgentName: agent.Name, Needs: needs})
+		}
+		out[i] = append(out[i], registry.GroupNeeds(agents)...)
+	}
+	return out
+}
+
 // catalogEntryFromDoc reads one agents.json entry.
 func catalogEntryFromDoc(className string, raw json.RawMessage) (*store.CatalogAgentEntry, error) {
 	var req struct {
@@ -1092,8 +1177,9 @@ func (s *Server) handleListApps() http.HandlerFunc {
 				}
 			}
 		}
+		needs := s.installsNeeds(installs)
 		resp := make([]AppInstallResponse, 0, len(installs))
-		for _, install := range installs {
+		for i, install := range installs {
 			count, err := s.store.CountGuildsForBlueprint(install.BlueprintID)
 			if err != nil {
 				ReplyError(w, http.StatusInternalServerError, err.Error())
@@ -1110,6 +1196,7 @@ func (s *Server) handleListApps() http.HandlerFunc {
 				Signer:       installSigner(install),
 				Latest:       highest[install.AppID] == install.Version,
 				PendingCount: pending[install.AppID+"@"+install.Version],
+				Needs:        needs[i],
 			}
 			applyStoreInfo(&item, install, stores)
 			resp = append(resp, item)

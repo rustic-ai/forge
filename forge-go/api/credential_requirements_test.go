@@ -146,6 +146,7 @@ func TestResolveAgentCredentialRequirementsDeduplicatesAndUnionsSources(t *testi
 		map[string][]string{"agent": {"profile"}},
 		reg,
 		mustLoadProfiles(t, newProfileSource(db, testOrgID)),
+		testOrgID,
 	)
 	require.NoError(t, err)
 	require.Len(t, resolved, 1)

@@ -187,3 +187,60 @@ func IsPlatformPackage(requirement string) bool {
 	}
 	return false
 }
+
+// AgentNeedList is one agent's needs, for GroupNeeds.
+type AgentNeedList struct {
+	AgentName string
+	Needs     []Need
+}
+
+// NeedUse is one need of an app version, by key and type, with every agent
+// that has it: the scopes and capabilities they use it at, joined, and
+// whether it is shared (used at guild or organization scope anywhere).
+type NeedUse struct {
+	Key          string   `json:"key"`
+	Type         string   `json:"type"`
+	Capabilities []string `json:"capabilities"`
+	Scopes       []string `json:"scopes"`
+	Shared       bool     `json:"shared"`
+	AgentNames   []string `json:"agent_names"`
+}
+
+// GroupNeeds lists the distinct needs (key and type) of a set of agents,
+// sorted by key then type. Needs without a type are left out.
+func GroupNeeds(agents []AgentNeedList) []NeedUse {
+	byID := map[string]*NeedUse{}
+	for _, agent := range agents {
+		for _, need := range agent.Needs {
+			if strings.TrimSpace(need.Type) == "" {
+				continue
+			}
+			id := need.Key + "\x00" + need.Type
+			use, ok := byID[id]
+			if !ok {
+				use = &NeedUse{Key: need.Key, Type: need.Type, Capabilities: []string{}, Scopes: []string{}, AgentNames: []string{}}
+				byID[id] = use
+			}
+			use.Capabilities = appendMissing(use.Capabilities, need.Capabilities...)
+			use.Scopes = appendMissing(use.Scopes, need.Scopes...)
+			if agent.AgentName != "" {
+				use.AgentNames = appendMissing(use.AgentNames, agent.AgentName)
+			}
+		}
+	}
+	out := make([]NeedUse, 0, len(byID))
+	for _, use := range byID {
+		sort.Strings(use.Capabilities)
+		sort.Strings(use.Scopes)
+		sort.Strings(use.AgentNames)
+		use.Shared = Need{Scopes: use.Scopes}.Shared()
+		out = append(out, *use)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Key != out[j].Key {
+			return out[i].Key < out[j].Key
+		}
+		return out[i].Type < out[j].Type
+	})
+	return out
+}

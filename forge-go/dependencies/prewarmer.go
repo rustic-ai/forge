@@ -319,7 +319,7 @@ func (c *Coordinator) PrepareGuild(ctx context.Context, metadata Metadata, manag
 	preparations := []*preparation{managerPreparation}
 	for i := range spec.Agents {
 		agentSpec := &spec.Agents[i]
-		entry, lookupErr := c.registry.LookupFor(agentSpec.ClassName, agentSpec.App())
+		entry, lookupErr := c.registry.LookupFor(agentSpec.ClassName, agentSpec.AppFor(metadata.OrganizationID))
 		if lookupErr != nil {
 			c.emit(metadataForAgent(metadata, agentSpec.ID), "dependency.prepare.failed", infraevents.SeverityError, "dependency preparation could not resolve agent class", map[string]any{"error": lookupErr.Error()})
 			return &PreparationError{Err: lookupErr}

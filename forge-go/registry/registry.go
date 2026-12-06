@@ -78,7 +78,8 @@ type injection struct {
 
 // Registry manages the collection of known agent types. A class resolves to
 // the first of: a platform entry from the host registry file; Studio's
-// override for the agent's installed app; Studio's global override; the
+// override for the agent's installed app, set by the organization whose chat
+// runs it (AppRef.Org); Studio's global override; the
 // agent's installed app version's own entry. An app never borrows another
 // app's entry. It is safe for concurrent use.
 type Registry struct {
@@ -90,7 +91,8 @@ type Registry struct {
 	// "<app id>@<version>" and class name, so an agent pinned to a version
 	// finds that version's definition even when a newer one is installed.
 	versions map[string]map[string]AgentRegistryEntry
-	// global and apps hold Studio's overrides: for every app, and per app id.
+	// global and apps hold Studio's overrides: for every app, and per
+	// organization and app (appOverrideKey).
 	global     map[string]AgentRegistryEntry
 	apps       map[string]map[string]AgentRegistryEntry
 	path       string
@@ -227,10 +229,17 @@ func OverridesPath() string {
 }
 
 // Overrides are Studio's agent overrides: each replaces a whole entry, for
-// every app (Global) or for one installed app (Apps, by app id).
+// every app (Global) or for one organization's installed app (Orgs, by
+// organization id, then app id). An organization's override applies only to
+// its own chats, never to another organization's chats of the same app.
 type Overrides struct {
-	Global []AgentRegistryEntry            `yaml:"global,omitempty"`
-	Apps   map[string][]AgentRegistryEntry `yaml:"apps,omitempty"`
+	Global []AgentRegistryEntry                       `yaml:"global,omitempty"`
+	Orgs   map[string]map[string][]AgentRegistryEntry `yaml:"orgs,omitempty"`
+}
+
+// appOverrideKey keys an organization's overrides for one app.
+func appOverrideKey(orgID, appID string) string {
+	return orgID + "\x00" + appID
 }
 
 // ReadOverrides reads an overrides file. A missing file has none.
@@ -262,9 +271,11 @@ func ReadOverrides(path string) (Overrides, error) {
 	if err := check(overrides.Global); err != nil {
 		return overrides, err
 	}
-	for _, entries := range overrides.Apps {
-		if err := check(entries); err != nil {
-			return overrides, err
+	for _, apps := range overrides.Orgs {
+		for _, entries := range apps {
+			if err := check(entries); err != nil {
+				return overrides, err
+			}
 		}
 	}
 	return overrides, nil
@@ -432,13 +443,15 @@ func (r *Registry) readOverrides(b *builtRegistry) {
 	} else {
 		b.global = global
 	}
-	for appID, entries := range overrides.Apps {
-		own := overrideEntries(entries, "app")
-		if err := validateOAuth(own, r.oauthMgr); err != nil {
-			slog.Warn("skipping agent overrides for app", "app", appID, "error", err)
-			continue
+	for orgID, apps := range overrides.Orgs {
+		for appID, entries := range apps {
+			own := overrideEntries(entries, "app")
+			if err := validateOAuth(own, r.oauthMgr); err != nil {
+				slog.Warn("skipping agent overrides for app", "org", orgID, "app", appID, "error", err)
+				continue
+			}
+			b.apps[appOverrideKey(orgID, appID)] = own
 		}
-		b.apps[appID] = own
 	}
 }
 
@@ -481,7 +494,9 @@ func (r *Registry) LookupAgent(spec *protocol.AgentSpec) (*AgentRegistryEntry, e
 }
 
 // LookupFor finds an agent class as the given installed app version sees it,
-// in the order the Registry documents. Other versions of the same app and
+// in the order the Registry documents. app.Org is the organization whose
+// chat runs the agent: only its overrides for the app apply, and with none
+// only global ones do. Other versions of the same app and
 // other apps are never used, so a guild pinned to a version keeps that
 // version's definition when a newer one is installed. A miss rescans the
 // installed apps (at most once a second per class and version), so an app
@@ -557,8 +572,10 @@ func (r *Registry) find(className string, app *protocol.AppRef) (AgentRegistryEn
 		own, hasOwn = r.versions[app.ID+"@"+app.Version][className]
 	}
 	override, overridden := AgentRegistryEntry{}, false
-	if app != nil && app.ID != "" {
-		override, overridden = r.apps[app.ID][className]
+	if app != nil && app.ID != "" && app.Org != "" {
+		// Only the organization whose chat runs the agent: an app shared
+		// with other organizations runs their overrides in their chats.
+		override, overridden = r.apps[appOverrideKey(app.Org, app.ID)][className]
 	}
 	if !overridden {
 		override, overridden = r.global[className]

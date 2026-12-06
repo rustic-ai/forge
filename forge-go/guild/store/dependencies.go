@@ -8,6 +8,9 @@ import (
 	"time"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+
+	"github.com/rustic-ai/forge/forge-go/registry"
 )
 
 // DependencyImplementation is something that satisfies needs of one type:
@@ -157,7 +160,7 @@ func (AppAgentEntry) TableName() string {
 
 // AgentOverride replaces a whole agent entry. A global override (no OrgID
 // and no AppID) applies to every app; one for an installed app belongs to the
-// organization that set it.
+// organization that set it and applies to that organization's chats only.
 type AgentOverride struct {
 	OrgID     string    `gorm:"primaryKey" json:"org_id,omitempty"`
 	AppID     string    `gorm:"primaryKey" json:"app_id"`
@@ -213,19 +216,36 @@ type DependencyStore interface {
 	// ListAllDependencyProfiles lists every organization's profiles.
 	ListAllDependencyProfiles() ([]DependencyProfile, error)
 	DeleteDependencyProfile(orgID, id string) error
+	// DeleteDependencyProfileRebinding deletes a profile and, in the same
+	// transaction, moves every binding that names it to rebindTo, or deletes
+	// those bindings when rebindTo is empty. It refuses, changing nothing,
+	// with ErrProfileInUse when a chat uses the profile and with ErrNotFound
+	// when the profile or rebindTo doesn't exist.
+	DeleteDependencyProfileRebinding(orgID, id, rebindTo string) error
 	// ListProfileUses lists the organization's chats that use a profile.
 	ListProfileUses(orgID, profileID string) ([]ProfileUse, error)
+	// CountProfileChats counts, per profile id, the organization's chats
+	// that use it, in one query.
+	CountProfileChats(orgID string) (map[string]int, error)
 
 	SaveDependencyBinding(binding *DependencyBinding) error
 	ListDependencyBindings(orgID string) ([]DependencyBinding, error)
 	DeleteDependencyBinding(orgID, level, appID, key, providedType string) error
 
 	// ListOrgAppInstalls lists the app versions installed for an
-	// organization, of one app when appID is not empty.
+	// organization, of one app when appID is not empty: each with the
+	// blueprint and the approved access that organization has (for a version
+	// another organization installed, its AppOrgBlueprint's).
 	ListOrgAppInstalls(orgID, appID string) ([]OrgAppInstall, error)
 
 	ReplaceAppAgentEntries(appID, version string, rows []AppAgentEntry) error
 	ListAppAgentEntries(appID, version string) ([]AppAgentEntry, error)
+	// ListAppAgentEntriesForApps lists the entries of every installed
+	// version of the given apps, in one query.
+	ListAppAgentEntriesForApps(appIDs []string) ([]AppAgentEntry, error)
+	// GetBlueprintSpecs reads the specs of the given blueprints, by id, in
+	// one query; a blueprint that doesn't exist is left out.
+	GetBlueprintSpecs(ids []string) (map[string]JSONB, error)
 	GetAppAgentEntry(appID, version, className string) (*AppAgentEntry, error)
 	DeleteAppAgentEntries(appID, version string) error
 
@@ -262,7 +282,20 @@ func (s *gormStore) SaveDependencyImplementation(impl *DependencyImplementation)
 	if impl.AddedAt.IsZero() {
 		impl.AddedAt = time.Now().UTC()
 	}
-	return s.db.Save(impl).Error
+	return upsert(s.db, impl, "org_id", "id", "version")
+}
+
+// upsert inserts row, or replaces every column of the row with the same
+// key. db.Save can't do this for a key with an empty part (a built-in
+// implementation's or a global override's org_id, an org default's app_id):
+// it takes a zero key field for a new row and inserts, so saving such a row
+// a second time fails on the primary key.
+func upsert(db *gorm.DB, row interface{}, keys ...string) error {
+	columns := make([]clause.Column, len(keys))
+	for i, key := range keys {
+		columns[i] = clause.Column{Name: key}
+	}
+	return db.Clauses(clause.OnConflict{Columns: columns, UpdateAll: true}).Create(row).Error
 }
 
 func (s *gormStore) AddDependencyImplementation(impl *DependencyImplementation) error {
@@ -328,7 +361,7 @@ func (s *gormStore) SaveDependencyProfile(profile *DependencyProfile) error {
 		profile.CreatedAt = now
 	}
 	profile.UpdatedAt = now
-	return s.db.Save(profile).Error
+	return upsert(s.db, profile, "org_id", "id")
 }
 
 func (s *gormStore) GetDependencyProfile(orgID, id string) (*DependencyProfile, error) {
@@ -355,14 +388,96 @@ func (s *gormStore) DeleteDependencyProfile(orgID, id string) error {
 	return deleted(s.db.Where("org_id = ? AND id = ?", orgID, id).Delete(&DependencyProfile{}))
 }
 
+// ErrProfileInUse refuses deleting a profile a chat uses.
+var ErrProfileInUse = errors.New("the profile is used by a chat")
+
+func (s *gormStore) DeleteDependencyProfileRebinding(orgID, id, rebindTo string) error {
+	return s.db.Transaction(func(tx *gorm.DB) error {
+		var profile DependencyProfile
+		if err := tx.Where("org_id = ? AND id = ?", orgID, id).First(&profile).Error; err != nil {
+			return notFound(err)
+		}
+		uses, err := listProfileUses(tx, orgID, id)
+		if err != nil {
+			return err
+		}
+		if len(uses) > 0 {
+			return ErrProfileInUse
+		}
+		bindings := tx.Model(&DependencyBinding{}).Where("org_id = ? AND profile_id = ?", orgID, id)
+		if rebindTo == "" {
+			if err := bindings.Delete(&DependencyBinding{}).Error; err != nil {
+				return err
+			}
+		} else {
+			var target DependencyProfile
+			if err := tx.Where("org_id = ? AND id = ?", orgID, rebindTo).First(&target).Error; err != nil {
+				return notFound(err)
+			}
+			if err := bindings.Updates(map[string]interface{}{"profile_id": rebindTo, "updated_at": time.Now().UTC()}).Error; err != nil {
+				return err
+			}
+		}
+		return deleted(tx.Where("org_id = ? AND id = ?", orgID, id).Delete(&DependencyProfile{}))
+	})
+}
+
+// CountProfileChats reads, in one query, every agent of the organization's
+// chats with its chat's configuration, and counts the chats that use each
+// profile: an agent launched with it, or a configuration offering it.
+func (s *gormStore) CountProfileChats(orgID string) (map[string]int, error) {
+	var rows []struct {
+		GuildID            string
+		Properties         JSONB
+		DependencyProfiles JSONBStringList
+	}
+	err := s.db.Table("guilds").
+		Select("guilds.id AS guild_id, guilds.properties AS properties, agents.dependency_profiles AS dependency_profiles").
+		Joins("LEFT JOIN agents ON agents.guild_id = guilds.id AND agents.status <> ?", AgentStatusDeleted).
+		Where("guilds.organization_id = ?", orgID).
+		Scan(&rows).Error
+	if err != nil {
+		return nil, err
+	}
+	chats := map[string]map[string]bool{}
+	add := func(profileID, guildID string) {
+		if chats[profileID] == nil {
+			chats[profileID] = map[string]bool{}
+		}
+		chats[profileID][guildID] = true
+	}
+	offered := map[string]bool{}
+	for _, row := range rows {
+		for _, profileID := range row.DependencyProfiles {
+			add(profileID, row.GuildID)
+		}
+		if offered[row.GuildID] {
+			continue
+		}
+		offered[row.GuildID] = true
+		for _, profileID := range offeredProfiles(row.Properties) {
+			add(profileID, row.GuildID)
+		}
+	}
+	out := make(map[string]int, len(chats))
+	for profileID, guilds := range chats {
+		out[profileID] = len(guilds)
+	}
+	return out, nil
+}
+
 func (s *gormStore) ListProfileUses(orgID, profileID string) ([]ProfileUse, error) {
+	return listProfileUses(s.db, orgID, profileID)
+}
+
+func listProfileUses(db *gorm.DB, orgID, profileID string) ([]ProfileUse, error) {
 	var agents []struct {
 		GuildID            string
 		GuildName          string
 		AgentName          string
 		DependencyProfiles JSONBStringList
 	}
-	err := s.db.Table("agents").
+	err := db.Table("agents").
 		Select("agents.guild_id AS guild_id, guilds.name AS guild_name, agents.name AS agent_name, agents.dependency_profiles AS dependency_profiles").
 		Joins("JOIN guilds ON guilds.id = agents.guild_id").
 		Where("guilds.organization_id = ? AND agents.status <> ?", orgID, AgentStatusDeleted).
@@ -387,7 +502,7 @@ func (s *gormStore) ListProfileUses(orgID, profileID string) ([]ProfileUse, erro
 		}
 	}
 	var guilds []GuildModel
-	if err := s.db.Select("id", "name", "properties").Where("organization_id = ?", orgID).Order("id ASC").Find(&guilds).Error; err != nil {
+	if err := db.Select("id", "name", "properties").Where("organization_id = ?", orgID).Order("id ASC").Find(&guilds).Error; err != nil {
 		return nil, err
 	}
 	for _, guild := range guilds {
@@ -405,15 +520,23 @@ func (s *gormStore) ListProfileUses(orgID, profileID string) ([]ProfileUse, erro
 // offersProfile reports whether a guild's configuration lets members add an
 // agent with the profile later (properties.dependency_selections).
 func offersProfile(properties JSONB, profileID string) bool {
+	return containsValue(offeredProfiles(properties), profileID)
+}
+
+// offeredProfiles lists the profiles a guild's configuration offers.
+func offeredProfiles(properties JSONB) []string {
+	var out []string
 	selections, _ := properties["dependency_selections"].(map[string]interface{})
 	for _, raw := range selections {
 		selection, _ := raw.(map[string]interface{})
 		profiles, _ := selection["profiles"].(map[string]interface{})
-		if _, ok := profiles[profileID]; ok {
-			return true
+		for profileID := range profiles {
+			if !containsValue(out, profileID) {
+				out = append(out, profileID)
+			}
 		}
 	}
-	return false
+	return out
 }
 
 func containsValue(values []string, value string) bool {
@@ -427,7 +550,7 @@ func containsValue(values []string, value string) bool {
 
 func (s *gormStore) SaveDependencyBinding(binding *DependencyBinding) error {
 	binding.UpdatedAt = time.Now().UTC()
-	return s.db.Save(binding).Error
+	return upsert(s.db, binding, "org_id", "level", "app_id", "need_key", "need_type")
 }
 
 func (s *gormStore) ListDependencyBindings(orgID string) ([]DependencyBinding, error) {
@@ -443,10 +566,10 @@ func (s *gormStore) DeleteDependencyBinding(orgID, level, appID, key, providedTy
 
 func (s *gormStore) ListOrgAppInstalls(orgID, appID string) ([]OrgAppInstall, error) {
 	owned := s.db.Where("org_id = ?", orgID)
-	shared := s.db.Where("org_id = ?", orgID)
+	shared := s.db.Table("app_org_blueprint").Where("app_org_blueprint.org_id = ?", orgID)
 	if appID != "" {
 		owned = owned.Where("app_id = ?", appID)
-		shared = shared.Where("app_id = ?", appID)
+		shared = shared.Where("app_org_blueprint.app_id = ?", appID)
 	}
 	var installs []AppInstall
 	if err := owned.Order("app_id ASC, version ASC").Find(&installs).Error; err != nil {
@@ -456,16 +579,25 @@ func (s *gormStore) ListOrgAppInstalls(orgID, appID string) ([]OrgAppInstall, er
 	for _, install := range installs {
 		out = append(out, OrgAppInstall{Install: install, BlueprintID: install.BlueprintID})
 	}
-	var rows []AppOrgBlueprint
-	if err := shared.Order("app_id ASC, version ASC").Find(&rows).Error; err != nil {
+	// Versions another organization installed and this one has its own
+	// blueprint for, in one query: the install with this organization's
+	// blueprint and approved access.
+	var rows []struct {
+		AppInstall
+		OrgBlueprintID    string
+		OrgApprovedAccess RawJSON
+	}
+	if err := shared.Select("app_install.*, app_org_blueprint.blueprint_id AS org_blueprint_id, app_org_blueprint.approved_access AS org_approved_access").
+		Joins("JOIN app_install ON app_install.app_id = app_org_blueprint.app_id AND app_install.version = app_org_blueprint.version").
+		Where("app_install.org_id <> ?", orgID).
+		Order("app_org_blueprint.app_id ASC, app_org_blueprint.version ASC").
+		Find(&rows).Error; err != nil {
 		return nil, err
 	}
 	for _, row := range rows {
-		install, err := s.GetAppInstall(row.AppID, row.Version)
-		if err != nil || install.OrgID == orgID {
-			continue
-		}
-		out = append(out, OrgAppInstall{Install: *install, BlueprintID: row.BlueprintID})
+		install := row.AppInstall
+		install.ApprovedAccess = row.OrgApprovedAccess
+		out = append(out, OrgAppInstall{Install: install, BlueprintID: row.OrgBlueprintID})
 	}
 	return out, nil
 }
@@ -491,6 +623,62 @@ func (s *gormStore) ListAppAgentEntries(appID, version string) ([]AppAgentEntry,
 	return rows, err
 }
 
+func (s *gormStore) ListAppAgentEntriesForApps(appIDs []string) ([]AppAgentEntry, error) {
+	var rows []AppAgentEntry
+	if len(appIDs) == 0 {
+		return rows, nil
+	}
+	err := s.db.Where("app_id IN ?", appIDs).Order("app_id ASC, version ASC, class_name ASC").Find(&rows).Error
+	return rows, err
+}
+
+func (s *gormStore) GetBlueprintSpecs(ids []string) (map[string]JSONB, error) {
+	out := map[string]JSONB{}
+	if len(ids) == 0 {
+		return out, nil
+	}
+	var rows []Blueprint
+	if err := s.db.Select("id", "spec").Where("id IN ?", ids).Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	for _, row := range rows {
+		out[row.ID] = row.Spec
+	}
+	return out, nil
+}
+
+// deleteStaleCatalogAgents removes global agent catalog rows of classes
+// outside the platform, with the blueprint links to them. Earlier Studio
+// versions seeded app classes into the global catalog, and the seed only
+// adds; app classes now live in the per-app-version catalog (AppAgentEntry).
+func deleteStaleCatalogAgents(db *gorm.DB) error {
+	var classes []string
+	if err := db.Model(&CatalogAgentEntry{}).Pluck("qualified_class_name", &classes).Error; err != nil {
+		return err
+	}
+	var stale []string
+	for _, className := range classes {
+		if !registry.IsPlatformClass(className) {
+			stale = append(stale, className)
+		}
+	}
+	if len(stale) == 0 {
+		return nil
+	}
+	return db.Transaction(func(tx *gorm.DB) error {
+		for start := 0; start < len(stale); start += 500 {
+			batch := stale[start:min(start+500, len(stale))]
+			if err := tx.Where("qualified_class_name IN ?", batch).Delete(&BlueprintAgentLink{}).Error; err != nil {
+				return err
+			}
+			if err := tx.Where("qualified_class_name IN ?", batch).Delete(&CatalogAgentEntry{}).Error; err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
 func (s *gormStore) GetAppAgentEntry(appID, version, className string) (*AppAgentEntry, error) {
 	var row AppAgentEntry
 	if err := s.db.Where("app_id = ? AND version = ? AND class_name = ?", appID, version, className).First(&row).Error; err != nil {
@@ -505,7 +693,7 @@ func (s *gormStore) DeleteAppAgentEntries(appID, version string) error {
 
 func (s *gormStore) SaveAgentOverride(override *AgentOverride) error {
 	override.UpdatedAt = time.Now().UTC()
-	return s.db.Save(override).Error
+	return upsert(s.db, override, "org_id", "app_id", "class_name")
 }
 
 func (s *gormStore) ListAgentOverrides(orgID string) ([]AgentOverride, error) {
@@ -522,69 +710,4 @@ func (s *gormStore) ListAllAgentOverrides() ([]AgentOverride, error) {
 
 func (s *gormStore) DeleteAgentOverride(orgID, appID, className string) error {
 	return deleted(s.db.Where("org_id = ? AND app_id = ? AND class_name = ?", orgID, appID, className).Delete(&AgentOverride{}))
-}
-
-// migrateDependencyKeys moves dependency_implementation and agent_override
-// rows stored before those tables were keyed by organization into the keyed
-// tables. AutoMigrate can't change a primary key, so an old table's rows are
-// read, and the table is recreated and refilled in one transaction: built-in
-// implementations and global overrides stay shared, a store's implementation
-// goes to the organization that added the store, an app override to the
-// organization that installed the app. A row with no such organization is
-// dropped.
-func migrateDependencyKeys(db *gorm.DB) error {
-	if err := rekey(db, &DependencyImplementation{}, func(row *DependencyImplementation) bool {
-		if row.Source == "builtin" {
-			return true
-		}
-		var source AppStoreSource
-		if err := db.Where("id = ?", row.Source).First(&source).Error; err != nil {
-			return false
-		}
-		row.OrgID = source.OrgID
-		return row.OrgID != ""
-	}); err != nil {
-		return err
-	}
-	return rekey(db, &AgentOverride{}, func(row *AgentOverride) bool {
-		if row.AppID == "" {
-			return true
-		}
-		var install AppInstall
-		if err := db.Where("app_id = ? AND org_id <> ''", row.AppID).Order("version DESC").First(&install).Error; err != nil {
-			return false
-		}
-		row.OrgID = install.OrgID
-		return true
-	})
-}
-
-// rekey recreates model's table with its current keys when the stored table
-// has no org_id column, refilling it with each old row that assign keeps.
-func rekey[T any](db *gorm.DB, model *T, assign func(*T) bool) error {
-	if !db.Migrator().HasTable(model) || db.Migrator().HasColumn(model, "org_id") {
-		return nil
-	}
-	var rows []T
-	if err := db.Model(model).Find(&rows).Error; err != nil {
-		return fmt.Errorf("read rows to rekey: %w", err)
-	}
-	kept := rows[:0]
-	for i := range rows {
-		if assign(&rows[i]) {
-			kept = append(kept, rows[i])
-		}
-	}
-	return db.Transaction(func(tx *gorm.DB) error {
-		if err := tx.Migrator().DropTable(model); err != nil {
-			return err
-		}
-		if err := tx.Migrator().AutoMigrate(model); err != nil {
-			return err
-		}
-		if len(kept) == 0 {
-			return nil
-		}
-		return tx.Create(&kept).Error
-	})
 }

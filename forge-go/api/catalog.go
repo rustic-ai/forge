@@ -12,6 +12,7 @@ import (
 	"github.com/rustic-ai/forge/forge-go/guild"
 	"github.com/rustic-ai/forge/forge-go/guild/store"
 	"github.com/rustic-ai/forge/forge-go/protocol"
+	"github.com/rustic-ai/forge/forge-go/registry"
 	jsonschema "github.com/santhosh-tekuri/jsonschema/v6"
 )
 
@@ -186,7 +187,7 @@ func validateBlueprintSpecForCreate(spec map[string]interface{}, s store.Store, 
 		if !ok {
 			return errors.New("configuration must be an object")
 		}
-		if err := validateAgainstSchema(schema, cfg); err != nil {
+		if err := validateAgainstSchema(withoutRequiredFields(schema), cfg); err != nil {
 			return fmt.Errorf("configuration and/or schema invalid. %w", err)
 		}
 	}
@@ -263,6 +264,23 @@ func validateBlueprintSpecForCreate(spec map[string]interface{}, s store.Store, 
 	}
 
 	return nil
+}
+
+// withoutRequiredFields is a launch schema whose top-level fields are all
+// optional. A blueprint's configuration holds the launch form's defaults, and
+// a field the person must fill in at launch (a cloud project, say) has none:
+// the launch checks the filled-in form against the whole schema.
+func withoutRequiredFields(schema map[string]interface{}) map[string]interface{} {
+	if _, ok := schema["required"]; !ok {
+		return schema
+	}
+	optional := make(map[string]interface{}, len(schema))
+	for key, value := range schema {
+		if key != "required" {
+			optional[key] = value
+		}
+	}
+	return optional
 }
 
 func validateAgainstSchema(schema map[string]interface{}, data map[string]interface{}) error {
@@ -871,6 +889,12 @@ func handleRegisterCatalogAgent(s store.Store) http.HandlerFunc {
 		}
 		if req.AgentName == "" {
 			ReplyError(w, http.StatusUnprocessableEntity, "agent_name required")
+			return
+		}
+		// The global catalog holds platform classes only: an app's classes
+		// come with its package, catalogued per app version.
+		if !registry.IsPlatformClass(req.QualifiedClassName) {
+			ReplyError(w, http.StatusUnprocessableEntity, fmt.Sprintf("%s is not a platform class; an app's agents come with its package", req.QualifiedClassName))
 			return
 		}
 		if req.AgentPropsSchema == nil {

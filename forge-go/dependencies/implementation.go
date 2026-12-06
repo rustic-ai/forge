@@ -53,6 +53,10 @@ type ImplementationNeed struct {
 	Key             string `yaml:"key,omitempty" json:"key,omitempty"`
 	KeyFromProperty string `yaml:"key_from_property,omitempty" json:"key_from_property,omitempty"`
 	Type            string `yaml:"type" json:"type"`
+	// Optional needs are injected when bound and skipped when not: the
+	// resolver works without them (a text splitter fits its chunks to the
+	// embeddings bound beside it, if any).
+	Optional bool `yaml:"optional,omitempty" json:"optional,omitempty"`
 }
 
 // Preset is a ready-made profile of an implementation.

@@ -610,7 +610,7 @@ func (s *Server) prepareUpgradeEnvironments(ctx context.Context, upgrade *store.
 	}
 	prepared := map[string]bool{}
 	for _, agentSpec := range plan.Spec.Agents {
-		entry, err := reg.LookupAgent(&agentSpec)
+		entry, err := reg.LookupFor(agentSpec.ClassName, agentSpec.AppFor(record.orgID))
 		if err != nil {
 			return err
 		}

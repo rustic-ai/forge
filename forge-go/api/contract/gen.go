@@ -1220,11 +1220,14 @@ type AppListing struct {
 type AppManifest struct {
 	Blueprint map[string]interface{} `json:"blueprint"`
 	BuiltWith *string                `json:"built_with,omitempty"`
-	Engines   *map[string]string     `json:"engines,omitempty"`
-	Files     *map[string]string     `json:"files,omitempty"`
-	Id        string                 `json:"id"`
-	License   *string                `json:"license,omitempty"`
-	Listing   AppListing             `json:"listing"`
+
+	// Created The day the app was first made, such as 2026-03-10, from rustic-app.yaml.
+	Created *openapi_types.Date `json:"created,omitempty"`
+	Engines *map[string]string  `json:"engines,omitempty"`
+	Files   *map[string]string  `json:"files,omitempty"`
+	Id      string              `json:"id"`
+	License *string             `json:"license,omitempty"`
+	Listing AppListing          `json:"listing"`
 
 	// Locks Locked Python environments: python, platform, environments (agent class to lock file, for classes with one environment) and agents (agent name to lock file).
 	Locks        *map[string]interface{} `json:"locks,omitempty"`
@@ -1233,10 +1236,31 @@ type AppManifest struct {
 	Requires     *map[string]interface{} `json:"requires,omitempty"`
 
 	// Sbom Path of the package's CycloneDX SBOM.
-	Sbom                 *string                `json:"sbom,omitempty"`
-	Schema               int                    `json:"schema"`
+	Sbom   *string `json:"sbom,omitempty"`
+	Schema int     `json:"schema"`
+
+	// UpdatedAt When the package was built (SOURCE_DATE_EPOCH, when set).
+	UpdatedAt            *time.Time             `json:"updated_at,omitempty"`
 	Version              string                 `json:"version"`
 	AdditionalProperties map[string]interface{} `json:"-"`
+}
+
+// AppNeed A dependency an installed app version's agents need, with the agents that need it.
+type AppNeed struct {
+	AgentNames []string `json:"agent_names"`
+
+	// Capabilities Capabilities the bound profile must have.
+	Capabilities []string `json:"capabilities"`
+	Key          string   `json:"key"`
+
+	// Scopes The scopes the agents use it at: agent, guild or org.
+	Scopes []string `json:"scopes"`
+
+	// Shared Used at guild or organization scope somewhere, so it is bound once for every agent, at app or organization level.
+	Shared bool `json:"shared"`
+
+	// Type The type the bound profile must provide.
+	Type string `json:"type"`
 }
 
 // AppPackageChange defines model for AppPackageChange.
@@ -1364,6 +1388,9 @@ type AppStore struct {
 type AppStoreApp struct {
 	AppId string `json:"app_id"`
 
+	// Created The day the app was first made, such as 2026-03-10, from the store the listing comes from.
+	Created *openapi_types.Date `json:"created,omitempty"`
+
 	// InstalledVersion The organization's highest installed version.
 	InstalledVersion *string `json:"installed_version,omitempty"`
 
@@ -1376,6 +1403,9 @@ type AppStoreApp struct {
 	NewestStore     *string         `json:"newest_store,omitempty"`
 	Stores          []AppStoreOffer `json:"stores"`
 	UpdateAvailable bool            `json:"update_available"`
+
+	// UpdatedAt When the newest version was packed.
+	UpdatedAt *time.Time `json:"updated_at,omitempty"`
 }
 
 // AppStoreDependency A dependency implementation version a store offers.
@@ -1412,15 +1442,31 @@ type AppStoreListing struct {
 	Tags             *[]string `json:"tags,omitempty"`
 }
 
+// AppStoreNeed A dependency an app version's agents need.
+type AppStoreNeed struct {
+	// Capabilities Capabilities the implementation must have, such as tools.
+	Capabilities *[]string `json:"capabilities,omitempty"`
+	Key          string    `json:"key"`
+
+	// Type The type the bound implementation must provide.
+	Type string `json:"type"`
+}
+
 // AppStoreOffer defines model for AppStoreOffer.
 type AppStoreOffer struct {
+	// Created The day the app was first made, such as 2026-03-10.
+	Created *openapi_types.Date `json:"created,omitempty"`
+
 	// Newest The newest version this Forge can install.
 	Newest *string `json:"newest,omitempty"`
 
 	// Page The app's page on the store's website.
-	Page      *string           `json:"page,omitempty"`
-	Publisher *string           `json:"publisher,omitempty"`
-	Store     AppStoreRef       `json:"store"`
+	Page      *string     `json:"page,omitempty"`
+	Publisher *string     `json:"publisher,omitempty"`
+	Store     AppStoreRef `json:"store"`
+
+	// UpdatedAt When the newest version was packed.
+	UpdatedAt *time.Time        `json:"updated_at,omitempty"`
 	Versions  []AppStoreVersion `json:"versions"`
 }
 
@@ -1433,8 +1479,10 @@ type AppStoreRef struct {
 
 // AppStoreRequires defines model for AppStoreRequires.
 type AppStoreRequires struct {
-	Oauth   []string `json:"oauth"`
-	Secrets []string `json:"secrets"`
+	// Needs Each distinct need (key and type) across the version's agents, so a store can show the apps that need each type.
+	Needs   *[]AppStoreNeed `json:"needs,omitempty"`
+	Oauth   []string        `json:"oauth"`
+	Secrets []string        `json:"secrets"`
 }
 
 // AppStoreSigner A signature as the store's exporter saw it. Informational: Forge checks the package's signatures itself.
@@ -1458,7 +1506,10 @@ type AppStoreVersion struct {
 	Requires     *AppStoreRequires `json:"requires,omitempty"`
 	SignedBy     []AppStoreSigner  `json:"signed_by"`
 	Size         int64             `json:"size"`
-	Version      string            `json:"version"`
+
+	// UpdatedAt When the version was packed.
+	UpdatedAt *time.Time `json:"updated_at,omitempty"`
+	Version   string     `json:"version"`
 
 	// Yanked Why the store withdrew this version.
 	Yanked *string `json:"yanked,omitempty"`
@@ -1902,6 +1953,31 @@ type DependencyProfileChatUse struct {
 	GuildName  string   `json:"guild_name"`
 }
 
+// DependencyProfileListItem A profile in the organization's list, with how many chats and bindings use it.
+type DependencyProfileListItem struct {
+	Aliases []string `json:"aliases"`
+
+	// BindingCount App and organization bindings that name the profile.
+	BindingCount int      `json:"binding_count"`
+	Capabilities []string `json:"capabilities"`
+
+	// ChatCount Chats whose agents were launched with the profile or whose configuration offers it.
+	ChatCount             int     `json:"chat_count"`
+	Description           *string `json:"description,omitempty"`
+	DisplayName           string  `json:"display_name"`
+	Id                    string  `json:"id"`
+	ImplementationId      string  `json:"implementation_id"`
+	ImplementationVersion string  `json:"implementation_version"`
+
+	// Problem Why the profile can't be used, when it can't.
+	Problem      *string                `json:"problem,omitempty"`
+	Properties   map[string]interface{} `json:"properties"`
+	ProvidedType string                 `json:"provided_type"`
+	Provider     *string                `json:"provider,omitempty"`
+	Requirements map[string]interface{} `json:"requirements"`
+	UpdatedAt    time.Time              `json:"updated_at"`
+}
+
 // DependencyProfileUsage defines model for DependencyProfileUsage.
 type DependencyProfileUsage struct {
 	Bindings []DependencyBinding        `json:"bindings"`
@@ -2103,7 +2179,10 @@ type ImplementationNeed struct {
 
 	// KeyFromProperty The property of a profile that names the key.
 	KeyFromProperty *string `json:"key_from_property,omitempty"`
-	Type            string  `json:"type"`
+
+	// Optional Injected when bound and skipped when not: the resolver works without it.
+	Optional *bool  `json:"optional,omitempty"`
+	Type     string `json:"type"`
 }
 
 // InstalledApp defines model for InstalledApp.
@@ -2119,6 +2198,9 @@ type InstalledApp struct {
 	// Latest Whether this is the organization's latest installed version of the app.
 	Latest  *bool      `json:"latest,omitempty"`
 	Listing AppListing `json:"listing"`
+
+	// Needs The dependencies this version's agents need, by key and type, from its agent entries and manifest.
+	Needs []AppNeed `json:"needs"`
 
 	// PendingCount Chats with an update in flight to or from this version.
 	PendingCount *int `json:"pending_count,omitempty"`
@@ -2161,11 +2243,14 @@ type LaunchDependencyNeed struct {
 	Reasons *[]string `json:"reasons,omitempty"`
 	Scopes  []string  `json:"scopes"`
 
-	// Shared Bound once for the whole guild (guild or org scope).
+	// Shared Bound once, for the app or the organization, never chosen at launch: used at guild or org scope, or injected by a resolver.
 	Shared bool `json:"shared"`
 
-	// Via The profile whose implementation needs it, for a need of a resolver rather than of an agent.
-	Via *string `json:"via,omitempty"`
+	// Via The profiles whose implementations need it, beside the agents. One binding of the key serves them all.
+	Via *[]string `json:"via,omitempty"`
+
+	// ViaNames The display names of the profiles in via.
+	ViaNames *[]string `json:"via_names,omitempty"`
 }
 
 // LaunchGuildFromBlueprintRequest Request to launch a guild from a blueprint.
@@ -3080,6 +3165,9 @@ type DeleteAgentOverrideParams struct {
 type ListAgentOverridesParams struct {
 	// OrganizationId The organization. Defaults to Forge's local organization; a front end's X-Forge-Effective-Org wins, and naming another is refused.
 	OrganizationId *string `form:"organization_id,omitempty" json:"organization_id,omitempty"`
+
+	// AppId An app the organization installed: list only the overrides that apply to it.
+	AppId *string `form:"app_id,omitempty" json:"app_id,omitempty"`
 }
 
 // SaveAgentOverrideParams defines parameters for SaveAgentOverride.
@@ -3337,6 +3425,9 @@ type ListDependencyProfilesParams struct {
 type DeleteDependencyProfileParams struct {
 	// OrganizationId The organization. Defaults to Forge's local organization.
 	OrganizationId *string `form:"organization_id,omitempty" json:"organization_id,omitempty"`
+
+	// RebindTo Another profile of the organization, providing the same type, to move the profile's bindings to. Without it they are deleted.
+	RebindTo *string `form:"rebind_to,omitempty" json:"rebind_to,omitempty"`
 }
 
 // SaveDependencyProfileParams defines parameters for SaveDependencyProfile.
@@ -3596,6 +3687,14 @@ func (a *AppManifest) UnmarshalJSON(b []byte) error {
 		delete(object, "built_with")
 	}
 
+	if raw, found := object["created"]; found {
+		err = json.Unmarshal(raw, &a.Created)
+		if err != nil {
+			return fmt.Errorf("error reading 'created': %w", err)
+		}
+		delete(object, "created")
+	}
+
 	if raw, found := object["engines"]; found {
 		err = json.Unmarshal(raw, &a.Engines)
 		if err != nil {
@@ -3684,6 +3783,14 @@ func (a *AppManifest) UnmarshalJSON(b []byte) error {
 		delete(object, "schema")
 	}
 
+	if raw, found := object["updated_at"]; found {
+		err = json.Unmarshal(raw, &a.UpdatedAt)
+		if err != nil {
+			return fmt.Errorf("error reading 'updated_at': %w", err)
+		}
+		delete(object, "updated_at")
+	}
+
 	if raw, found := object["version"]; found {
 		err = json.Unmarshal(raw, &a.Version)
 		if err != nil {
@@ -3722,6 +3829,13 @@ func (a AppManifest) MarshalJSON() ([]byte, error) {
 		object["built_with"], err = json.Marshal(a.BuiltWith)
 		if err != nil {
 			return nil, fmt.Errorf("error marshaling 'built_with': %w", err)
+		}
+	}
+
+	if a.Created != nil {
+		object["created"], err = json.Marshal(a.Created)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'created': %w", err)
 		}
 	}
 
@@ -3794,6 +3908,13 @@ func (a AppManifest) MarshalJSON() ([]byte, error) {
 	object["schema"], err = json.Marshal(a.Schema)
 	if err != nil {
 		return nil, fmt.Errorf("error marshaling 'schema': %w", err)
+	}
+
+	if a.UpdatedAt != nil {
+		object["updated_at"], err = json.Marshal(a.UpdatedAt)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'updated_at': %w", err)
+		}
 	}
 
 	object["version"], err = json.Marshal(a.Version)
@@ -6170,6 +6291,14 @@ func (siw *ServerInterfaceWrapper) ListAgentOverrides(c *gin.Context) {
 		return
 	}
 
+	// ------------- Optional query parameter "app_id" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "app_id", c.Request.URL.Query(), &params.AppId, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter app_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
 	for _, middleware := range siw.HandlerMiddlewares {
 		middleware(c)
 		if c.IsAborted() {
@@ -7786,6 +7915,14 @@ func (siw *ServerInterfaceWrapper) DeleteDependencyProfile(c *gin.Context) {
 	err = runtime.BindQueryParameterWithOptions("form", true, false, "organization_id", c.Request.URL.Query(), &params.OrganizationId, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
 	if err != nil {
 		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter organization_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// ------------- Optional query parameter "rebind_to" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "rebind_to", c.Request.URL.Query(), &params.RebindTo, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter rebind_to: %w", err), http.StatusBadRequest)
 		return
 	}
 

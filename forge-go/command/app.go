@@ -90,7 +90,7 @@ var appPackCmd = &cobra.Command{
 			return fmt.Errorf("not packed: fix the problems above")
 		}
 		_, _ = fmt.Fprintln(cmd.OutOrStdout(), "  Installing agent environments with uv to read their classes...")
-		result, err := app.Lock(cmd.Context(), pkg, host, app.LockOptions{Licenses: !appPackNoLicenses && !appPackNoLock, Introspect: true})
+		result, err := app.Lock(cmd.Context(), pkg, host, packLockOptions(appPackNoLicenses, appPackNoLock))
 		if err != nil {
 			return fmt.Errorf("lock: %w", err)
 		}
@@ -140,6 +140,13 @@ var appPackCmd = &cobra.Command{
 		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Wrote %s (%d bytes, sha256 %s)\n", output, len(data), hex.EncodeToString(sum[:]))
 		return nil
 	},
+}
+
+// packLockOptions are what pack builds each agent environment for. Classes
+// are always read, since their needs and catalog entries go into the
+// package: --no-licenses and --no-lock skip only reading licences.
+func packLockOptions(noLicenses, noLock bool) app.LockOptions {
+	return app.LockOptions{Licenses: !noLicenses && !noLock, Introspect: true}
 }
 
 var appInspectCmd = &cobra.Command{

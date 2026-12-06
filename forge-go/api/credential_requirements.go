@@ -60,11 +60,12 @@ func resolveGuildCredentialRequirements(
 	dependencyProfiles map[string][]string,
 	reg *registry.Registry,
 	profiles map[string]configuredDependencyProfile,
+	orgID string,
 ) ([]resolvedAgentCredentialRequirements, error) {
 	resolved := make([]resolvedAgentCredentialRequirements, 0, len(spec.Agents))
 	for index := range spec.Agents {
 		agent := &spec.Agents[index]
-		agentRequirements, err := resolveAgentCredentialRequirements(agent, dependencyProfiles[agent.ID], reg, profiles)
+		agentRequirements, err := resolveAgentCredentialRequirements(agent, dependencyProfiles[agent.ID], reg, profiles, orgID)
 		if err != nil {
 			return nil, fmt.Errorf("agent %q: %w", spec.Agents[index].Name, err)
 		}
@@ -80,7 +81,7 @@ func ResolveAgentCredentialRequirements(agent *protocol.AgentSpec, dependencyPro
 	if err != nil {
 		return protocol.CredentialRequirements{}, err
 	}
-	resolved, err := resolveAgentCredentialRequirements(agent, dependencyProfiles, reg, profiles)
+	resolved, err := resolveAgentCredentialRequirements(agent, dependencyProfiles, reg, profiles, orgID)
 	if err != nil {
 		return protocol.CredentialRequirements{}, err
 	}
@@ -127,11 +128,12 @@ func resolveAgentCredentialRequirements(
 	dependencyProfiles []string,
 	reg *registry.Registry,
 	profiles map[string]configuredDependencyProfile,
+	orgID string,
 ) (resolvedAgentCredentialRequirements, error) {
 	if agent == nil {
 		return resolvedAgentCredentialRequirements{}, fmt.Errorf("agent is required")
 	}
-	entry, err := reg.LookupFor(agent.ClassName, agent.App())
+	entry, err := reg.LookupFor(agent.ClassName, agent.AppFor(orgID))
 	if err != nil {
 		return resolvedAgentCredentialRequirements{}, err
 	}

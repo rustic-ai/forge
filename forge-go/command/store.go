@@ -169,6 +169,7 @@ type pageTrust struct {
 type pageVersion struct {
 	Version          string            `json:"version"`
 	ReleasedAt       *time.Time        `json:"released_at,omitempty"`
+	UpdatedAt        *time.Time        `json:"updated_at,omitempty"`
 	Size             int64             `json:"size"`
 	SHA256           string            `json:"sha256"`
 	Download         string            `json:"download"`
@@ -196,6 +197,8 @@ type pageApp struct {
 	Listing         pageListing       `json:"listing"`
 	DescriptionHTML string            `json:"description_html,omitempty"`
 	Newest          string            `json:"newest"`
+	Created         string            `json:"created,omitempty"`
+	UpdatedAt       *time.Time        `json:"updated_at,omitempty"`
 	Trust           pageTrust         `json:"trust"`
 	Requirements    pageRequirements  `json:"requirements"`
 	Agents          []app.AgentAccess `json:"agents"`
@@ -206,17 +209,19 @@ type pageApp struct {
 }
 
 type siteCard struct {
-	AppID            string   `json:"app_id"`
-	Name             string   `json:"name"`
-	Tagline          string   `json:"tagline,omitempty"`
-	ShortDescription string   `json:"short_description,omitempty"`
-	Category         string   `json:"category,omitempty"`
-	Tags             []string `json:"tags"`
-	Icon             string   `json:"icon,omitempty"`
-	Page             string   `json:"page"`
-	Newest           string   `json:"newest"`
-	Publisher        string   `json:"publisher,omitempty"`
-	Trust            string   `json:"trust"`
+	AppID            string     `json:"app_id"`
+	Name             string     `json:"name"`
+	Tagline          string     `json:"tagline,omitempty"`
+	ShortDescription string     `json:"short_description,omitempty"`
+	Category         string     `json:"category,omitempty"`
+	Tags             []string   `json:"tags"`
+	Icon             string     `json:"icon,omitempty"`
+	Page             string     `json:"page"`
+	Newest           string     `json:"newest"`
+	Created          string     `json:"created,omitempty"`
+	UpdatedAt        *time.Time `json:"updated_at,omitempty"`
+	Publisher        string     `json:"publisher,omitempty"`
+	Trust            string     `json:"trust"`
 }
 
 type siteData struct {
@@ -378,7 +383,7 @@ func exportStore(ctx context.Context, opts storeExportOptions) error {
 		site.Apps = append(site.Apps, siteCard{
 			AppID: id, Name: page.Listing.Name, Tagline: page.Listing.Tagline, ShortDescription: page.Listing.ShortDescription,
 			Category: page.Listing.Category, Tags: page.Listing.Tags, Icon: page.Listing.Icon, Page: page.Page,
-			Newest: page.Newest, Publisher: page.Publisher, Trust: page.Trust.Status,
+			Newest: page.Newest, Created: page.Created, UpdatedAt: page.UpdatedAt, Publisher: page.Publisher, Trust: page.Trust.Status,
 		})
 		if page.Listing.Category != "" && !categories[page.Listing.Category] {
 			categories[page.Listing.Category] = true
@@ -520,6 +525,8 @@ func exportApp(w *siteWriter, config *appstore.Config, opts storeExportOptions, 
 		Versions:       []pageVersion{},
 		Exposure:       pkg.Manifest.Blueprint.Exposure,
 		StarterPrompts: nonNil(pkg.Manifest.Blueprint.StarterPrompts),
+		Created:        appCreated(versions),
+		UpdatedAt:      versionUpdated(newest),
 	}
 	if opts.Format == formatJekyll {
 		noLiquid := false
@@ -552,6 +559,7 @@ func exportApp(w *siteWriter, config *appstore.Config, opts storeExportOptions, 
 
 	entry := appstore.CatalogApp{
 		ID: id, Publisher: pkg.Manifest.Publisher, Page: page.Page, Versions: []appstore.CatalogVersion{},
+		Created: page.Created, UpdatedAt: page.UpdatedAt,
 		Listing: appstore.CatalogListing{
 			Name: page.Listing.Name, Tagline: listing.Tagline, ShortDescription: listing.ShortDescription,
 			Category: listing.Category, Tags: listing.Tags, Icon: icon,
@@ -584,18 +592,49 @@ func exportApp(w *siteWriter, config *appstore.Config, opts storeExportOptions, 
 		for _, need := range version.report.Requirements.OAuth {
 			requires.OAuth = append(requires.OAuth, valueOr(need.Label, need.Provider))
 		}
+		needs, err := version.pkg.ResolvedNeeds(opts.Host)
+		if err != nil {
+			return page, entry, fmt.Errorf("%s %s: read its needs: %w", manifest.ID, manifest.Version, err)
+		}
+		for _, need := range needs {
+			catalogNeed := appstore.CatalogNeed{Key: need.Key, Type: need.Type}
+			if len(need.Capabilities) > 0 {
+				catalogNeed.Capabilities = need.Capabilities
+			}
+			requires.Needs = append(requires.Needs, catalogNeed)
+		}
 		entry.Versions = append(entry.Versions, appstore.CatalogVersion{
 			Version: manifest.Version, URL: download, SHA256: version.sha256, Size: int64(len(version.src.data)),
-			ReleasedAt: version.src.releasedAt, Engines: engines, ReleaseNotes: manifest.Listing.ReleaseNotes,
+			ReleasedAt: version.src.releasedAt, UpdatedAt: manifest.UpdatedAt, Engines: engines, ReleaseNotes: manifest.Listing.ReleaseNotes,
 			Requires: requires, SignedBy: catalogSigners(version.trust), Yanked: yanked,
 		})
 		page.Versions = append(page.Versions, pageVersion{
-			Version: manifest.Version, ReleasedAt: version.src.releasedAt, Size: int64(len(version.src.data)),
+			Version: manifest.Version, ReleasedAt: version.src.releasedAt, UpdatedAt: manifest.UpdatedAt, Size: int64(len(version.src.data)),
 			SHA256: version.sha256, Download: download, Engines: engines,
 			ReleaseNotesHTML: markdownHTML(manifest.Listing.ReleaseNotes), Yanked: yanked, Trust: trustSummary(version.trust),
 		})
 	}
 	return page, entry, nil
+}
+
+// appCreated is the day an app was first made: the newest version's
+// created, else the newest older version's that has one (packages from
+// before the field have none).
+func appCreated(versions []*exportedVersion) string {
+	for _, version := range versions {
+		if created := version.pkg.Manifest.Created; created != nil {
+			return created.String()
+		}
+	}
+	return ""
+}
+
+// versionUpdated is when a version was packed, else when it was released.
+func versionUpdated(version *exportedVersion) *time.Time {
+	if version.pkg.Manifest.UpdatedAt != nil {
+		return version.pkg.Manifest.UpdatedAt
+	}
+	return version.src.releasedAt
 }
 
 func writePage(w *siteWriter, format string, page pageApp) error {

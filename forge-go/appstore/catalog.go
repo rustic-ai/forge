@@ -45,8 +45,12 @@ type CatalogApp struct {
 	Publisher string         `json:"publisher,omitempty"`
 	Listing   CatalogListing `json:"listing"`
 	// Page is the app's page on the store's website.
-	Page     string           `json:"page,omitempty"`
-	Versions []CatalogVersion `json:"versions"`
+	Page string `json:"page,omitempty"`
+	// Created is the day the app was first made (2026-03-10), from its
+	// packages; UpdatedAt is when its newest version was packed.
+	Created   string           `json:"created,omitempty"`
+	UpdatedAt *time.Time       `json:"updated_at,omitempty"`
+	Versions  []CatalogVersion `json:"versions"`
 }
 
 // CatalogListing is what a store card shows: the newest version's listing,
@@ -69,7 +73,9 @@ type CatalogVersion struct {
 	SHA256 string `json:"sha256"`
 	Size   int64  `json:"size"`
 
-	ReleasedAt   *time.Time        `json:"released_at,omitempty"`
+	ReleasedAt *time.Time `json:"released_at,omitempty"`
+	// UpdatedAt is when the version was packed (its manifest's updated_at).
+	UpdatedAt    *time.Time        `json:"updated_at,omitempty"`
 	Engines      map[string]string `json:"engines,omitempty"`
 	ReleaseNotes string            `json:"release_notes,omitempty"`
 	Requires     *CatalogRequires  `json:"requires,omitempty"`
@@ -80,10 +86,22 @@ type CatalogVersion struct {
 	Yanked *string `json:"yanked,omitempty"`
 }
 
-// CatalogRequires lists the keys and sign-ins a version needs, by label.
+// CatalogRequires lists the keys and sign-ins a version needs, by label,
+// and the dependencies its agents need.
 type CatalogRequires struct {
 	Secrets []string `json:"secrets"`
 	OAuth   []string `json:"oauth"`
+	// Needs lists each distinct need (key and type) across the version's
+	// agents, so a store can show which apps need each type.
+	Needs []CatalogNeed `json:"needs,omitempty"`
+}
+
+// CatalogNeed is a dependency an app version's agents need: its key, the
+// type it must provide and the capabilities the implementation must have.
+type CatalogNeed struct {
+	Key          string   `json:"key"`
+	Type         string   `json:"type"`
+	Capabilities []string `json:"capabilities,omitempty"`
 }
 
 // CatalogSigner is one signature on a package, as the exporter checked it.

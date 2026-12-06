@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/rustic-ai/forge/forge-go/protocol"
 	"github.com/rustic-ai/forge/forge-go/registry"
@@ -59,12 +60,19 @@ func ValidAppID(id string) bool { return appIDPattern.MatchString(id) }
 // Manifest describes an app. In a source folder it is rustic-app.yaml; in a
 // package it is manifest.json, with Requirements, Files and BuiltWith filled in.
 type Manifest struct {
-	Schema    int               `json:"schema"`
-	ID        string            `json:"id"`
-	Version   string            `json:"version"`
-	Publisher string            `json:"publisher,omitempty"`
-	License   string            `json:"license,omitempty"`
-	Listing   Listing           `json:"listing"`
+	Schema    int     `json:"schema"`
+	ID        string  `json:"id"`
+	Version   string  `json:"version"`
+	Publisher string  `json:"publisher,omitempty"`
+	License   string  `json:"license,omitempty"`
+	Listing   Listing `json:"listing"`
+	// Created is the day the app was first made, written once by its
+	// author in rustic-app.yaml (created: 2026-03-10) and kept by every
+	// version.
+	Created *Date `json:"created,omitempty"`
+	// UpdatedAt is when this version was packed: SOURCE_DATE_EPOCH, else
+	// the time of the build. Written by Build.
+	UpdatedAt *time.Time        `json:"updated_at,omitempty"`
 	Engines   map[string]string `json:"engines,omitempty"`
 	Blueprint BlueprintSection  `json:"blueprint"`
 	Contents  Contents          `json:"contents,omitempty"`
@@ -218,6 +226,9 @@ func (m *Manifest) Validate() error {
 	}
 	if strings.TrimSpace(m.Listing.Name) == "" {
 		problems = append(problems, "listing.name is required")
+	}
+	if m.Created != nil && m.UpdatedAt != nil && m.Created.After(*m.UpdatedAt) {
+		problems = append(problems, fmt.Sprintf("created (%s) is after updated_at (%s)", m.Created, m.UpdatedAt.Format(time.RFC3339)))
 	}
 	for engine, constraint := range m.Engines {
 		switch engine {

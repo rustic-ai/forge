@@ -62,9 +62,6 @@ func NewGormStore(driverName, dsn string) (Store, error) {
 		}
 	}
 
-	if err := migrateDependencyKeys(db); err != nil {
-		return nil, fmt.Errorf("failed to key dependency tables by organization: %w", err)
-	}
 	// AutoMigrate the schema
 	if err := db.AutoMigrate(
 		&GuildModel{}, &GuildRelaunchModel{}, &AgentModel{}, &GuildRoutes{},
@@ -86,6 +83,9 @@ func NewGormStore(driverName, dsn string) (Store, error) {
 	}
 	if err := runSchemaParityMigrations(db); err != nil {
 		return nil, fmt.Errorf("failed to run schema parity migrations: %w", err)
+	}
+	if err := deleteStaleCatalogAgents(db); err != nil {
+		return nil, fmt.Errorf("failed to remove app classes from the global agent catalog: %w", err)
 	}
 	if err := stripManagerGuildSpecCopies(db); err != nil {
 		return nil, fmt.Errorf("failed to strip guild spec copies from guild manager rows: %w", err)

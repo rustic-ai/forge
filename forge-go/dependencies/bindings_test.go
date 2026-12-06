@@ -271,3 +271,71 @@ func newTestStore(t *testing.T) store.Store {
 	}
 	return db
 }
+
+func TestResolveSkipsOptionalResolverNeedsNothingBinds(t *testing.T) {
+	splitter := testProfile("splitter", "ai.rustic.splitter", "t.Splitter", "split==1",
+		ImplementationNeed{Key: "embeddings", Type: "t.Embeddings", Optional: true})
+	splitter.DisplayName = "Text splitter"
+	embeddings := testProfile("bge", "ai.rustic.embed", "t.Embeddings", "embed==1")
+	need := registry.Need{Key: "textsplitter", Type: "t.Splitter", Scopes: []string{registry.ScopeGuild}}
+
+	res, err := Resolve(testCatalog([]*Profile{splitter, embeddings}, orgBinding("textsplitter", "t.Splitter", "splitter")),
+		Input{Agents: []AgentInput{agentInput("a", need)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Unbound) != 0 || len(res.Bound) != 1 {
+		t.Fatalf("an unbound optional need blocked or bound: %+v", res)
+	}
+
+	res, err = Resolve(testCatalog([]*Profile{splitter, embeddings},
+		orgBinding("textsplitter", "t.Splitter", "splitter"), orgBinding("embeddings", "t.Embeddings", "bge")),
+		Input{Agents: []AgentInput{agentInput("a", need)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Bound) != 2 || res.Bound[1].ProfileID != "bge" || res.Bound[1].Via != "splitter" {
+		t.Fatalf("a bound optional need isn't injected: %+v", res.Bound)
+	}
+	if pkgs := res.PackagesByAgent()["a"]; strings.Join(pkgs, ",") != "embed==1,split==1" {
+		t.Fatalf("packages = %v", pkgs)
+	}
+}
+
+func TestResolveReportsOneUnboundNeedForEveryoneThatNeedsTheKey(t *testing.T) {
+	store := testProfile("chroma", "ai.rustic.chroma", "t.Store", "", ImplementationNeed{Key: "embeddings", Type: "t.Embeddings"})
+	store.DisplayName = "Chroma Vector Store"
+	other := testProfile("other", "ai.rustic.other", "t.Other", "", ImplementationNeed{Key: "embeddings", Type: "t.Embeddings"})
+	catalog := testCatalog([]*Profile{store, other},
+		orgBinding("vectorstore", "t.Store", "chroma"), orgBinding("other", "t.Other", "other"))
+	res, err := Resolve(catalog, Input{Agents: []AgentInput{
+		agentInput("a", registry.Need{Key: "vectorstore", Type: "t.Store", Scopes: []string{registry.ScopeAgent}},
+			registry.Need{Key: "other", Type: "t.Other", Scopes: []string{registry.ScopeAgent}}),
+		agentInput("b", registry.Need{Key: "embeddings", Type: "t.Embeddings", Scopes: []string{registry.ScopeAgent}}),
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Unbound) != 1 {
+		t.Fatalf("one key is one unbound need: %+v", res.Unbound)
+	}
+	unbound := res.Unbound[0]
+	if strings.Join(unbound.Via, ",") != "chroma,other" || strings.Join(unbound.ViaNames, ",") != "Chroma Vector Store,other" ||
+		strings.Join(unbound.AgentIDs, ",") != "a,b" {
+		t.Fatalf("unbound = %+v", unbound)
+	}
+	if !unbound.BoundOnce() || !unbound.NeededVia("chroma") || unbound.NeededVia("b") {
+		t.Fatalf("a need a resolver injects is bound once, not at launch: %+v", unbound)
+	}
+	if err := res.Error(); err == nil || !strings.Contains(err.Error(), "for profiles chroma, other") {
+		t.Fatalf("error = %v", err)
+	}
+}
+
+func TestValidateAcceptsOptionalNeeds(t *testing.T) {
+	impl := Implementation{ID: "ai.rustic.splitter", Version: "1.0.0", DisplayName: "Splitter", ClassName: "x.Resolver",
+		ProvidedType: "t.Splitter", Needs: []ImplementationNeed{{Key: "embeddings", Type: "t.Embeddings", Optional: true}}}
+	if err := impl.Validate(); err != nil {
+		t.Fatal(err)
+	}
+}

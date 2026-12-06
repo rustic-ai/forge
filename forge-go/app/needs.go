@@ -108,3 +108,31 @@ func sortedNeedOwners(s NeedStatements) []string {
 	sort.Strings(owners)
 	return owners
 }
+
+// ResolvedNeeds lists the needs of the package's blueprint agents, by key
+// and type: each agent's class needs, from the package's registry entry (a
+// platform class's from host, when given), with its plugin needs from the
+// manifest's agent_needs.
+func (p *Package) ResolvedNeeds(host *Host) ([]registry.NeedUse, error) {
+	entries, err := p.RegistryEntries()
+	if err != nil {
+		return nil, err
+	}
+	byClass := map[string]registry.AgentRegistryEntry{}
+	for _, entry := range entries {
+		byClass[entry.ClassName] = entry
+	}
+	var agents []registry.AgentNeedList
+	for _, agent := range specAgents(p.Blueprint.Spec) {
+		entry, ok := byClass[agent.className]
+		if !ok && host != nil {
+			entry = host.Registry[agent.className]
+		}
+		needs, err := registry.MergeNeeds(entry.Needs, p.Manifest.AgentNeeds[agent.name])
+		if err != nil {
+			return nil, fmt.Errorf("agent %s: %w", agent.name, err)
+		}
+		agents = append(agents, registry.AgentNeedList{AgentName: agent.name, Needs: needs})
+	}
+	return registry.GroupNeeds(agents), nil
+}

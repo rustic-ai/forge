@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -21,12 +22,14 @@ import (
 
 // The fit check builds (or reuses) the environment of every locked agent a
 // binding or profile change would serve, so an admin learns at configuration
-// time that a resolver package conflicts with an app's lock. It is bounded:
-// only the organization's installed app versions the change affects, a few
-// builds at a time, and fitCheckTimeout in all. Builds go on after a timeout,
-// so trying again reuses them.
+// time that a resolver package conflicts with an app's lock. It runs within
+// the request and is bounded: only the organization's installed app versions
+// the change affects, a few builds at a time, and fitCheckTimeout in all, so
+// the answer comes within common HTTP timeouts. When time runs out the
+// request is answered 504 with the conflicts found so far and nothing is
+// saved; builds go on after a timeout, so trying again reuses them.
 var (
-	fitCheckTimeout  = 5 * time.Minute
+	fitCheckTimeout  = 60 * time.Second
 	fitCheckParallel = 2
 )
 
@@ -145,6 +148,44 @@ func (s *Server) fitJobs(catalog *dependencies.Catalog, profileID, appID string)
 	return out, nil
 }
 
+// installInput reads what an installed app version's needs are resolved
+// from, for catalog's organization: its blueprint's agents with their needs,
+// typed as launch types them, and each agent's resolved registry entry by
+// agent id. An agent whose class the app doesn't define is left out; launch
+// reports it, as it refuses a need nothing gives a type (an error here).
+func (s *Server) installInput(reg *registry.Registry, catalog *dependencies.Catalog, install *store.OrgAppInstall) (dependencies.Input, *protocol.GuildSpec, map[string]*registry.AgentRegistryEntry, error) {
+	appRef := protocol.AppRef{ID: install.Install.AppID, Version: install.Install.Version}
+	spec, err := s.blueprintAgents(install.BlueprintID, appRef)
+	if err != nil {
+		return dependencies.Input{}, nil, nil, err
+	}
+	appNeeds := guild.LoadAppNeeds(s.store, &appRef)
+	input := dependencies.Input{App: &appRef, GuildExplicit: spec.DependencyMap, Preferred: appNeeds.Preferred}
+	entries := map[string]*registry.AgentRegistryEntry{}
+	for i := range spec.Agents {
+		agent := &spec.Agents[i]
+		// As the organization's chats of the app run it: with its overrides.
+		entry, err := reg.LookupFor(agent.ClassName, agent.AppFor(catalog.OrgID))
+		if err != nil {
+			continue
+		}
+		needs, err := guild.AgentNeeds(entry, agent, appNeeds)
+		if err != nil {
+			return dependencies.Input{}, nil, nil, err
+		}
+		entries[agent.ID] = entry
+		input.Agents = append(input.Agents, dependencies.AgentInput{
+			ID: agent.ID, Name: agent.Name, ClassName: agent.ClassName, Needs: needs,
+			Explicit: agent.DependencyMap, LaunchProfiles: map[string]string{},
+		})
+	}
+	// Untyped needs get their types as at launch (guild.BindingPlan).
+	if err := guild.TypeUntypedNeeds(catalog, &input); err != nil {
+		return dependencies.Input{}, nil, nil, err
+	}
+	return input, spec, entries, nil
+}
+
 // installFitJobs plans the fit check for one installed app version. A
 // version without locks has nothing to check.
 func (s *Server) installFitJobs(reg *registry.Registry, catalog *dependencies.Catalog, install *store.OrgAppInstall, profileID string) ([]fitJob, error) {
@@ -152,29 +193,12 @@ func (s *Server) installFitJobs(reg *registry.Registry, catalog *dependencies.Ca
 	if !ok || manifest.Locks == nil {
 		return nil, nil
 	}
-	appRef := protocol.AppRef{ID: install.Install.AppID, Version: install.Install.Version}
-	spec, err := s.blueprintAgents(install.BlueprintID, appRef)
+	input, spec, entries, err := s.installInput(reg, catalog, install)
 	if err != nil {
-		return nil, err
-	}
-	appNeeds := guild.LoadAppNeeds(s.store, &appRef)
-	input := dependencies.Input{App: &appRef, GuildExplicit: spec.DependencyMap, Preferred: appNeeds.Preferred}
-	entries := map[string]*registry.AgentRegistryEntry{}
-	for i := range spec.Agents {
-		agent := &spec.Agents[i]
-		entry, err := reg.LookupAgent(agent)
-		if err != nil {
-			continue // launch reports a class the app doesn't define
-		}
-		needs, err := guild.AgentNeeds(entry, agent, appNeeds)
-		if err != nil {
-			return nil, err
-		}
-		entries[agent.ID] = entry
-		input.Agents = append(input.Agents, dependencies.AgentInput{
-			ID: agent.ID, Name: agent.Name, ClassName: agent.ClassName, Needs: needs,
-			Explicit: agent.DependencyMap, LaunchProfiles: map[string]string{},
-		})
+		// Launch refuses this version's needs as they are; there is
+		// nothing a change could make fit.
+		slog.Warn("fit check skipped an installed app", "app", install.Install.AppID, "version", install.Install.Version, "error", err)
+		return nil, nil
 	}
 	plan, err := dependencies.Resolve(catalog, input)
 	if err != nil {
@@ -200,11 +224,69 @@ func (s *Server) installFitJobs(reg *registry.Registry, catalog *dependencies.Ca
 		}
 		lock.Resolvers = packages[agent.ID]
 		jobs = append(jobs, fitJob{
-			app: appRef, lock: *lock, requirements: registry.AgentRequirements(entry, nil),
+			app: *input.App, lock: *lock, requirements: registry.AgentRequirements(entry, nil),
 			overridden: entry.LockDropped, agents: []string{agent.Name},
 		})
 	}
 	return jobs, nil
+}
+
+// resolverNeedProblems says which needs of profileID's resolver no longer
+// bind for the organization's installed apps that use the profile, once
+// before becomes after (newlyUnbound, for needs via profileID).
+func (s *Server) resolverNeedProblems(before, after *dependencies.Catalog, profileID string) ([]string, error) {
+	return s.newlyUnbound(before, after, "", func(need dependencies.UnboundNeed) bool { return need.NeededVia(profileID) })
+}
+
+// newlyUnbound resolves the organization's installed app versions (appID's,
+// when not empty) under before and after, and says which needs keep is
+// given are left unbound under after that weren't under before. A
+// resolution that fails outright (a cycle) under after is a problem too. An
+// install whose needs can't be read is skipped: launch reports it.
+func (s *Server) newlyUnbound(before, after *dependencies.Catalog, appID string, keep func(dependencies.UnboundNeed) bool) ([]string, error) {
+	installs, err := s.store.ListOrgAppInstalls(after.OrgID, appID)
+	if err != nil {
+		return nil, err
+	}
+	if len(installs) == 0 {
+		return nil, nil
+	}
+	reg, err := s.agentRegistry()
+	if err != nil {
+		return nil, err
+	}
+	var problems []string
+	for i := range installs {
+		install := &installs[i]
+		label := install.Install.AppID + " " + install.Install.Version
+		input, _, _, err := s.installInput(reg, after, install)
+		if err != nil {
+			slog.Warn("binding check skipped an installed app", "app", install.Install.AppID, "version", install.Install.Version, "error", err)
+			continue
+		}
+		unboundBefore := map[string]bool{}
+		if plan, err := dependencies.Resolve(before, input); err == nil {
+			for _, need := range plan.Unbound {
+				unboundBefore[need.Need.Key+"\x00"+need.Need.Type] = true
+			}
+		}
+		plan, err := dependencies.Resolve(after, input)
+		if err != nil {
+			problems = append(problems, fmt.Sprintf("%s: %v", label, err))
+			continue
+		}
+		for _, need := range plan.Unbound {
+			if (keep != nil && !keep(need)) || unboundBefore[need.Need.Key+"\x00"+need.Need.Type] {
+				continue
+			}
+			problem := fmt.Sprintf("%s: %s (%s), needed by %s, has no binding", label, need.Need.Key, need.Need.Type, strings.Join(need.AgentNames, ", "))
+			if len(need.Reasons) > 0 {
+				problem += " (" + strings.Join(need.Reasons, "; ") + ")"
+			}
+			problems = append(problems, problem)
+		}
+	}
+	return problems, nil
 }
 
 // blueprintAgents reads the agents of the blueprint an organization launches
@@ -212,12 +294,63 @@ func (s *Server) installFitJobs(reg *registry.Registry, catalog *dependencies.Ca
 // additional dependencies and dependency maps. Templated values stay as they
 // are.
 func (s *Server) blueprintAgents(blueprintID string, appRef protocol.AppRef) (*protocol.GuildSpec, error) {
-	bp, err := s.store.GetBlueprint(blueprintID)
+	specs, err := s.installSpecs([]store.OrgAppInstall{{
+		Install: store.AppInstall{AppID: appRef.ID, Version: appRef.Version}, BlueprintID: blueprintID,
+	}})
 	if err != nil {
-		return nil, fmt.Errorf("read blueprint %s: %w", blueprintID, err)
+		return nil, err
 	}
-	spec := &protocol.GuildSpec{DependencyMap: dependencyMapOf(bp.Spec["dependency_map"])}
-	rawAgents, _ := bp.Spec["agents"].([]interface{})
+	spec, ok := specs[blueprintID]
+	if !ok {
+		return nil, fmt.Errorf("read blueprint %s: %w", blueprintID, store.ErrNotFound)
+	}
+	return spec, nil
+}
+
+// installSpecs reads the blueprint agents (blueprintAgents) of installed app
+// versions, by blueprint id, reading the blueprints not read before in one
+// query. An install's blueprint doesn't change, so each is kept. A blueprint
+// that doesn't exist is left out. Each caller gets its own copy.
+func (s *Server) installSpecs(installs []store.OrgAppInstall) (map[string]*protocol.GuildSpec, error) {
+	out := make(map[string]*protocol.GuildSpec, len(installs))
+	cacheKey := func(install *store.OrgAppInstall) string {
+		return install.BlueprintID + "\x00" + install.Install.AppID + "@" + install.Install.Version
+	}
+	var missing []string
+	for i := range installs {
+		if cached, ok := s.blueprintSpecs.Load(cacheKey(&installs[i])); ok {
+			out[installs[i].BlueprintID] = copyAgentsSpec(cached.(*protocol.GuildSpec))
+		} else if !slices.Contains(missing, installs[i].BlueprintID) {
+			missing = append(missing, installs[i].BlueprintID)
+		}
+	}
+	if len(missing) == 0 {
+		return out, nil
+	}
+	raw, err := s.store.GetBlueprintSpecs(missing)
+	if err != nil {
+		return nil, fmt.Errorf("read blueprints: %w", err)
+	}
+	for i := range installs {
+		install := &installs[i]
+		if _, done := out[install.BlueprintID]; done {
+			continue
+		}
+		bpSpec, ok := raw[install.BlueprintID]
+		if !ok {
+			continue
+		}
+		spec := agentsOfBlueprint(bpSpec, protocol.AppRef{ID: install.Install.AppID, Version: install.Install.Version})
+		s.blueprintSpecs.Store(cacheKey(install), spec)
+		out[install.BlueprintID] = copyAgentsSpec(spec)
+	}
+	return out, nil
+}
+
+// agentsOfBlueprint reads a blueprint spec's agents for blueprintAgents.
+func agentsOfBlueprint(bpSpec store.JSONB, appRef protocol.AppRef) *protocol.GuildSpec {
+	spec := &protocol.GuildSpec{DependencyMap: dependencyMapOf(bpSpec["dependency_map"])}
+	rawAgents, _ := bpSpec["agents"].([]interface{})
 	for index, raw := range rawAgents {
 		agent, _ := raw.(map[string]interface{})
 		name, _ := agent["name"].(string)
@@ -233,7 +366,29 @@ func (s *Server) blueprintAgents(blueprintID string, appRef protocol.AppRef) (*p
 			DependencyMap:          dependencyMapOf(agent["dependency_map"]),
 		})
 	}
-	return spec, nil
+	return spec
+}
+
+// copyAgentsSpec copies what agentsOfBlueprint fills in, so a caller can't
+// change the cached spec.
+func copyAgentsSpec(spec *protocol.GuildSpec) *protocol.GuildSpec {
+	out := &protocol.GuildSpec{DependencyMap: copyDependencyMap(spec.DependencyMap)}
+	for _, agent := range spec.Agents {
+		app := *agent.ForgeApp
+		agent.ForgeApp = &app
+		agent.AdditionalDependencies = append([]string{}, agent.AdditionalDependencies...)
+		agent.DependencyMap = copyDependencyMap(agent.DependencyMap)
+		out.Agents = append(out.Agents, agent)
+	}
+	return out
+}
+
+func copyDependencyMap(in map[string]protocol.DependencySpec) map[string]protocol.DependencySpec {
+	out := make(map[string]protocol.DependencySpec, len(in))
+	for key, dep := range in {
+		out[key] = dep
+	}
+	return out
 }
 
 func dependencyMapOf(value interface{}) map[string]protocol.DependencySpec {

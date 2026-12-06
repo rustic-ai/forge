@@ -124,7 +124,9 @@ func TestLookupForResolutionOrder(t *testing.T) {
 			{ID: "A", ClassName: "app.Agent", Runtime: RuntimeUVX, Package: "a-global"},
 			{ID: "G", ClassName: "global.Agent", Runtime: RuntimeUVX, Package: "g-1"},
 		},
-		Apps: map[string][]AgentRegistryEntry{"com.a": {{ID: "A", ClassName: "app.Agent", Runtime: RuntimeDocker, Image: "a:app"}}},
+		Orgs: map[string]map[string][]AgentRegistryEntry{
+			"org-a": {"com.a": {{ID: "A", ClassName: "app.Agent", Runtime: RuntimeDocker, Image: "a:app"}}},
+		},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -132,7 +134,7 @@ func TestLookupForResolutionOrder(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ref := &protocol.AppRef{ID: "com.a", Version: "1.0.0"}
+	ref := &protocol.AppRef{ID: "com.a", Version: "1.0.0", Org: "org-a"}
 	if entry, err := reg.LookupFor("rustic_ai.core.agents.P", ref); err != nil || entry.Package != "rusticai-core" {
 		t.Fatalf("platform: %+v %v", entry, err)
 	}
@@ -145,6 +147,13 @@ func TestLookupForResolutionOrder(t *testing.T) {
 	}
 	if entry, err := reg.LookupFor("app.Agent", &protocol.AppRef{ID: "com.b", Version: "1.0.0"}); err != nil || entry.Package != "a-global" {
 		t.Fatalf("global override for another app: %+v %v", entry, err)
+	}
+	// Another organization's chat of the same app doesn't run org-a's
+	// override, nor does a lookup that names no organization.
+	for _, other := range []*protocol.AppRef{{ID: "com.a", Version: "1.0.0", Org: "org-b"}, {ID: "com.a", Version: "1.0.0"}} {
+		if entry, err := reg.LookupFor("app.Agent", other); err != nil || entry.Package != "a-global" || entry.Override != "global" {
+			t.Fatalf("org %q ran another organization's override: %+v %v", other.Org, entry, err)
+		}
 	}
 	if entry, err := reg.LookupFor("global.Agent", ref); err != nil || entry.Override != "global" || entry.LockDropped {
 		t.Fatalf("an override with the same packages keeps the lock: %+v %v", entry, err)
@@ -161,12 +170,12 @@ func TestLookupSeesOverridesSavedAfterLoad(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ref := &protocol.AppRef{ID: "com.a", Version: "1.0.0"}
+	ref := &protocol.AppRef{ID: "com.a", Version: "1.0.0", Org: "org-a"}
 	if entry, err := reg.LookupFor("app.Agent", ref); err != nil || entry.Override != "" {
 		t.Fatalf("before the override: %+v %v", entry, err)
 	}
-	if err := WriteOverrides(OverridesPath(), Overrides{Apps: map[string][]AgentRegistryEntry{
-		"com.a": {{ID: "A", ClassName: "app.Agent", Runtime: RuntimeUVX, Package: "a-pinned"}},
+	if err := WriteOverrides(OverridesPath(), Overrides{Orgs: map[string]map[string][]AgentRegistryEntry{
+		"org-a": {"com.a": {{ID: "A", ClassName: "app.Agent", Runtime: RuntimeUVX, Package: "a-pinned"}}},
 	}}); err != nil {
 		t.Fatal(err)
 	}

@@ -106,6 +106,38 @@
             "items": {
               "type": "string"
             }
+          },
+          "needs": {
+            "type": "array",
+            "description": "Each distinct need (key and type) across the version's agents, so a store can show the apps that need each type.",
+            "items": {
+              "$ref": "#/components/schemas/AppStoreNeed"
+            }
+          }
+        }
+      },
+      "AppStoreNeed": {
+        "type": "object",
+        "title": "AppStoreNeed",
+        "description": "A dependency an app version's agents need.",
+        "required": [
+          "key",
+          "type"
+        ],
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string",
+            "description": "The type the bound implementation must provide."
+          },
+          "capabilities": {
+            "type": "array",
+            "description": "Capabilities the implementation must have, such as tools.",
+            "items": {
+              "type": "string"
+            }
           }
         }
       },
@@ -163,6 +195,11 @@
           "released_at": {
             "type": "string",
             "format": "date-time"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the version was packed."
           },
           "release_notes": {
             "type": "string"
@@ -235,6 +272,16 @@
             "type": "string",
             "description": "The app's page on the store's website."
           },
+          "created": {
+            "type": "string",
+            "format": "date",
+            "description": "The day the app was first made, such as 2026-03-10."
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the newest version was packed."
+          },
           "versions": {
             "type": "array",
             "items": {
@@ -262,6 +309,16 @@
           },
           "listing": {
             "$ref": "#/components/schemas/AppStoreListing"
+          },
+          "created": {
+            "type": "string",
+            "format": "date",
+            "description": "The day the app was first made, such as 2026-03-10, from the store the listing comes from."
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the newest version was packed."
           },
           "stores": {
             "type": "array",
@@ -430,6 +487,16 @@
           },
           "built_with": {
             "type": "string"
+          },
+          "created": {
+            "type": "string",
+            "format": "date",
+            "description": "The day the app was first made, such as 2026-03-10, from rustic-app.yaml."
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the package was built (SOURCE_DATE_EPOCH, when set)."
           },
           "locks": {
             "type": "object",
@@ -753,7 +820,8 @@
           "source",
           "installed_at",
           "listing",
-          "guild_count"
+          "guild_count",
+          "needs"
         ],
         "properties": {
           "app_id": {
@@ -799,6 +867,59 @@
           "yanked": {
             "type": "string",
             "description": "Why a store withdrew this version."
+          },
+          "needs": {
+            "type": "array",
+            "description": "The dependencies this version's agents need, by key and type, from its agent entries and manifest.",
+            "items": {
+              "$ref": "#/components/schemas/AppNeed"
+            }
+          }
+        }
+      },
+      "AppNeed": {
+        "type": "object",
+        "title": "AppNeed",
+        "description": "A dependency an installed app version's agents need, with the agents that need it.",
+        "required": [
+          "key",
+          "type",
+          "capabilities",
+          "scopes",
+          "shared",
+          "agent_names"
+        ],
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string",
+            "description": "The type the bound profile must provide."
+          },
+          "capabilities": {
+            "type": "array",
+            "description": "Capabilities the bound profile must have.",
+            "items": {
+              "type": "string"
+            }
+          },
+          "scopes": {
+            "type": "array",
+            "description": "The scopes the agents use it at: agent, guild or org.",
+            "items": {
+              "type": "string"
+            }
+          },
+          "shared": {
+            "type": "boolean",
+            "description": "Used at guild or organization scope somewhere, so it is bound once for every agent, at app or organization level."
+          },
+          "agent_names": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
           }
         }
       },
@@ -5345,7 +5466,7 @@
           },
           "shared": {
             "type": "boolean",
-            "description": "Bound once for the whole guild (guild or org scope)."
+            "description": "Bound once, for the app or the organization, never chosen at launch: used at guild or org scope, or injected by a resolver."
           },
           "agent_ids": {
             "type": "array",
@@ -5373,8 +5494,18 @@
             "description": "What the bound profile must be able to do; a profile lacking one doesn't satisfy the need."
           },
           "via": {
-            "type": "string",
-            "description": "The profile whose implementation needs it, for a need of a resolver rather than of an agent."
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The profiles whose implementations need it, beside the agents. One binding of the key serves them all."
+          },
+          "via_names": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The display names of the profiles in via."
           },
           "reasons": {
             "type": "array",
@@ -5648,6 +5779,84 @@
           }
         }
       },
+      "DependencyProfileListItem": {
+        "type": "object",
+        "title": "DependencyProfileListItem",
+        "description": "A profile in the organization's list, with how many chats and bindings use it.",
+        "required": [
+          "id",
+          "display_name",
+          "implementation_id",
+          "implementation_version",
+          "provided_type",
+          "capabilities",
+          "aliases",
+          "properties",
+          "requirements",
+          "updated_at",
+          "chat_count",
+          "binding_count"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "display_name": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "provider": {
+            "type": "string"
+          },
+          "implementation_id": {
+            "type": "string"
+          },
+          "implementation_version": {
+            "type": "string"
+          },
+          "provided_type": {
+            "type": "string"
+          },
+          "capabilities": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "aliases": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "properties": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "requirements": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "problem": {
+            "type": "string",
+            "description": "Why the profile can't be used, when it can't."
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "chat_count": {
+            "type": "integer",
+            "description": "Chats whose agents were launched with the profile or whose configuration offers it."
+          },
+          "binding_count": {
+            "type": "integer",
+            "description": "App and organization bindings that name the profile."
+          }
+        }
+      },
       "DependencyProfileUsage": {
         "type": "object",
         "title": "DependencyProfileUsage",
@@ -5903,6 +6112,10 @@
           },
           "type": {
             "type": "string"
+          },
+          "optional": {
+            "type": "boolean",
+            "description": "Injected when bound and skipped when not: the resolver works without it."
           }
         }
       }
@@ -5910,7 +6123,8 @@
   },
   "info": {
     "title": "Rustic AI API",
-    "version": "0.0.9"
+    "version": "0.0.9",
+    "description": "Dependency administration (the dependencies tag) is scoped to one organization: the one a front end vouches for in X-Forge-Effective-Org, and a request naming another is refused with 403. Outside local identity mode (FORGE_IDENTITY_MODE other than local), a request without the X-Forge-Effective-Org header a front end sets is refused with 403; in local identity mode, as Studio runs Forge, such a request is trusted with the organization it names. A host administrator, who may set global agent overrides and app overrides beyond an organization's approved access, exists only in local identity mode: a request without effective identity headers, or one for the local user and organization."
   },
   "openapi": "3.1.0",
   "paths": {
@@ -11574,7 +11788,7 @@
       "get": {
         "operationId": "listAgentOverrides",
         "summary": "List Agent Overrides",
-        "description": "The organization's app overrides and the global ones.",
+        "description": "The organization's app overrides and the global ones. With app_id, that app's overrides and the global overrides of classes it uses; global marks the latter. An app override applies to the organization's own chats of the app only, never to another organization's.",
         "tags": [
           "dependencies"
         ],
@@ -11587,6 +11801,15 @@
               "type": "string"
             },
             "description": "The organization. Defaults to Forge's local organization; a front end's X-Forge-Effective-Org wins, and naming another is refused."
+          },
+          {
+            "name": "app_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "An app the organization installed: list only the overrides that apply to it."
           }
         ],
         "responses": {
@@ -11602,13 +11825,24 @@
               }
             },
             "description": "Stored overrides"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "description": "app_id names an app the organization didn't install"
           }
         }
       },
       "put": {
         "operationId": "saveAgentOverride",
         "summary": "Save Agent Override",
-        "description": "Replaces an agent class's registry entry for one app the organization installed, or, for a host administrator only, for every app.",
+        "description": "Replaces an agent class's registry entry for one app the organization installed, in the organization's own chats of the app only, or, for a host administrator only, for every app. An app override whose access (runtime, executable and arguments, image, package and extra packages, network, filesystem) goes beyond what the organization approved for the app's installed versions also needs a host administrator. Several organizations may each override the same app's class. A host administrator exists only in local identity mode: a request without effective identity headers, or one for the local user and organization.",
         "tags": [
           "dependencies"
         ],
@@ -11644,17 +11878,6 @@
             },
             "description": "Override saved"
           },
-          "409": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "additionalProperties": true
-                }
-              }
-            },
-            "description": "Another organization overrides the same app's class"
-          },
           "422": {
             "content": {
               "application/json": {
@@ -11675,7 +11898,7 @@
                 }
               }
             },
-            "description": "Request from another site, or a global override by someone other than a host administrator"
+            "description": "Request from another site; a global override, or an app override beyond the organization's approved access, by someone other than a host administrator; or, outside local identity mode, no X-Forge-Effective-Org"
           }
         }
       },
@@ -11747,6 +11970,7 @@
       "get": {
         "operationId": "listDependencyBindings",
         "summary": "List Dependency Bindings",
+        "description": "The organization's bindings. Outside local identity mode (FORGE_IDENTITY_MODE other than local), a request without the X-Forge-Effective-Org header a front end sets is refused with 403; in local identity mode, as Studio runs Forge, such a request is trusted with the organization it names.",
         "tags": [
           "dependencies"
         ],
@@ -11783,6 +12007,28 @@
               }
             },
             "description": "The organization's bindings"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "description": "The request names another organization than X-Forge-Effective-Org, or, outside local identity mode, has no X-Forge-Effective-Org"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "description": "No organization"
           }
         }
       },
@@ -11832,7 +12078,7 @@
                 }
               }
             },
-            "description": "The profile's packages don't fit an installed app's locked agents"
+            "description": "The binding would leave a need of an installed app newly unbound (the profile lacks a capability the need wants), or the profile's packages don't fit an installed app's locked agents"
           },
           "504": {
             "content": {
@@ -11842,7 +12088,7 @@
                 }
               }
             },
-            "description": "The fit check didn't finish in time; retry"
+            "description": "The fit check didn't finish within 60 seconds; the body lists the conflicts found so far and nothing is saved. The environments keep building, so a retry reuses them"
           },
           "422": {
             "content": {
@@ -11864,7 +12110,7 @@
                 }
               }
             },
-            "description": "Request from another site"
+            "description": "Request from another site, or the request names another organization than X-Forge-Effective-Org, or, outside local identity mode, has none"
           }
         }
       },
@@ -12006,7 +12252,7 @@
                 }
               }
             },
-            "description": "The version provides another type than the profile's bindings, or its packages don't fit an installed app's locked agents"
+            "description": "The version provides another type than the profile's bindings, its capabilities or resolver needs leave a need of an installed app newly unbound, or its packages don't fit an installed app's locked agents"
           },
           "504": {
             "content": {
@@ -12016,7 +12262,7 @@
                 }
               }
             },
-            "description": "The fit check didn't finish in time; retry"
+            "description": "The fit check didn't finish within 60 seconds; the body lists the conflicts found so far and nothing is saved. The environments keep building, so a retry reuses them"
           },
           "404": {
             "content": {
@@ -12038,7 +12284,7 @@
                 }
               }
             },
-            "description": "The version is missing or doesn't fit the profile"
+            "description": "The version is missing or doesn't fit the profile, or the provider catalog refuses its OAuth requirements"
           },
           "403": {
             "content": {
@@ -12171,7 +12417,7 @@
                 }
               }
             },
-            "description": "The change would leave a binding with another type, or its packages don't fit an installed app's locked agents"
+            "description": "The change would leave a binding with another type, would leave a need of an installed app newly unbound (its capabilities or its resolver's needs changed), or its packages don't fit an installed app's locked agents"
           },
           "504": {
             "content": {
@@ -12181,7 +12427,7 @@
                 }
               }
             },
-            "description": "The fit check didn't finish in time; retry"
+            "description": "The fit check didn't finish within 60 seconds; the body lists the conflicts found so far and nothing is saved. The environments keep building, so a retry reuses them"
           },
           "422": {
             "content": {
@@ -12192,7 +12438,7 @@
                 }
               }
             },
-            "description": "The implementation is missing or the properties don't fit it"
+            "description": "The implementation is missing, the properties don't fit it, the capabilities aren't among the implementation's and its preset's, or the provider catalog refuses its OAuth requirements"
           },
           "403": {
             "content": {
@@ -12210,6 +12456,7 @@
       "delete": {
         "operationId": "deleteDependencyProfile",
         "summary": "Delete Dependency Profile",
+        "description": "Deletes a profile no chat uses. In one transaction, every binding that names it moves to rebind_to, or is deleted without it; a refusal changes nothing.",
         "tags": [
           "dependencies"
         ],
@@ -12230,11 +12477,41 @@
               "type": "string"
             },
             "description": "The organization. Defaults to Forge's local organization."
+          },
+          {
+            "name": "rebind_to",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Another profile of the organization, providing the same type, to move the profile's bindings to. Without it they are deleted."
           }
         ],
         "responses": {
           "204": {
-            "description": "Profile deleted"
+            "description": "Profile deleted, its bindings moved or deleted"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "description": "rebind_to names the profile itself, a profile that doesn't exist or can't be used, or one providing another type"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DependencyFitFailure"
+                }
+              }
+            },
+            "description": "The fit check of rebind_to didn't finish in time; retry"
           },
           "404": {
             "content": {
@@ -12255,7 +12532,7 @@
                 }
               }
             },
-            "description": "The profile is bound or a chat uses it; the body lists the uses"
+            "description": "A chat uses the profile; the body lists its uses. Also answered, with a DependencyFitFailure body, when rebind_to's packages don't fit the locked agents of an app the moved bindings serve"
           },
           "403": {
             "content": {
@@ -12296,12 +12573,12 @@
                 "schema": {
                   "type": "array",
                   "items": {
-                    "$ref": "#/components/schemas/DependencyProfile"
+                    "$ref": "#/components/schemas/DependencyProfileListItem"
                   }
                 }
               }
             },
-            "description": "The organization's profiles"
+            "description": "The organization's profiles, with how many chats and bindings use each"
           },
           "422": {
             "content": {
@@ -12321,6 +12598,7 @@
       "get": {
         "operationId": "listDependencyImplementations",
         "summary": "List Dependency Implementations",
+        "description": "The built-in implementations and those the organization added. Outside local identity mode (FORGE_IDENTITY_MODE other than local), a request without the X-Forge-Effective-Org header a front end sets is refused with 403; in local identity mode, as Studio runs Forge, such a request is trusted with the organization it names.",
         "tags": [
           "dependencies"
         ],
@@ -12357,6 +12635,28 @@
               }
             },
             "description": "Stored implementations"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "description": "The request names another organization than X-Forge-Effective-Org, or, outside local identity mode, has no X-Forge-Effective-Org"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "description": "No organization"
           }
         }
       },

@@ -62,7 +62,7 @@ func (s *Server) evaluateAgentRequirements(spec *protocol.GuildSpec, dependencyP
 		if !wanted[agent.ID] {
 			continue
 		}
-		agentRequirements, err := resolveAgentCredentialRequirements(agent, dependencyProfiles[agent.ID], reg, profiles)
+		agentRequirements, err := resolveAgentCredentialRequirements(agent, dependencyProfiles[agent.ID], reg, profiles, orgID)
 		if err != nil {
 			return LaunchPreflightResponse{}, err
 		}

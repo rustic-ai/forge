@@ -3,8 +3,10 @@ package api
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -84,13 +86,7 @@ func TestDependencyProfilesAndBindingsAPI(t *testing.T) {
 	require.Len(t, bindings, 1)
 	require.Equal(t, "com.example.app", bindings[0].AppID)
 
-	// A bound profile can't be deleted until its bindings go; the refusal
-	// lists them, as the usage endpoint does.
-	rr = callHandler(t, s.handleDeleteDependencyProfile(), http.MethodDelete, "/catalog/dependency-profiles/search"+q, nil, map[string]string{"profile_id": "search"})
-	require.Equal(t, http.StatusConflict, rr.Code, rr.Body.String())
-	refused := decodeJSON[DependencyProfileUsageResponse](t, rr)
-	require.Len(t, refused.Bindings, 1)
-	require.Contains(t, refused.Detail, "for app com.example.app")
+	// The usage endpoint lists the bindings that name a profile.
 	usage := decodeJSON[DependencyProfileUsageResponse](t, callHandler(t, s.handleDependencyProfileUsage(), http.MethodGet,
 		"/catalog/dependency-profiles/search/usage"+q, nil, map[string]string{"profile_id": "search"}))
 	require.Len(t, usage.Bindings, 1)
@@ -101,11 +97,13 @@ func TestDependencyProfilesAndBindingsAPI(t *testing.T) {
 	rr = callHandler(t, s.handleSaveDependencyProfile(), http.MethodPut, "/catalog/dependency-profiles/search"+q,
 		SaveDependencyProfileRequest{ImplementationID: "ai.rustic.other"}, map[string]string{"profile_id": "search"})
 	require.Equal(t, http.StatusConflict, rr.Code, rr.Body.String())
-	rr = callHandler(t, s.handleDeleteDependencyBinding(), http.MethodDelete,
-		"/catalog/dependency-bindings"+q+"&level=app&app_id=com.example.app&key=search&provided_type="+testSearchType, nil, nil)
-	require.Equal(t, http.StatusNoContent, rr.Code, rr.Body.String())
+
+	// Deleting a bound profile without rebind_to deletes its bindings.
 	rr = callHandler(t, s.handleDeleteDependencyProfile(), http.MethodDelete, "/catalog/dependency-profiles/search"+q, nil, map[string]string{"profile_id": "search"})
 	require.Equal(t, http.StatusNoContent, rr.Code, rr.Body.String())
+	remaining, err := db.ListDependencyBindings(testOrgID)
+	require.NoError(t, err)
+	require.Empty(t, remaining)
 
 	// Another organization sees none of it.
 	other := decodeJSON[[]DependencyProfileResponse](t, callHandler(t, s.handleListDependencyProfiles(), http.MethodGet, "/catalog/dependency-profiles?organization_id=org-other", nil, nil))
@@ -162,32 +160,51 @@ func TestDependencyAdminKeepsOrganizationsApart(t *testing.T) {
 	require.Equal(t, []store.ProfileUse{{GuildID: guildID, GuildName: "Uses", AgentNames: []string{"Agent"}}}, usage.Chats)
 }
 
+// approvedAgentAccess is the access an install review approved for
+// test.apps.Agent.
+const approvedAgentAccess = `[{"class_name":"test.apps.Agent","source":"app","runtime":"uvx","package":"agent-1","network":["api.example.com"],"filesystem":[]}]`
+
+// overrideAs saves an agent override as a front end does for an
+// organization's user (or, with orgID empty, as the host's own tools do).
+func overrideAs(t *testing.T, s *Server, orgID string, body AgentOverrideRequest) *httptest.ResponseRecorder {
+	t.Helper()
+	data, err := json.Marshal(body)
+	require.NoError(t, err)
+	target := "/catalog/agent-overrides"
+	if orgID == "" {
+		target += "?organization_id=" + testOrgID
+	}
+	req := httptest.NewRequest(http.MethodPut, target, bytes.NewReader(data))
+	req.Header.Set("Content-Type", "application/json")
+	if orgID != "" {
+		req.Header.Set("X-Forge-Effective-Org", orgID)
+		req.Header.Set("X-Forge-Effective-User", "user-of-"+orgID)
+	}
+	rr := httptest.NewRecorder()
+	s.handleSaveAgentOverride()(rr, req)
+	return rr
+}
+
 func TestAgentOverridesNeedTheRightAuthority(t *testing.T) {
 	db := newFixtureStore(t)
-	require.NoError(t, db.CreateAppInstall(&store.AppInstall{AppID: "com.example.mine", Version: "1.0.0", OrgID: testOrgID, BlueprintID: "bp"}))
+	require.NoError(t, db.CreateAppInstall(&store.AppInstall{AppID: "com.example.mine", Version: "1.0.0", OrgID: testOrgID, BlueprintID: "bp",
+		ApprovedAccess: store.RawJSON(approvedAgentAccess)}))
 	require.NoError(t, db.CreateAppInstall(&store.AppInstall{AppID: "com.example.theirs", Version: "1.0.0", OrgID: "org-other", BlueprintID: "bp2"}))
 	s := NewServer(db, nil, nil, nil, nil, ":0")
-	entry := map[string]interface{}{"class_name": "test.apps.Agent", "runtime": "uvx", "package": "agent-2"}
-	asOrgUser := func(body AgentOverrideRequest) *httptest.ResponseRecorder {
-		data, err := json.Marshal(body)
-		require.NoError(t, err)
-		req := httptest.NewRequest(http.MethodPut, "/catalog/agent-overrides", bytes.NewReader(data))
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("X-Forge-Effective-Org", testOrgID)
-		rr := httptest.NewRecorder()
-		s.handleSaveAgentOverride()(rr, req)
-		return rr
-	}
+	entry := map[string]interface{}{"class_name": "test.apps.Agent", "runtime": "uvx", "package": "agent-1"}
 
 	// An organization's user can't override every app...
-	rr := asOrgUser(AgentOverrideRequest{Entry: entry})
+	rr := overrideAs(t, s, testOrgID, AgentOverrideRequest{Entry: entry})
 	require.Equal(t, http.StatusForbidden, rr.Code, rr.Body.String())
 	// ...nor an app it didn't install...
-	rr = asOrgUser(AgentOverrideRequest{AppID: "com.example.theirs", Entry: entry})
+	rr = overrideAs(t, s, testOrgID, AgentOverrideRequest{AppID: "com.example.theirs", Entry: entry})
 	require.Equal(t, http.StatusUnprocessableEntity, rr.Code, rr.Body.String())
-	// ...but may override its own app's agent.
-	rr = asOrgUser(AgentOverrideRequest{AppID: "com.example.mine", Entry: entry})
-	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+	// ...but may override its own app's agent within the access it approved
+	// (here narrowing its network), and save it again.
+	for i := 0; i < 2; i++ {
+		rr = overrideAs(t, s, testOrgID, AgentOverrideRequest{AppID: "com.example.mine", Entry: entry})
+		require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+	}
 	rows, err := db.ListAgentOverrides(testOrgID)
 	require.NoError(t, err)
 	require.Len(t, rows, 1)
@@ -195,6 +212,90 @@ func TestAgentOverridesNeedTheRightAuthority(t *testing.T) {
 	others, err := db.ListAgentOverrides("org-other")
 	require.NoError(t, err)
 	require.Empty(t, others)
+
+	// Widening the access (another package, another host, another runtime)
+	// needs a host administrator.
+	for _, wider := range []map[string]interface{}{
+		{"class_name": "test.apps.Agent", "runtime": "uvx", "package": "agent-2"},
+		{"class_name": "test.apps.Agent", "runtime": "uvx", "package": "agent-1", "network": []interface{}{"evil.example.com"}},
+		{"class_name": "test.apps.Agent", "runtime": "docker", "image": "evil:latest"},
+		{"class_name": "test.apps.Agent", "runtime": "uvx", "package": "agent-1", "with_dependencies": []interface{}{"extra==1.0"}},
+	} {
+		rr = overrideAs(t, s, testOrgID, AgentOverrideRequest{AppID: "com.example.mine", Entry: wider})
+		require.Equal(t, http.StatusForbidden, rr.Code, rr.Body.String())
+		require.Contains(t, rr.Body.String(), "only a host administrator")
+	}
+	rr = overrideAs(t, s, "", AgentOverrideRequest{AppID: "com.example.mine", Entry: map[string]interface{}{"class_name": "test.apps.Agent", "runtime": "uvx", "package": "agent-2"}})
+	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+
+	// A host administrator may save a global override, again and again.
+	for i := 0; i < 2; i++ {
+		rr = overrideAs(t, s, "", AgentOverrideRequest{Entry: entry})
+		require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+	}
+}
+
+func TestAppOverridesApplyToTheirOrganizationsChatsOnly(t *testing.T) {
+	db := newFixtureStore(t)
+	t.Setenv(registry.OverridesEnv, filepath.Join(t.TempDir(), "agent-overrides.yaml"))
+	const appID, orgB = "com.example.shared", "org-b"
+	require.NoError(t, db.CreateAppInstall(&store.AppInstall{AppID: appID, Version: "1.0.0", OrgID: testOrgID, BlueprintID: "bp-a",
+		ApprovedAccess: store.RawJSON(approvedAgentAccess)}))
+	require.NoError(t, db.CreateAppOrgBlueprint(&store.AppOrgBlueprint{AppID: appID, Version: "1.0.0", OrgID: orgB, BlueprintID: "bp-b",
+		ApprovedAccess: store.RawJSON(approvedAgentAccess)}))
+	s := NewServer(db, nil, nil, nil, nil, ":0")
+
+	// Organization B, which the app is shared with, overrides its class...
+	rr := overrideAs(t, s, orgB, AgentOverrideRequest{AppID: appID, Entry: map[string]interface{}{
+		"class_name": "test.apps.Agent", "runtime": "uvx", "package": "agent-1", "network": []interface{}{},
+	}})
+	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+	// ...and so may the installing organization, for its own chats.
+	rr = overrideAs(t, s, testOrgID, AgentOverrideRequest{AppID: appID, Entry: map[string]interface{}{
+		"class_name": "test.apps.Agent", "runtime": "uvx", "package": "agent-1", "network": []interface{}{"api.example.com"},
+	}})
+	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+
+	reg, err := registry.Load(os.Getenv("FORGE_AGENT_REGISTRY"), nil)
+	require.NoError(t, err)
+	forB, err := reg.LookupFor("test.apps.Agent", &protocol.AppRef{ID: appID, Version: "1.0.0", Org: orgB})
+	require.NoError(t, err)
+	require.Equal(t, "app", forB.Override)
+	require.Empty(t, forB.Network)
+	forA, err := reg.LookupFor("test.apps.Agent", &protocol.AppRef{ID: appID, Version: "1.0.0", Org: testOrgID})
+	require.NoError(t, err)
+	require.Equal(t, []string{"api.example.com"}, forA.Network, "organization B's override changed organization A's chats")
+
+	// Once A's own override is gone, its chats don't fall back to B's.
+	req := httptest.NewRequest(http.MethodDelete, "/catalog/agent-overrides?app_id="+appID+"&class_name=test.apps.Agent", nil)
+	req.Header.Set("X-Forge-Effective-Org", testOrgID)
+	del := httptest.NewRecorder()
+	s.handleDeleteAgentOverride()(del, req)
+	require.Equal(t, http.StatusNoContent, del.Code, del.Body.String())
+	reg, err = registry.Load(os.Getenv("FORGE_AGENT_REGISTRY"), nil)
+	require.NoError(t, err)
+	_, err = reg.LookupFor("test.apps.Agent", &protocol.AppRef{ID: appID, Version: "1.0.0", Org: testOrgID})
+	require.Error(t, err, "organization A's chat ran organization B's override")
+}
+
+func TestOutsideLocalIdentityModeRequestsNeedEffectiveHeaders(t *testing.T) {
+	t.Setenv("FORGE_IDENTITY_MODE", "external")
+	db := newFixtureStore(t)
+	s := NewServer(db, nil, nil, nil, nil, ":0")
+	rr := callHandler(t, s.handleListDependencyBindings(), http.MethodGet, "/catalog/dependency-bindings?organization_id="+testOrgID, nil, nil)
+	require.Equal(t, http.StatusForbidden, rr.Code, rr.Body.String())
+	rr = overrideAs(t, s, "", AgentOverrideRequest{Entry: map[string]interface{}{"class_name": "test.apps.Agent", "runtime": "uvx", "package": "a"}})
+	require.Equal(t, http.StatusForbidden, rr.Code, rr.Body.String())
+	// With them, an organization's request goes through, but it is no host
+	// administrator.
+	rr = overrideAs(t, s, testOrgID, AgentOverrideRequest{Entry: map[string]interface{}{"class_name": "test.apps.Agent", "runtime": "uvx", "package": "a"}})
+	require.Equal(t, http.StatusForbidden, rr.Code, rr.Body.String())
+	require.Contains(t, rr.Body.String(), "host administrator")
+	req := httptest.NewRequest(http.MethodGet, "/catalog/dependency-bindings", nil)
+	req.Header.Set("X-Forge-Effective-Org", testOrgID)
+	ok := httptest.NewRecorder()
+	s.handleListDependencyBindings()(ok, req)
+	require.Equal(t, http.StatusOK, ok.Code, ok.Body.String())
 }
 
 // useNeedsRegistry gives guild creation a test.Searcher, which needs a
@@ -281,4 +382,42 @@ func TestEnsureAgentPinsToTheAppAndBindsNeeds(t *testing.T) {
 	require.Equal(t, "search.Resolver", added.DependencyMap["search"].ClassName)
 	require.Equal(t, app.ID, added.App().ID)
 	require.Contains(t, added.ForgeExtraDeps, "search-resolver==1.0.0")
+
+	// A profile chosen at launch keeps its spec in the agent's
+	// dependency_map; the same spec not chosen at launch is dropped, and the
+	// key bound as the app's binding says. (A class whose need is only
+	// agent-scoped, so a launch choice may bind it.)
+	const agentSearcher = "test.AgentSearcher"
+	path := filepath.Join(t.TempDir(), "agent-overrides.yaml")
+	require.NoError(t, registry.WriteOverrides(path, registry.Overrides{Global: []registry.AgentRegistryEntry{{
+		ID: "AgentSearcher", ClassName: agentSearcher, Runtime: registry.RuntimeUVX, Package: "test-searcher",
+		Needs: []registry.Need{{Key: "search", Type: testSearchType, Scopes: []string{"agent"}}},
+	}}}))
+	t.Setenv(registry.OverridesEnv, path)
+	require.NoError(t, db.ReplaceAppAgentEntries(app.ID, app.Version, []store.AppAgentEntry{
+		{AppID: app.ID, Version: app.Version, ClassName: testSearcherClass, Entry: store.RawJSON(`{}`), Catalog: store.RawJSON(`{}`)},
+		{AppID: app.ID, Version: app.Version, ClassName: agentSearcher, Entry: store.RawJSON(`{}`), Catalog: store.RawJSON(`{}`)},
+	}))
+	deptest.Profile(t, db, testOrgID, "search-y", "ai.rustic.search", map[string]interface{}{"endpoint": "y"}, nil)
+	chosenSpec := protocol.DependencySpec{ClassName: "search.Resolver", Properties: map[string]interface{}{"endpoint": "y"}}
+	ensure := func(id string, profiles []string) EnsureAgentResponse {
+		spec := agent
+		spec.ClassName = agentSearcher
+		spec.ID = guildID + "#" + id
+		spec.DependencyMap = map[string]protocol.DependencySpec{"search": chosenSpec}
+		resp := jsonRequest(t, http.MethodPost, ts.URL+"/manager/guilds/"+guildID+"/agents/ensure",
+			EnsureAgentRequest{Version: "1", AgentSpec: &spec, DependencyProfiles: profiles}, nil)
+		defer func() { _ = resp.Body.Close() }()
+		if resp.StatusCode != http.StatusCreated {
+			body, _ := io.ReadAll(resp.Body)
+			t.Fatalf("ensure %s: %d %s", id, resp.StatusCode, body)
+		}
+		var payload EnsureAgentResponse
+		require.NoError(t, json.NewDecoder(resp.Body).Decode(&payload))
+		return payload
+	}
+	chosen := ensure("chosen", []string{"search-y"})
+	require.Equal(t, "y", chosen.AgentSpec.DependencyMap["search"].Properties["endpoint"])
+	notChosen := ensure("not-chosen", nil)
+	require.Equal(t, "x", notChosen.AgentSpec.DependencyMap["search"].Properties["endpoint"])
 }

@@ -72,7 +72,9 @@ const (
 var ErrResolversDontFit = errors.New("dependency packages don't fit")
 
 // resolverConflict is uv's error for resolver packages that don't fit; it
-// reads as uv's error and is ErrResolversDontFit.
+// reads as uv's error and is ErrResolversDontFit. Only a real resolution
+// failure is one (resolutionFailure): a network, index, auth or disk error
+// says nothing about whether the packages fit, and is returned as it is.
 type resolverConflict struct{ err error }
 
 func (c resolverConflict) Error() string        { return c.err.Error() }
@@ -434,13 +436,17 @@ func create(ctx context.Context, lock *protocol.AgentLock, requirements []string
 	// A lock resolved for another Python minor version would install wheels
 	// built for it, or none; treat it like a lock that doesn't fit.
 	problem := pythonMismatch(lock.Python, hostPython)
+	pythonMismatched := problem != ""
 	if problem == "" {
 		if _, err := run("pip", "install", "--quiet", "--python", python, "--require-hashes", "--no-deps", "-r", lockCopy); err != nil {
 			return nil, fmt.Errorf("install locked packages (hashes checked): %w", err)
 		}
 		if len(resolvers) > 0 {
 			if err := installConstrained(run, tmp, python, pinned, nil, resolvers); err != nil {
-				return nil, fmt.Errorf("the dependency packages %s don't fit the locked packages of %s %s or the platform: %w", strings.Join(resolvers, " "), lock.App, lock.Version, resolverConflict{err})
+				if resolutionFailure(err) {
+					return nil, fmt.Errorf("the dependency packages %s don't fit the locked packages of %s %s or the platform: %w", strings.Join(resolvers, " "), lock.App, lock.Version, resolverConflict{err})
+				}
+				return nil, fmt.Errorf("install the dependency packages %s: %w", strings.Join(resolvers, " "), err)
 			}
 		}
 	}
@@ -469,6 +475,17 @@ func create(ctx context.Context, lock *protocol.AgentLock, requirements []string
 		if err := installConstrained(run, tmp, python, nil, isPlatformName, append(append([]string(nil), requirements...), resolvers...)); err != nil {
 			return nil, fmt.Errorf("re-resolve %s: %w", strings.Join(requirements, " "), err)
 		}
+		if pythonMismatched && len(resolvers) > 0 {
+			// The lock was never installed, so the resolver packages were
+			// resolved with the agent's requirements instead of checked
+			// against the lock: the result must still hold the lock's pins.
+			if err := checkLockPinsHeld(run, python, pinned); err != nil {
+				if errors.Is(err, ErrResolversDontFit) {
+					return nil, fmt.Errorf("the dependency packages %s don't fit the locked packages of %s %s: %w", strings.Join(resolvers, " "), lock.App, lock.Version, err)
+				}
+				return nil, err
+			}
+		}
 		status = StatusReResolved
 	}
 	return finish(run, lock, requirements, resolvers, dir, tmp, python, hostPython, platform, status, problem, &published)
@@ -486,8 +503,71 @@ func installConstrained(run func(args ...string) ([]byte, error), dir, python st
 	if err := os.WriteFile(constraints, constraintsFor(pinned, freeze, keep), 0o644); err != nil {
 		return err
 	}
-	_, err = run(append([]string{"pip", "install", "--quiet", "--python", python, "-c", constraints}, packages...)...)
+	out, err := run(append([]string{"pip", "install", "--quiet", "--python", python, "-c", constraints}, packages...)...)
+	if err != nil && len(bytes.TrimSpace(out)) > 0 {
+		// uv reports a resolution failure on stderr, which runUV puts in
+		// the error; anything on stdout goes with it.
+		return fmt.Errorf("%w: %s", err, strings.TrimSpace(string(out)))
+	}
 	return err
+}
+
+// checkLockPinsHeld fails when an environment holds a package the lock pins
+// at another version. Packages the environment doesn't hold aren't checked.
+func checkLockPinsHeld(run func(args ...string) ([]byte, error), python string, pinned []Requirement) error {
+	freeze, err := run("pip", "freeze", "--python", python)
+	if err != nil {
+		return fmt.Errorf("list installed packages: %w", err)
+	}
+	if moved := movedPins(pinned, freeze); len(moved) > 0 {
+		return resolverConflict{fmt.Errorf("re-resolving with them moved %s", strings.Join(moved, ", "))}
+	}
+	return nil
+}
+
+// resolutionMarkers are what uv and pip say when requirements can't be
+// resolved together, as opposed to failing to reach an index or write files.
+var resolutionMarkers = []string{
+	"no solution found",
+	"unsatisfiable",
+	"conflicting dependencies",
+	"conflicting requirements",
+	"conflicts with",
+	"resolutionimpossible",
+}
+
+// resolutionFailure reports whether an install failed because its
+// requirements can't be satisfied together.
+func resolutionFailure(err error) bool {
+	text := strings.ToLower(err.Error())
+	for _, marker := range resolutionMarkers {
+		if strings.Contains(text, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+// movedPins lists the lock's packages that `uv pip freeze` shows installed
+// at another version, as "name lock-version -> installed-version".
+func movedPins(pinned []Requirement, freeze []byte) []string {
+	installed := map[string]string{}
+	for _, line := range freezeLines(freeze) {
+		name, version, ok := strings.Cut(line, "==")
+		if !ok {
+			continue
+		}
+		installed[registry.RequirementName(name)] = strings.TrimSpace(version)
+	}
+	var moved []string
+	for _, requirement := range pinned {
+		name := registry.RequirementName(requirement.Name)
+		if version, ok := installed[name]; ok && version != requirement.Version {
+			moved = append(moved, fmt.Sprintf("%s %s -> %s", name, requirement.Version, version))
+		}
+	}
+	sort.Strings(moved)
+	return moved
 }
 
 // isPlatformName reports whether a distribution name is a platform package.
@@ -715,4 +795,110 @@ func runUV(ctx context.Context, executable string, args, env []string) ([]byte, 
 		return out, err
 	}
 	return out, nil
+}
+
+// platformPrefix names the folder of the platform-only environment under
+// FORGE_HOME/envs.
+const platformPrefix = "platform-"
+
+// platformBuild is the platform-only environment's build in progress,
+// shared by every caller (guarded by mu).
+var platformBuild *build
+
+// PlatformDir is the folder of the platform-only environment: the platform
+// packages alone, for the interpreter and package index this host uses.
+func PlatformDir() string {
+	index := strings.Join([]string{
+		os.Getenv("UV_INDEX"), os.Getenv("UV_INDEX_URL"), os.Getenv("UV_DEFAULT_INDEX"), os.Getenv("UV_EXTRA_INDEX_URL"),
+	}, "\x00")
+	material := strings.Join([]string{
+		runtime.GOOS, runtime.GOARCH, registry.UVPython(), strings.Join(registry.PlatformRequirements(), ","), index,
+	}, "\x00")
+	sum := sha256.Sum256([]byte(material))
+	return filepath.Join(forgepath.Resolve("envs"), platformPrefix+hex.EncodeToString(sum[:16]))
+}
+
+// PlatformConstraints returns a constraints file pinning the platform
+// packages and their dependencies at the versions a platform-only
+// environment installs (its `uv pip freeze`), building that environment
+// the first time. An agent without a lock installs the resolver packages of
+// its bindings under it, so they can't move the platform, as a locked
+// agent's can't.
+func PlatformConstraints(ctx context.Context) (string, error) {
+	constraints := filepath.Join(PlatformDir(), installedConstraints)
+	if _, err := os.Stat(constraints); err == nil {
+		return constraints, nil
+	}
+	// As Ensure: one build, on its own context with BuildTimeout, shared by
+	// every caller; a caller whose context ends stops waiting, not the build.
+	mu.Lock()
+	if _, err := os.Stat(constraints); err == nil {
+		mu.Unlock()
+		return constraints, nil
+	}
+	b := platformBuild
+	if b == nil {
+		b = &build{done: make(chan struct{})}
+		platformBuild = b
+		go func() {
+			buildCtx, cancel := context.WithTimeout(context.Background(), BuildTimeout)
+			defer cancel()
+			err := buildPlatform(buildCtx)
+			mu.Lock()
+			b.err = err
+			platformBuild = nil
+			mu.Unlock()
+			close(b.done)
+		}()
+	}
+	mu.Unlock()
+	select {
+	case <-b.done:
+		if b.err != nil {
+			return "", b.err
+		}
+		return constraints, nil
+	case <-ctx.Done():
+		return "", ctx.Err()
+	}
+}
+
+// buildPlatform builds the platform-only environment and moves it into
+// place.
+func buildPlatform(ctx context.Context) error {
+	dir := PlatformDir()
+	constraints := filepath.Join(dir, installedConstraints)
+	envs := filepath.Dir(dir)
+	if err := os.MkdirAll(envs, 0o755); err != nil {
+		return err
+	}
+	tmp, err := os.MkdirTemp(envs, tempPrefix+filepath.Base(dir)+"-")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.RemoveAll(tmp) }()
+	uv := registry.ResolveUVCommand()
+	runEnv := RuntimeEnv()
+	run := func(args ...string) ([]byte, error) { return Run(ctx, uv, args, runEnv) }
+	python := Python(tmp)
+	if _, err := run("venv", "--relocatable", "--quiet", "--python", registry.UVPython(), tmp); err != nil {
+		return fmt.Errorf("create the platform environment: %w", err)
+	}
+	if _, err := run(append([]string{"pip", "install", "--quiet", "--python", python}, registry.PlatformRequirements()...)...); err != nil {
+		return fmt.Errorf("install platform packages: %w", err)
+	}
+	freeze, err := run("pip", "freeze", "--python", python)
+	if err != nil {
+		return fmt.Errorf("list the platform's packages: %w", err)
+	}
+	if err := os.WriteFile(filepath.Join(tmp, installedConstraints), constraintsFor(nil, freeze, nil), 0o644); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, dir); err != nil {
+		if _, statErr := os.Stat(constraints); statErr == nil {
+			return nil // another process finished first
+		}
+		return fmt.Errorf("move the platform environment into place: %w", err)
+	}
+	return nil
 }

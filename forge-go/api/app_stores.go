@@ -69,9 +69,11 @@ type AppStoreRef struct {
 
 // StoreAppVersion is one version of an app in a store.
 type StoreAppVersion struct {
-	Version      string                    `json:"version"`
-	Size         int64                     `json:"size"`
-	ReleasedAt   *time.Time                `json:"released_at,omitempty"`
+	Version    string     `json:"version"`
+	Size       int64      `json:"size"`
+	ReleasedAt *time.Time `json:"released_at,omitempty"`
+	// UpdatedAt is when the version was packed.
+	UpdatedAt    *time.Time                `json:"updated_at,omitempty"`
 	ReleaseNotes string                    `json:"release_notes,omitempty"`
 	Requires     *appstore.CatalogRequires `json:"requires,omitempty"`
 	SignedBy     []appstore.CatalogSigner  `json:"signed_by"`
@@ -85,8 +87,12 @@ type StoreAppListing struct {
 	Store     AppStoreRef `json:"store"`
 	Publisher string      `json:"publisher,omitempty"`
 	// Page is the app's page on the store's website.
-	Page     string            `json:"page,omitempty"`
-	Versions []StoreAppVersion `json:"versions"`
+	Page string `json:"page,omitempty"`
+	// Created is the day the app was first made (2026-03-10); UpdatedAt is
+	// when the store's newest version was packed.
+	Created   string            `json:"created,omitempty"`
+	UpdatedAt *time.Time        `json:"updated_at,omitempty"`
+	Versions  []StoreAppVersion `json:"versions"`
 	// Newest is the newest version this Forge can install, if any.
 	Newest string `json:"newest,omitempty"`
 }
@@ -97,7 +103,10 @@ type StoreApp struct {
 	// Listing comes from the store with the newest version. Icon is a Forge
 	// URL that proxies the store's icon.
 	Listing appstore.CatalogListing `json:"listing"`
-	Stores  []StoreAppListing       `json:"stores"`
+	// Created and UpdatedAt come from the same store as Listing.
+	Created   string            `json:"created,omitempty"`
+	UpdatedAt *time.Time        `json:"updated_at,omitempty"`
+	Stores    []StoreAppListing `json:"stores"`
 	// Newest is the newest installable version across stores and the store
 	// that offers it.
 	Newest      string `json:"newest,omitempty"`
@@ -291,8 +300,14 @@ func storeHost(raw string) string {
 	return raw
 }
 
+// firstFetchWait is how long the request that adds an organization's
+// default stores waits for their first fetch. Without it the first listing
+// is empty: Studio's first run shows "no apps" and never asks again.
+const firstFetchWait = 10 * time.Second
+
 // ensureDefaultStores adds the default stores an organization has no row
-// for (removed rows count) and fetches them in the background.
+// for (removed rows count) and fetches them, waiting up to firstFetchWait
+// for those it added; a slower fetch finishes in the background.
 func (s *Server) ensureDefaultStores(orgID string) {
 	defaults := s.appStores().defaults
 	if len(defaults) == 0 {
@@ -307,6 +322,15 @@ func (s *Server) ensureDefaultStores(orgID string) {
 	for _, row := range rows {
 		have[row.URL] = true
 	}
+	var fetches sync.WaitGroup
+	defer func() {
+		done := make(chan struct{})
+		go func() { fetches.Wait(); close(done) }()
+		select {
+		case <-done:
+		case <-time.After(firstFetchWait):
+		}
+	}()
 	for _, storeURL := range defaults {
 		if have[storeURL] {
 			continue
@@ -318,7 +342,9 @@ func (s *Server) ensureDefaultStores(orgID string) {
 			}
 			continue
 		}
+		fetches.Add(1)
 		go func(source store.AppStoreSource) {
+			defer fetches.Done()
 			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 			defer cancel()
 			if err := s.fetchAppStore(ctx, source); err != nil {
@@ -536,7 +562,7 @@ func storeVersions(entry appstore.CatalogApp) []StoreAppVersion {
 			signedBy = []appstore.CatalogSigner{}
 		}
 		versions = append(versions, StoreAppVersion{
-			Version: v.Version, Size: v.Size, ReleasedAt: v.ReleasedAt, ReleaseNotes: v.ReleaseNotes,
+			Version: v.Version, Size: v.Size, ReleasedAt: v.ReleasedAt, UpdatedAt: v.UpdatedAt, ReleaseNotes: v.ReleaseNotes,
 			Requires: v.Requires, SignedBy: signedBy, Yanked: v.Yanked, Compatible: err == nil && compatible,
 		})
 	}
@@ -617,7 +643,8 @@ func (s *Server) handleListStoreApps() http.HandlerFunc {
 					apps[entry.ID] = item
 					order = append(order, entry.ID)
 				}
-				listing := StoreAppListing{Store: parsed.ref(), Publisher: entry.Publisher, Page: entry.Page, Versions: storeVersions(entry)}
+				listing := StoreAppListing{Store: parsed.ref(), Publisher: entry.Publisher, Page: entry.Page,
+					Created: entry.Created, UpdatedAt: entry.UpdatedAt, Versions: storeVersions(entry)}
 				newest := entry.Newest(version.Version)
 				if newest != nil {
 					listing.Newest = newest.Version
@@ -626,6 +653,7 @@ func (s *Server) handleListStoreApps() http.HandlerFunc {
 				// version (the first store when none is installable).
 				if item.Listing.Name == "" || (newest != nil && (item.Newest == "" || app.CompareVersions(newest.Version, item.Newest) > 0)) {
 					item.Listing = entry.Listing
+					item.Created, item.UpdatedAt = entry.Created, entry.UpdatedAt
 					if entry.Listing.Icon != "" {
 						item.Listing.Icon = storeIconPath(parsed.source.ID, entry.ID)
 					}

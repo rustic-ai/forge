@@ -17,8 +17,10 @@ import (
 // prepareAddedAgent readies an agent the guild manager adds to a running
 // guild: it pins the agent to the guild's app version and that version's
 // lock for its class, refuses a class the app doesn't define, and binds the
-// agent's needs (launch profiles, then app, then organization defaults). It
-// returns the profiles bound to the agent, which its credentials follow.
+// agent's needs (launch profiles, then app, then organization defaults). Of
+// the caller's dependency_map it keeps only the specs of profiles chosen at
+// launch (guild.AgentBindingPlan). It returns the profiles bound to the
+// agent, which its credentials follow.
 func (s *Server) prepareAddedAgent(guildModel *store.GuildModel, agent *protocol.AgentSpec, launchProfiles []string) ([]string, int, error) {
 	if status, err := s.pinAddedAgent(guildModel, agent); err != nil {
 		return nil, status, err
@@ -40,8 +42,8 @@ func (s *Server) prepareAddedAgent(guildModel *store.GuildModel, agent *protocol
 
 // pinAddedAgent sets an added agent's app and lock from the guild's app
 // record, never from the caller: the caller's forge_app and forge_lock are
-// refused when they say something else. A non-platform class must be one
-// the app version defines.
+// refused when they say something else, and its forge_extra_deps are
+// dropped. A non-platform class must be one the app version defines.
 func (s *Server) pinAddedAgent(guildModel *store.GuildModel, agent *protocol.AgentSpec) (int, error) {
 	appRef := guildAppRef(guildModel, agent.ID)
 	var lock *protocol.AgentLock
@@ -56,7 +58,7 @@ func (s *Server) pinAddedAgent(guildModel *store.GuildModel, agent *protocol.Age
 			lock = appLockFor(install, agent.Name, agent.ClassName)
 		}
 	}
-	if agent.ForgeApp != nil && (appRef == nil || *agent.ForgeApp != *appRef) {
+	if agent.ForgeApp != nil && (appRef == nil || !agent.ForgeApp.SameVersion(appRef)) {
 		return http.StatusUnprocessableEntity, fmt.Errorf("agent %s names app %s %s, but the guild runs %s", agent.Name, agent.ForgeApp.ID, agent.ForgeApp.Version, describeAppRef(appRef))
 	}
 	if agent.ForgeLock != nil && !reflect.DeepEqual(withoutResolvers(agent.ForgeLock), withoutResolvers(lock)) {
@@ -64,9 +66,13 @@ func (s *Server) pinAddedAgent(guildModel *store.GuildModel, agent *protocol.Age
 	}
 	agent.ForgeApp, agent.ForgeLock = nil, lock
 	if appRef != nil {
-		ref := *appRef
+		ref := protocol.AppRef{ID: appRef.ID, Version: appRef.Version}
 		agent.ForgeApp = &ref
 	}
+	// Extra packages are Forge's to add (the agent's resolver packages,
+	// from its bindings), never the caller's: they would install code the
+	// app's approved access doesn't list.
+	agent.ForgeExtraDeps = []string{}
 	return http.StatusOK, nil
 }
 

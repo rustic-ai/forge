@@ -89,12 +89,55 @@ func BindingPlanWith(catalog *dependencies.Catalog, spec *protocol.GuildSpec, db
 		}
 		input.Agents = append(input.Agents, agentInput)
 	}
+	if err := TypeUntypedNeeds(catalog, &input); err != nil {
+		return nil, err
+	}
 	return dependencies.Resolve(catalog, input)
+}
+
+// TypeUntypedNeeds gives each untyped need (an additional_dependencies key
+// the app's manifest doesn't list) the type of what binds it explicitly: the
+// profile chosen for it at launch, or the spec the agent's or the guild's
+// dependency_map already holds for its key. A need nothing gives a type is
+// refused: Forge can't choose a binding for it.
+func TypeUntypedNeeds(catalog *dependencies.Catalog, input *dependencies.Input) error {
+	var problems []string
+	for i := range input.Agents {
+		agent := &input.Agents[i]
+		for j := range agent.Needs {
+			need := &agent.Needs[j]
+			if need.Type != "" {
+				continue
+			}
+			if profileID, ok := agent.LaunchProfiles[need.Key]; ok {
+				if profile := catalog.Profiles[profileID]; profile != nil {
+					need.Type = profile.ProvidedType
+					continue
+				}
+			}
+			if spec, ok := agent.Explicit[need.Key]; ok {
+				need.Type = spec.ProvidedType
+				continue
+			}
+			if spec, ok := input.GuildExplicit[need.Key]; ok {
+				need.Type = spec.ProvidedType
+				continue
+			}
+			problems = append(problems, fmt.Sprintf("agent %q lists %q in additional_dependencies, but its app doesn't say what type it is", agent.Name, need.Key))
+		}
+	}
+	if len(problems) > 0 {
+		return fmt.Errorf("%s; state the type in the app's rustic-app.yaml needs: and pack it again, or bind the key at launch", strings.Join(problems, "; "))
+	}
+	return nil
 }
 
 // AgentBindingPlan resolves the needs of one agent added to a running guild.
 // launchProfiles are the profiles chosen for it; guildMap is the guild's
-// dependency_map, whose keys count as bound.
+// dependency_map, whose keys count as bound. The agent's dependency_map
+// comes from the caller, so only the entries that are a launch profile's
+// spec are kept (the launch-profile rule of bindingInput); the others are
+// dropped, and their keys bound as any need is.
 func AgentBindingPlan(agent *protocol.AgentSpec, guildSpec *protocol.GuildSpec, db store.Store, orgID string, launchProfiles []string) (*dependencies.Resolution, error) {
 	reg, err := LoadRegistry()
 	if err != nil {
@@ -104,19 +147,29 @@ func AgentBindingPlan(agent *protocol.AgentSpec, guildSpec *protocol.GuildSpec, 
 	if err != nil {
 		return nil, fmt.Errorf("load dependency profiles: %w", err)
 	}
+	for key, dep := range agent.DependencyMap {
+		if matchingProfile(dep, launchProfiles, catalog) == "" {
+			delete(agent.DependencyMap, key)
+		}
+	}
 	app := agent.App()
 	appNeeds := LoadAppNeeds(db, app)
 	agentInput, err := bindingInput(reg, catalog, agent, appNeeds, launchProfiles)
 	if err != nil {
 		return nil, err
 	}
-	return dependencies.Resolve(catalog, dependencies.Input{
+	input := dependencies.Input{
 		App: app, Agents: []dependencies.AgentInput{agentInput}, GuildExplicit: guildSpec.DependencyMap, Preferred: appNeeds.Preferred,
-	})
+	}
+	if err := TypeUntypedNeeds(catalog, &input); err != nil {
+		return nil, err
+	}
+	return dependencies.Resolve(catalog, input)
 }
 
 func bindingInput(reg *registry.Registry, catalog *dependencies.Catalog, agent *protocol.AgentSpec, appNeeds AppNeeds, launchProfiles []string) (dependencies.AgentInput, error) {
-	entry, err := reg.LookupAgent(agent)
+	// As the organization's chat runs the class: with its overrides.
+	entry, err := reg.LookupFor(agent.ClassName, agent.AppFor(catalog.OrgID))
 	if err != nil {
 		return dependencies.AgentInput{}, fmt.Errorf("agent %q: %w", agentLabel(agent), err)
 	}

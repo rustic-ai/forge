@@ -320,6 +320,8 @@ func StartServer(ctx context.Context, cfg *ServerConfig) error {
 			if req.AgentSpec.ForgeApp == nil {
 				req.AgentSpec.ForgeApp = guild.AppRefForAgent(gm.Properties, agentID)
 			}
+			// The guild's organization runs it: its app overrides apply.
+			req.AgentSpec.SetAppOrg(gm.OrganizationID)
 		}
 
 		resolvedRequirements, err := api.ResolveAgentCredentialRequirements(&req.AgentSpec, req.DependencyProfiles, credentialRegistry, db, gm.OrganizationID)

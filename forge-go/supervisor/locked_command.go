@@ -10,13 +10,28 @@ import (
 	"github.com/rustic-ai/forge/forge-go/registry"
 )
 
+// platformConstraints returns the constraints file pinning the platform's
+// installed packages. Tests replace it.
+var platformConstraints = lockedenv.PlatformConstraints
+
 // resolveAgentCommand returns the command that runs an agent on the host.
 // An agent locked by its app package runs from its locked environment,
 // built here if the dependency prewarmer hasn't built it already; any other
-// uvx agent resolves its packages through uvx as before.
+// uvx agent resolves its packages through uvx. One with extra packages (the
+// resolver packages of its bindings among them) resolves under the
+// platform's installed versions, so they can't move the platform, as for a
+// locked agent.
 func resolveAgentCommand(ctx context.Context, entry *registry.AgentRegistryEntry, agentSpec *protocol.AgentSpec) ([]string, error) {
 	if agentSpec.ForgeLock == nil || entry.Runtime != registry.RuntimeUVX {
-		return registry.ResolveCommand(entry, agentSpec.ForgeExtraDeps), nil
+		cmd := registry.ResolveCommand(entry, agentSpec.ForgeExtraDeps)
+		if entry.Runtime != registry.RuntimeUVX || len(agentSpec.ForgeExtraDeps) == 0 {
+			return cmd, nil
+		}
+		constraints, err := platformConstraints(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("pin the platform packages for %s's extra packages: %w", agentSpec.ID, err)
+		}
+		return append([]string{cmd[0], "--constraints", constraints}, cmd[1:]...), nil
 	}
 	ensure := lockedenv.Ensure
 	if entry.LockDropped {

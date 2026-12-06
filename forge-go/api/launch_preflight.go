@@ -52,7 +52,9 @@ type LaunchDependencyNeed struct {
 	// Capabilities are what the bound profile must be able to do (a model
 	// that calls tools); a profile lacking one doesn't satisfy the need.
 	Capabilities []string `json:"capabilities"`
-	// Shared needs (guild or org scope) are bound once for the whole guild.
+	// Shared needs are bound once, for the app or the organization, never
+	// chosen at launch: those used at guild or org scope, and those a
+	// resolver injects.
 	Shared     bool     `json:"shared"`
 	AgentIDs   []string `json:"agent_ids"`
 	AgentNames []string `json:"agent_names"`
@@ -61,9 +63,10 @@ type LaunchDependencyNeed struct {
 	AppID string `json:"app_id,omitempty"`
 	// PreferredImplementation is the app's hint, offered first.
 	PreferredImplementation string `json:"preferred_implementation,omitempty"`
-	// Via names the profile whose implementation needs it, for a need of a
-	// resolver rather than of an agent.
-	Via string `json:"via,omitempty"`
+	// Via lists the profiles whose implementations need it, beside the
+	// agents; ViaNames are their display names. One binding serves all.
+	Via      []string `json:"via"`
+	ViaNames []string `json:"via_names"`
 	// Reasons say why bindings that exist for the key don't satisfy it (the
 	// profile provides another type or lacks a capability).
 	Reasons []string `json:"reasons,omitempty"`
@@ -112,7 +115,7 @@ func (s *Server) evaluateRequirements(spec *protocol.GuildSpec, dependencyProfil
 	for id, profile := range depCatalog.Profiles {
 		profiles[id] = configuredFromProfile(profile)
 	}
-	resolved, err := resolveGuildCredentialRequirements(spec, withBound, reg, profiles)
+	resolved, err := resolveGuildCredentialRequirements(spec, withBound, reg, profiles, orgID)
 	if err != nil {
 		return LaunchPreflightResponse{}, err
 	}
@@ -145,9 +148,10 @@ func addDependencyRequirements(response *LaunchPreflightResponse, plan *dependen
 		}
 		dependency := &LaunchDependencyNeed{
 			Key: need.Key, ProvidedType: need.Type, Scopes: append([]string{}, need.Scopes...),
-			Capabilities: append([]string{}, need.Capabilities...), Shared: need.Shared(),
+			Capabilities: append([]string{}, need.Capabilities...), Shared: unbound.BoundOnce(),
 			AgentIDs: append([]string{}, unbound.AgentIDs...), AgentNames: append([]string{}, unbound.AgentNames...),
-			PreferredImplementation: unbound.PreferredImplementation, Via: unbound.Via,
+			PreferredImplementation: unbound.PreferredImplementation,
+			Via:                     append([]string{}, unbound.Via...), ViaNames: append([]string{}, unbound.ViaNames...),
 			Reasons: append([]string(nil), unbound.Reasons...),
 		}
 		if app != nil {
@@ -162,7 +166,7 @@ func addDependencyRequirements(response *LaunchPreflightResponse, plan *dependen
 			sources = append(sources, source)
 		}
 		response.Requirements = append(response.Requirements, LaunchRequirement{
-			ID:   opaqueRequirementID("dependency", need.Key+"\x00"+need.Type+"\x00"+unbound.Via),
+			ID:   opaqueRequirementID("dependency", need.Key+"\x00"+need.Type),
 			Kind: "dependency", Label: label, Status: "missing", Scopes: []string{}, Sources: sources,
 			Action:     &LaunchRequirementAction{Kind: "bind_dependency", Method: http.MethodPut, Href: bindDependencyHref},
 			Dependency: dependency,

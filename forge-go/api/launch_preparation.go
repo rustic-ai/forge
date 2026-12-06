@@ -206,7 +206,7 @@ func (s *Server) createPreparationRecord(blueprintID string, req LaunchGuildFrom
 			}
 			return nil, false, &launchPreparationSetupError{code: "prepared_node_unavailable", err: scheduleErr}
 		}
-		entry, lookupErr := reg.LookupFor(agentSpec.ClassName, agentSpec.App())
+		entry, lookupErr := reg.LookupFor(agentSpec.ClassName, agentSpec.AppFor(req.OrgID))
 		if lookupErr != nil {
 			scheduler.GlobalNodeRegistry.DeallocateCapacity(nodeID, scheduler.RequestedCapacity(agentSpec))
 			for _, value := range agents {

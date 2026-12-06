@@ -1,13 +1,16 @@
 package api
 
 import (
+	"archive/zip"
 	"bytes"
 	"encoding/json"
+	"io"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/rustic-ai/forge/forge-go/app"
@@ -454,4 +457,108 @@ func TestExportCatalogBlueprint(t *testing.T) {
 	if rr := env.do(http.MethodGet, "/catalog/blueprints/missing/export"); rr.Code != http.StatusNotFound {
 		t.Fatalf("missing blueprint export: %d", rr.Code)
 	}
+}
+
+func TestTwoAppsWithDifferentEntriesForOneClassEachRunTheirOwn(t *testing.T) {
+	env := newAppTestEnv(t, emptyHostRegistry)
+	first := buildTestApp(t, testAppOptions{id: "com.example.first", pkg: "echo-first==1.0.0"})
+	second := buildTestApp(t, testAppOptions{id: "com.example.second", pkg: "echo-second==2.0.0"})
+	for _, pkg := range []*app.Package{first, second} {
+		if rr := env.upload(t, "/catalog/apps", pkg, installFields); rr.Code != http.StatusCreated {
+			t.Fatalf("install %s: %d %s", pkg.Manifest.ID, rr.Code, rr.Body.String())
+		}
+	}
+	reg, err := registry.Load("", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for id, want := range map[string]string{"com.example.first": "echo-first==1.0.0", "com.example.second": "echo-second==2.0.0"} {
+		ref := &protocol.AppRef{ID: id, Version: "1.0.0"}
+		entry, err := reg.LookupAgent(&protocol.AgentSpec{ClassName: testAppAgentClass, ForgeApp: ref})
+		if err != nil {
+			t.Fatalf("%s: %v", id, err)
+		}
+		if entry.Package != want || entry.SourceApp != id+"@1.0.0" {
+			t.Fatalf("%s runs %+v, want its own entry (%s)", id, entry, want)
+		}
+		command := strings.Join(registry.ResolveCommand(entry, nil), " ")
+		if !strings.Contains(command, "--with "+want) {
+			t.Fatalf("%s's command %q doesn't install its own package", id, command)
+		}
+		row, err := env.db.GetAppAgentEntry(id, "1.0.0", testAppAgentClass)
+		if err != nil || !strings.Contains(string(row.Entry), want) {
+			t.Fatalf("%s's catalog entry: %+v %v", id, row, err)
+		}
+	}
+}
+
+func TestAppInstallRefusesSchemaOnePackages(t *testing.T) {
+	env := newAppTestEnv(t, emptyHostRegistry)
+	data, err := buildTestApp(t, testAppOptions{}).Pack()
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := schemaOnePackage(t, data)
+	for _, path := range []string{"/catalog/apps/inspect", "/catalog/apps"} {
+		var body bytes.Buffer
+		writer := multipart.NewWriter(&body)
+		part, _ := writer.CreateFormFile("file", "com.example.echo-1.0.0.rustic")
+		_, _ = part.Write(old)
+		for k, v := range installFields {
+			_ = writer.WriteField(k, v)
+		}
+		_ = writer.Close()
+		req := httptest.NewRequest(http.MethodPost, path, &body)
+		req.Header.Set("Content-Type", writer.FormDataContentType())
+		rr := httptest.NewRecorder()
+		env.mux.ServeHTTP(rr, req)
+		if rr.Code != http.StatusUnprocessableEntity || !strings.Contains(rr.Body.String(), "schema 1") {
+			t.Fatalf("%s: %d %s", path, rr.Code, rr.Body.String())
+		}
+	}
+	if installs, _ := env.db.ListAppInstalls(); len(installs) != 0 {
+		t.Fatalf("a schema 1 package was installed: %+v", installs)
+	}
+}
+
+// schemaOnePackage rewrites a package's manifest to schema 1, as packages
+// built before schema 2 have it.
+func schemaOnePackage(t *testing.T, data []byte) []byte {
+	t.Helper()
+	reader, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	writer := zip.NewWriter(&buf)
+	for _, file := range reader.File {
+		rc, err := file.Open()
+		if err != nil {
+			t.Fatal(err)
+		}
+		content, err := io.ReadAll(rc)
+		_ = rc.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if file.Name == app.ManifestFile {
+			var manifest map[string]interface{}
+			if err := json.Unmarshal(content, &manifest); err != nil {
+				t.Fatal(err)
+			}
+			manifest["schema"] = 1
+			if content, err = json.MarshalIndent(manifest, "", "  "); err != nil {
+				t.Fatal(err)
+			}
+		}
+		w, err := writer.Create(file.Name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = w.Write(content)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
 }

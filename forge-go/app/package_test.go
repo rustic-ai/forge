@@ -3,10 +3,13 @@ package app
 import (
 	"archive/zip"
 	"bytes"
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/rustic-ai/forge/forge-go/registry"
 )
@@ -33,6 +36,8 @@ func buildTemplate(t *testing.T, dir string) *Package {
 }
 
 func TestTemplateBuildsAndPacksDeterministically(t *testing.T) {
+	// The update time is the build's; SOURCE_DATE_EPOCH fixes it.
+	t.Setenv(SourceDateEpoch, "1900000000")
 	dir := initTemplate(t)
 	first, err := buildTemplate(t, dir).Pack()
 	if err != nil {
@@ -52,6 +57,12 @@ func TestTemplateBuildsAndPacksDeterministically(t *testing.T) {
 	}
 	if pkg.Manifest.ID != "com.example.starter" || pkg.Manifest.Listing.Name != "Starter" {
 		t.Fatalf("unexpected manifest: %+v", pkg.Manifest)
+	}
+	if pkg.Manifest.UpdatedAt == nil || pkg.Manifest.UpdatedAt.Unix() != 1900000000 {
+		t.Fatalf("updated_at = %v, want SOURCE_DATE_EPOCH", pkg.Manifest.UpdatedAt)
+	}
+	if pkg.Manifest.Created == nil || pkg.Manifest.Created.String() != time.Now().UTC().Format(DateLayout) {
+		t.Fatalf("created = %v, want the day the template was made", pkg.Manifest.Created)
 	}
 	if !strings.HasPrefix(pkg.Blueprint.Icon, "data:image/svg+xml;base64,") {
 		t.Fatalf("icon is not a data URI: %.40s", pkg.Blueprint.Icon)
@@ -289,5 +300,87 @@ func TestVersionsAndRanges(t *testing.T) {
 	}
 	if CompareVersions("1.0.0-alpha", "1.0.0") >= 0 || CompareVersions("1.10.0", "1.9.0") <= 0 {
 		t.Error("CompareVersions orders wrongly")
+	}
+}
+
+func TestSchemaOnePackagesAreRefused(t *testing.T) {
+	data, err := buildTemplate(t, initTemplate(t)).Pack()
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := rezip(t, data, func(name string, content []byte) (string, []byte) {
+		if name == ManifestFile {
+			return name, bytes.Replace(content, []byte(`"schema": 2`), []byte(`"schema": 1`), 1)
+		}
+		return name, content
+	})
+	if bytes.Equal(old, data) {
+		t.Fatal("the manifest wasn't rewritten")
+	}
+	// Reading a package, as inspect, install and store export do.
+	if _, err := Read(old); err == nil || !strings.Contains(err.Error(), "schema 1") {
+		t.Fatalf("Read: err = %v", err)
+	}
+	// Reading an unpacked one, as the checks of an installed app do.
+	dir := t.TempDir()
+	reader, err := zip.NewReader(bytes.NewReader(old), int64(len(old)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range reader.File {
+		rc, _ := file.Open()
+		var content bytes.Buffer
+		_, _ = content.ReadFrom(rc)
+		_ = rc.Close()
+		target := filepath.Join(dir, filepath.FromSlash(file.Name))
+		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(target, content.Bytes(), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := ReadDir(dir); err == nil || !strings.Contains(err.Error(), "schema 1") {
+		t.Fatalf("ReadDir: err = %v", err)
+	}
+}
+
+func TestCreatedReadsADateAndRefusesTimesOfDay(t *testing.T) {
+	for _, raw := range []string{`"2026-03-10"`, `"2026-03-10T00:00:00Z"`} {
+		var d Date
+		if err := json.Unmarshal([]byte(raw), &d); err != nil || d.String() != "2026-03-10" {
+			t.Fatalf("%s: %v, %v", raw, d, err)
+		}
+		out, _ := json.Marshal(d)
+		if string(out) != `"2026-03-10"` {
+			t.Fatalf("%s written as %s", raw, out)
+		}
+	}
+	for _, raw := range []string{`"2026-03-10T09:30:00Z"`, `"March 10"`, `20260310`} {
+		var d Date
+		if err := json.Unmarshal([]byte(raw), &d); err == nil {
+			t.Fatalf("%s was read as %v", raw, d)
+		}
+	}
+}
+
+func TestBuildRefusesACreationDateAfterTheBuild(t *testing.T) {
+	t.Setenv(SourceDateEpoch, "1767225600") // 2026-01-01
+	dir := initTemplate(t)
+	path := filepath.Join(dir, SourceManifestFile)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	created := regexp.MustCompile(`(?m)^created: .*$`)
+	if err := os.WriteFile(path, created.ReplaceAll(data, []byte("created: 2026-03-10")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := Build(dir, nil); err == nil || !strings.Contains(err.Error(), "is after the time of this build") {
+		t.Fatalf("err = %v", err)
+	}
+	t.Setenv(SourceDateEpoch, "not a number")
+	if _, _, err := Build(dir, nil); err == nil || !strings.Contains(err.Error(), SourceDateEpoch) {
+		t.Fatalf("err = %v", err)
 	}
 }

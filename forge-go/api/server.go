@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/gin-gonic/gin"
 	"github.com/rustic-ai/forge/forge-go/api/contract"
@@ -55,6 +56,9 @@ type Server struct {
 	// appStoreService is created on first use (see appStores).
 	appStoreService    *appStoreService
 	configurationError error
+	// blueprintSpecs caches the agents of installed app versions'
+	// blueprints (installSpecs), which don't change once installed.
+	blueprintSpecs     sync.Map
 	dataDir            string
 	maxFileUploadBytes int64
 	listenAddr         string

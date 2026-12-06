@@ -48,6 +48,14 @@ type DependencyProfileResponse struct {
 	UpdatedAt time.Time `json:"updated_at"`
 }
 
+// DependencyProfileListItem is a profile in the organization's list, with
+// how many chats and bindings use it.
+type DependencyProfileListItem struct {
+	DependencyProfileResponse
+	ChatCount    int `json:"chat_count"`
+	BindingCount int `json:"binding_count"`
+}
+
 // SaveDependencyProfileRequest creates or replaces a profile.
 type SaveDependencyProfileRequest struct {
 	DisplayName      string `json:"display_name"`
@@ -117,16 +125,23 @@ func implementationResponse(row *store.DependencyImplementation) (DependencyImpl
 
 // dependencyOrg is the organization a dependency request is for. The
 // organization the front end vouches for (X-Forge-Effective-Org) wins, and a
-// request may not name another; without one, the request's
-// organization_id, else the local identity's.
+// request may not name another (403). A request without it is trusted with
+// the organization it names (organization_id, else the local identity's)
+// only in local identity mode, where its caller owns the host; outside local
+// identity mode it is refused with 403, since nothing vouches for the
+// organization it names.
 func (s *Server) dependencyOrg(w http.ResponseWriter, r *http.Request) (string, bool) {
 	named := requestOrgID(r)
-	if effective := strings.TrimSpace(r.Header.Get("X-Forge-Effective-Org")); effective != "" {
+	if effective := strings.TrimSpace(r.Header.Get(effectiveOrgHeader)); effective != "" {
 		if named != "" && named != effective {
 			ReplyError(w, http.StatusForbidden, "the request names another organization")
 			return "", false
 		}
 		return effective, true
+	}
+	if !s.localIdentityMode() {
+		ReplyError(w, http.StatusForbidden, "outside local identity mode a dependency request needs the X-Forge-Effective-Org header from the front end")
+		return "", false
 	}
 	if named == "" && s.localUI != nil && s.configurationError == nil {
 		named = s.localUI.org.ID
@@ -200,16 +215,6 @@ func profileResponse(row *store.DependencyProfile, profile *dependencies.Profile
 	return resp
 }
 
-// loadedProfileResponse describes one stored profile, reading its
-// implementation.
-func (s *Server) loadedProfileResponse(row *store.DependencyProfile) DependencyProfileResponse {
-	profile, err := dependencies.LoadProfile(s.store, row.OrgID, row.ID)
-	if err != nil {
-		return profileResponse(row, nil, err.Error())
-	}
-	return profileResponse(row, profile, "")
-}
-
 func (s *Server) handleListDependencyProfiles() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		orgID, ok := s.dependencyOrg(w, r)
@@ -226,9 +231,22 @@ func (s *Server) handleListDependencyProfiles() http.HandlerFunc {
 			ReplyError(w, http.StatusInternalServerError, "failed to read dependency profiles")
 			return
 		}
-		out := make([]DependencyProfileResponse, 0, len(rows))
+		chats, err := s.store.CountProfileChats(orgID)
+		if err != nil {
+			ReplyError(w, http.StatusInternalServerError, "failed to count the profiles' chats")
+			return
+		}
+		bindings := map[string]int{}
+		for _, binding := range catalog.Bindings {
+			bindings[binding.ProfileID]++
+		}
+		out := make([]DependencyProfileListItem, 0, len(rows))
 		for i := range rows {
-			out = append(out, profileResponse(&rows[i], catalog.Profiles[rows[i].ID], catalog.Problems[rows[i].ID]))
+			out = append(out, DependencyProfileListItem{
+				DependencyProfileResponse: profileResponse(&rows[i], catalog.Profiles[rows[i].ID], catalog.Problems[rows[i].ID]),
+				ChatCount:                 chats[rows[i].ID],
+				BindingCount:              bindings[rows[i].ID],
+			})
 		}
 		ReplyJSON(w, http.StatusOK, out)
 	}
@@ -284,9 +302,10 @@ func (s *Server) handleSaveDependencyProfile() http.HandlerFunc {
 }
 
 // checkProfileChange refuses replacing a stored profile with one its
-// bindings can't use: one providing another type, or one whose resolver
-// package doesn't fit the installed apps that use it. It answers the request
-// when it refuses.
+// bindings can't use: one providing another type, one whose capabilities or
+// resolver needs leave a need of the installed apps newly unbound (409), or
+// one whose resolver package doesn't fit the installed apps that use it. It
+// answers the request when it refuses.
 func (s *Server) checkProfileChange(w http.ResponseWriter, r *http.Request, existing *store.DependencyProfile, next *dependencies.Profile) bool {
 	catalog, err := dependencies.LoadCatalog(s.store, existing.OrgID)
 	if err != nil {
@@ -298,12 +317,74 @@ func (s *Server) checkProfileChange(w http.ResponseWriter, r *http.Request, exis
 		return false
 	}
 	current := catalog.Profiles[existing.ID]
-	if current != nil && current.Package == next.Package {
+	sameNeeds := current != nil && sameImplementationNeeds(current.Needs, next.Needs)
+	capabilitiesChanged := current != nil && !sameCapabilities(current.Capabilities, next.Capabilities)
+	if current != nil && current.Package == next.Package && sameNeeds && !capabilitiesChanged {
 		return true
 	}
-	catalog.Profiles[next.ID] = next
-	delete(catalog.Problems, next.ID)
-	return s.replyIfUnfit(w, r, catalog, next.ID, "")
+	after := &dependencies.Catalog{OrgID: catalog.OrgID, Profiles: map[string]*dependencies.Profile{}, Problems: map[string]string{}, Bindings: catalog.Bindings}
+	for id, profile := range catalog.Profiles {
+		after.Profiles[id] = profile
+	}
+	for id, problem := range catalog.Problems {
+		after.Problems[id] = problem
+	}
+	after.Profiles[next.ID] = next
+	delete(after.Problems, next.ID)
+	if capabilitiesChanged {
+		// A need the profile was bound to may want a capability it no
+		// longer has: every need of the installed apps must still bind.
+		problems, err := s.newlyUnbound(catalog, after, "", nil)
+		if err != nil {
+			ReplyError(w, http.StatusInternalServerError, "failed to resolve the installed apps' needs: "+err.Error())
+			return false
+		}
+		if len(problems) > 0 {
+			ReplyError(w, http.StatusConflict, fmt.Sprintf("with these capabilities profile %q no longer binds needs its users have: %s; bind them to another profile first", next.ID, strings.Join(problems, "; ")))
+			return false
+		}
+	} else if !sameNeeds && len(next.Needs) > 0 {
+		// The resolver's own needs changed: they must still bind for every
+		// installed app that uses the profile.
+		problems, err := s.resolverNeedProblems(catalog, after, next.ID)
+		if err != nil {
+			ReplyError(w, http.StatusInternalServerError, "failed to resolve the profile's needs: "+err.Error())
+			return false
+		}
+		if len(problems) > 0 {
+			ReplyError(w, http.StatusConflict, fmt.Sprintf("profile %q's resolver needs dependencies its users can't bind: %s; bind them first", next.ID, strings.Join(problems, "; ")))
+			return false
+		}
+	}
+	if current != nil && current.Package == next.Package && sameNeeds {
+		return true // the same packages: nothing new to fit
+	}
+	return s.replyIfUnfit(w, r, after, next.ID, "")
+}
+
+// sameCapabilities reports whether two capability lists hold the same
+// capabilities, in any order.
+func sameCapabilities(a, b []string) bool {
+	return len(dependencies.CapabilitiesBeyond(a, b)) == 0 && len(dependencies.CapabilitiesBeyond(b, a)) == 0
+}
+
+// sameImplementationNeeds reports whether two resolvers need the same
+// dependencies, in any order.
+func sameImplementationNeeds(a, b []dependencies.ImplementationNeed) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	count := map[dependencies.ImplementationNeed]int{}
+	for _, need := range a {
+		count[need]++
+	}
+	for _, need := range b {
+		if count[need] == 0 {
+			return false
+		}
+		count[need]--
+	}
+	return true
 }
 
 // bindingTypeProblem says why a profile can't provide providedType: the
@@ -323,7 +404,9 @@ func bindingTypeProblem(catalog *dependencies.Catalog, row *store.DependencyProf
 // buildProfile turns a save request into a profile row and the profile it
 // makes, checking its implementation exists for the organization and its
 // properties and credentials are valid. A profile made from a preset takes
-// the preset's capabilities as well as the implementation's.
+// the preset's capabilities as well as the implementation's. Capabilities
+// the request names must be among the implementation's and its preset's
+// (422 otherwise).
 func (s *Server) buildProfile(orgID, profileID string, req SaveDependencyProfileRequest) (*store.DependencyProfile, *dependencies.Profile, int, error) {
 	impl, status, err := s.requestedImplementation(orgID, req)
 	if err != nil {
@@ -334,6 +417,7 @@ func (s *Server) buildProfile(orgID, profileID string, req SaveDependencyProfile
 		ImplementationID: impl.ID, ImplementationVersion: impl.Version,
 	}
 	properties, capabilities, aliases := req.Properties, req.Capabilities, req.Aliases
+	allowedCapabilities := append([]string{}, impl.Capabilities...)
 	requirements := protocol.NewCredentialRequirements()
 	if req.Requirements != nil {
 		requirements = *req.Requirements
@@ -346,6 +430,7 @@ func (s *Server) buildProfile(orgID, profileID string, req SaveDependencyProfile
 		if properties == nil {
 			properties = preset.Properties
 		}
+		allowedCapabilities = append(allowedCapabilities, preset.Capabilities...)
 		row.DisplayName = firstNonEmptyString(row.DisplayName, preset.DisplayName)
 		row.Description = firstNonEmptyString(row.Description, preset.Description)
 		row.Provider = firstNonEmptyString(row.Provider, preset.Provider)
@@ -372,6 +457,16 @@ func (s *Server) buildProfile(orgID, profileID string, req SaveDependencyProfile
 	}
 	if capabilities == nil {
 		capabilities = impl.Capabilities
+	}
+	// A profile may narrow its implementation's capabilities (a model that
+	// can't use tools), never claim one neither it nor its preset has.
+	if extra := dependencies.CapabilitiesBeyond(capabilities, allowedCapabilities); len(extra) > 0 {
+		source := "implementation " + impl.ID
+		if req.Preset != "" {
+			source += " and its preset " + req.Preset
+		}
+		return nil, nil, http.StatusUnprocessableEntity, fmt.Errorf("capabilities %s aren't %s's; a profile's capabilities must be among them (%s)",
+			strings.Join(extra, ", "), source, strings.Join(allowedCapabilities, ", "))
 	}
 	propertiesJSON, _ := json.Marshal(properties)
 	requirementsJSON, _ := json.Marshal(requirements)
@@ -473,6 +568,10 @@ func (s *Server) handleDependencyProfileUsage() http.HandlerFunc {
 	}
 }
 
+// handleDeleteDependencyProfile deletes a profile no chat uses. The
+// bindings that name it move to the profile rebind_to names, which must
+// provide the same type, or are deleted without one; all in one store
+// transaction, so a refusal changes nothing.
 func (s *Server) handleDeleteDependencyProfile() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		orgID, ok := s.dependencyOrg(w, r)
@@ -480,29 +579,99 @@ func (s *Server) handleDeleteDependencyProfile() http.HandlerFunc {
 			return
 		}
 		profileID := strings.TrimSpace(r.PathValue("profile_id"))
-		usage, err := s.profileUsage(orgID, profileID)
+		rebindTo := strings.TrimSpace(r.URL.Query().Get("rebind_to"))
+		row, err := s.store.GetDependencyProfile(orgID, profileID)
 		if err != nil {
-			ReplyError(w, http.StatusInternalServerError, "failed to read the profile's uses")
-			return
-		}
-		if len(usage.Bindings) > 0 || len(usage.Chats) > 0 {
-			usage.Detail = profileInUseDetail(usage)
-			ReplyJSON(w, http.StatusConflict, usage)
-			return
-		}
-		if err := s.store.DeleteDependencyProfile(orgID, profileID); err != nil {
 			replyProfileReadError(w, err)
 			return
 		}
-		w.WriteHeader(http.StatusNoContent)
+		if !s.replyIfChatsUseProfile(w, orgID, profileID) {
+			return
+		}
+		if rebindTo != "" && !s.checkRebind(w, r, row, rebindTo) {
+			return
+		}
+		switch err := s.store.DeleteDependencyProfileRebinding(orgID, profileID, rebindTo); {
+		case err == nil:
+			w.WriteHeader(http.StatusNoContent)
+		case errors.Is(err, store.ErrProfileInUse):
+			// A chat started using it after the check above.
+			if s.replyIfChatsUseProfile(w, orgID, profileID) {
+				ReplyError(w, http.StatusConflict, "the profile is in use by a chat")
+			}
+		case errors.Is(err, store.ErrNotFound):
+			ReplyError(w, http.StatusNotFound, "the profile, or the profile to rebind to, was removed meanwhile")
+		default:
+			ReplyError(w, http.StatusInternalServerError, "failed to delete dependency profile")
+		}
 	}
+}
+
+// replyIfChatsUseProfile answers 409 with the profile's uses, and returns
+// false, when a chat uses it.
+func (s *Server) replyIfChatsUseProfile(w http.ResponseWriter, orgID, profileID string) bool {
+	usage, err := s.profileUsage(orgID, profileID)
+	if err != nil {
+		ReplyError(w, http.StatusInternalServerError, "failed to read the profile's uses")
+		return false
+	}
+	if len(usage.Chats) > 0 {
+		usage.Detail = profileInUseDetail(usage)
+		ReplyJSON(w, http.StatusConflict, usage)
+		return false
+	}
+	return true
+}
+
+// checkRebind refuses moving a profile's bindings to rebindTo unless it is
+// another usable profile of the organization providing the same type, whose
+// packages fit the installed apps the moved bindings serve. It answers the
+// request when it refuses.
+func (s *Server) checkRebind(w http.ResponseWriter, r *http.Request, row *store.DependencyProfile, rebindTo string) bool {
+	if rebindTo == row.ID {
+		ReplyError(w, http.StatusUnprocessableEntity, "rebind_to names the profile being deleted")
+		return false
+	}
+	catalog, err := dependencies.LoadCatalog(s.store, row.OrgID)
+	if err != nil {
+		ReplyError(w, http.StatusInternalServerError, "failed to read dependency profiles")
+		return false
+	}
+	target, ok := catalog.Profiles[rebindTo]
+	if !ok {
+		problem := firstNonEmptyString(catalog.Problems[rebindTo], "it doesn't exist")
+		ReplyError(w, http.StatusUnprocessableEntity, fmt.Sprintf("can't rebind to profile %q: %s", rebindTo, problem))
+		return false
+	}
+	if current := catalog.Profiles[row.ID]; current != nil {
+		if current.ProvidedType != target.ProvidedType {
+			ReplyError(w, http.StatusUnprocessableEntity, fmt.Sprintf("profile %q provides %s, but %q provides %s; rebind to a profile of the same type", rebindTo, target.ProvidedType, row.ID, current.ProvidedType))
+			return false
+		}
+	} else if problem, err := s.implementationTypeProblem(row, target.ProvidedType); err != nil || problem != "" {
+		if err != nil {
+			ReplyError(w, http.StatusInternalServerError, err.Error())
+		} else {
+			ReplyError(w, http.StatusUnprocessableEntity, problem)
+		}
+		return false
+	}
+	moved := false
+	for i := range catalog.Bindings {
+		if catalog.Bindings[i].ProfileID == row.ID {
+			catalog.Bindings[i].ProfileID = rebindTo
+			moved = true
+		}
+	}
+	if !moved {
+		return true
+	}
+	delete(catalog.Profiles, row.ID)
+	return s.replyIfUnfit(w, r, catalog, rebindTo, "")
 }
 
 func profileInUseDetail(usage DependencyProfileUsageResponse) string {
 	var parts []string
-	for _, binding := range usage.Bindings {
-		parts = append(parts, "bound to "+bindingDescription(binding))
-	}
 	for _, chat := range usage.Chats {
 		name := firstNonEmptyString(chat.GuildName, chat.GuildID)
 		if len(chat.AgentNames) > 0 {
@@ -511,7 +680,7 @@ func profileInUseDetail(usage DependencyProfileUsageResponse) string {
 			parts = append(parts, fmt.Sprintf("offered by chat %q", name))
 		}
 	}
-	return "the profile is in use: " + strings.Join(parts, "; ") + "; rebind those needs and remove those chats first"
+	return "the profile is in use: " + strings.Join(parts, "; ") + "; remove those chats first"
 }
 
 func replyProfileReadError(w http.ResponseWriter, err error) {
@@ -587,6 +756,12 @@ func (s *Server) handleUpdateProfileImplementation() http.HandlerFunc {
 			return
 		}
 		if !s.checkProfileChange(w, r, row, profile) {
+			return
+		}
+		// As a save does: OAuth is activated before saving, so a version
+		// whose credentials the provider catalog refuses is never stored.
+		if err := s.activateProfileOAuth(profileID, profile.Requirements); err != nil {
+			ReplyError(w, http.StatusUnprocessableEntity, err.Error())
 			return
 		}
 		if err := s.store.SaveDependencyProfile(&updated); err != nil {
@@ -694,8 +869,9 @@ func (s *Server) checkAppInstalled(orgID, appID string) (int, error) {
 }
 
 // handleSaveDependencyBinding binds a need to a profile. The profile must
-// provide the binding's type, when it names one, and its resolver package
-// must fit the installed apps whose agents the binding would serve.
+// provide the binding's type, when it names one; the installed apps it
+// serves must be left with no need newly unbound (409); and its resolver
+// package must fit the installed apps whose agents the binding would serve.
 func (s *Server) handleSaveDependencyBinding() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		orgID, ok := s.dependencyOrg(w, r)
@@ -726,7 +902,19 @@ func (s *Server) handleSaveDependencyBinding() http.HandlerFunc {
 			return
 		}
 		row := store.DependencyBinding{OrgID: orgID, Level: req.Level, AppID: req.AppID, Key: req.Key, Type: req.ProvidedType, ProfileID: req.ProfileID}
+		before := *catalog
 		catalog.Bindings = withBinding(catalog.Bindings, row)
+		// The binding may replace one a need relies on with a profile that
+		// can't take it (it lacks a capability the need wants).
+		problems, err := s.newlyUnbound(&before, catalog, req.AppID, nil)
+		if err != nil {
+			ReplyError(w, http.StatusInternalServerError, "failed to resolve the installed apps' needs: "+err.Error())
+			return
+		}
+		if len(problems) > 0 {
+			ReplyError(w, http.StatusConflict, fmt.Sprintf("binding %s leaves needs without a binding: %s", bindingLabel(row), strings.Join(problems, "; ")))
+			return
+		}
 		if !s.replyIfUnfit(w, r, catalog, req.ProfileID, req.AppID) {
 			return
 		}

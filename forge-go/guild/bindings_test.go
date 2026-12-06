@@ -97,3 +97,35 @@ func TestBindDependenciesRefusesAnUnboundNeed(t *testing.T) {
 func dependenciesImpl(id, className, providedType, pkg string) dependencies.Implementation {
 	return dependencies.Implementation{ID: id, ClassName: className, ProvidedType: providedType, Package: pkg}
 }
+
+func TestBindDependenciesRefusesAnUntypedPluginNeed(t *testing.T) {
+	useRegistry(t, needsRegistry)
+	db, err := store.NewGormStore(store.DriverSQLite, filepath.Join(t.TempDir(), "deps.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+	deptest.Bound(t, db, "org", "filesystem", "t.FS", "fs.Resolver", nil)
+	// An untyped org binding for the key gives no type: the need must have one.
+	deptest.Bound(t, db, "org", "memory", "t.Memory", "memory.Resolver", nil)
+
+	reader := func() *protocol.GuildSpec {
+		return &protocol.GuildSpec{Agents: []protocol.AgentSpec{{
+			ID: "r", Name: "Reader", ClassName: "rustic_ai.core.test.Reader", AdditionalDependencies: []string{"memory"},
+		}}}
+	}
+	_, err = bindDependencies(reader(), db, "org", nil)
+	require.ErrorContains(t, err, `agent "Reader" lists "memory" in additional_dependencies, but its app doesn't say what type it is`)
+
+	// A profile chosen at launch gives the type.
+	spec := reader()
+	profile, err := dependencies.LoadProfile(db, "org", "memory")
+	require.NoError(t, err)
+	spec.Agents[0].DependencyMap = map[string]protocol.DependencySpec{"memory": profile.Spec()}
+	_, err = bindDependencies(spec, db, "org", map[string][]string{"r": {"memory"}})
+	require.NoError(t, err)
+
+	// So does the guild's dependency_map, as a stored spec holds it.
+	spec = reader()
+	spec.DependencyMap = map[string]protocol.DependencySpec{"memory": profile.Spec()}
+	_, err = bindDependencies(spec, db, "org", nil)
+	require.NoError(t, err)
+}

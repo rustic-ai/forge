@@ -5,18 +5,23 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/rustic-ai/forge/forge-go/app"
 	"github.com/rustic-ai/forge/forge-go/guild/store"
 	"github.com/rustic-ai/forge/forge-go/registry"
 )
 
 // AgentOverrideRequest replaces an agent class's registry entry, for every
 // app (no app_id: host-wide, for a host administrator) or for one app the
-// organization installed.
+// organization installed, in that organization's chats only. An app override
+// whose access (runtime, executable and arguments, image, packages, network,
+// filesystem) goes beyond what the organization approved for the app's
+// installed versions needs a host administrator too.
 type AgentOverrideRequest struct {
 	AppID string `json:"app_id,omitempty"`
 	// Entry is a registry entry, as in registry.yaml.
@@ -63,14 +68,20 @@ func overrideResponse(row store.AgentOverride) AgentOverrideResponse {
 }
 
 // hostAdmin reports whether a request may change what every organization
-// sees: a call made to Forge directly (the CLI, the host's own tools), or, in
-// local identity mode, one for the local organization, whose single user
-// owns the host. A request a front end makes for one of an organization's
-// users names that user or organization in the effective identity headers,
-// and may not.
+// sees, or let an organization's agents run with more access than it
+// approved. Only in local identity mode (as Studio runs Forge), where the
+// local organization's single user owns the host: a request with no
+// effective identity headers (the CLI, the host's own tools), or one the
+// front end makes for the local user and organization. Outside local
+// identity mode no request is: a front end serving many organizations names
+// the user in the effective identity headers, and a request without them is
+// refused (dependencyOrg).
 func (s *Server) hostAdmin(r *http.Request) bool {
+	if !s.localIdentityMode() {
+		return false
+	}
 	user := strings.TrimSpace(r.Header.Get(effectiveUserHeader))
-	org := strings.TrimSpace(r.Header.Get("X-Forge-Effective-Org"))
+	org := strings.TrimSpace(r.Header.Get(effectiveOrgHeader))
 	if user == "" && org == "" {
 		return true
 	}
@@ -79,6 +90,16 @@ func (s *Server) hostAdmin(r *http.Request) bool {
 	}
 	return (org == "" || org == s.localUI.org.ID) && (user == "" || user == s.localUI.user.ID)
 }
+
+// localIdentityMode reports whether Forge runs with its local identity
+// (FORGE_IDENTITY_MODE local, the default), as Studio runs it.
+func (s *Server) localIdentityMode() bool {
+	return envString("FORGE_IDENTITY_MODE", "local") == "local"
+}
+
+// effectiveOrgHeader carries the organization the authenticating front end
+// vouches for.
+const effectiveOrgHeader = "X-Forge-Effective-Org"
 
 // overrideScope checks who may change an override: a global one needs a
 // host administrator, an app's one an app the organization installed. It
@@ -104,6 +125,16 @@ func (s *Server) handleListAgentOverrides() http.HandlerFunc {
 		if !ok {
 			return
 		}
+		appID := strings.TrimSpace(r.URL.Query().Get("app_id"))
+		var classes map[string]bool
+		if appID != "" {
+			var status int
+			var err error
+			if classes, status, err = s.appClasses(orgID, appID); err != nil {
+				ReplyError(w, status, err.Error())
+				return
+			}
+		}
 		rows, err := s.store.ListAgentOverrides(orgID)
 		if err != nil {
 			ReplyError(w, http.StatusInternalServerError, "failed to list agent overrides")
@@ -111,10 +142,43 @@ func (s *Server) handleListAgentOverrides() http.HandlerFunc {
 		}
 		out := make([]AgentOverrideResponse, 0, len(rows))
 		for _, row := range rows {
+			// With app_id: the app's own overrides, and the global ones of
+			// classes the app uses.
+			if appID != "" && row.AppID != appID && (row.AppID != "" || !classes[row.ClassName]) {
+				continue
+			}
 			out = append(out, overrideResponse(row))
 		}
 		ReplyJSON(w, http.StatusOK, out)
 	}
+}
+
+// appClasses lists the agent classes an app the organization installed uses,
+// in any of its installed versions. Only those versions' blueprints are
+// read, once each (installSpecs).
+func (s *Server) appClasses(orgID, appID string) (map[string]bool, int, error) {
+	installs, err := s.store.ListOrgAppInstalls(orgID, appID)
+	if err != nil {
+		return nil, http.StatusInternalServerError, fmt.Errorf("failed to read installed apps")
+	}
+	if len(installs) == 0 {
+		return nil, http.StatusUnprocessableEntity, fmt.Errorf("app %s isn't installed for this organization", appID)
+	}
+	specs, err := s.installSpecs(installs)
+	if err != nil {
+		return nil, http.StatusInternalServerError, fmt.Errorf("failed to read the app's blueprint")
+	}
+	classes := map[string]bool{}
+	for _, install := range installs {
+		spec, ok := specs[install.BlueprintID]
+		if !ok {
+			return nil, http.StatusInternalServerError, fmt.Errorf("failed to read the app's blueprint")
+		}
+		for _, agent := range spec.Agents {
+			classes[agent.ClassName] = true
+		}
+	}
+	return classes, http.StatusOK, nil
 }
 
 func (s *Server) handleSaveAgentOverride() http.HandlerFunc {
@@ -140,9 +204,16 @@ func (s *Server) handleSaveAgentOverride() http.HandlerFunc {
 			ReplyError(w, http.StatusUnprocessableEntity, err.Error())
 			return
 		}
-		if appID != "" {
-			if status, err := s.checkOverrideNotShared(ownerOrg, appID, entry.ClassName); err != nil {
-				ReplyError(w, status, err.Error())
+		if appID != "" && !s.hostAdmin(r) {
+			beyond, err := s.overrideAccessBeyond(ownerOrg, appID, entry)
+			if err != nil {
+				ReplyError(w, http.StatusInternalServerError, err.Error())
+				return
+			}
+			if len(beyond) > 0 {
+				ReplyError(w, http.StatusForbidden, fmt.Sprintf(
+					"the override gives %s access the organization didn't approve for app %s: %s; only a host administrator may set it",
+					entry.ClassName, appID, strings.Join(beyond, "; ")))
 				return
 			}
 		}
@@ -173,20 +244,54 @@ func (s *Server) activateEntryOAuth(entry registry.AgentRegistryEntry) error {
 	return nil
 }
 
-// checkOverrideNotShared refuses an app override another organization
-// already sets for the same class. The registry keys app overrides by app id
-// alone, so two organizations' overrides of one app's class would collide.
-func (s *Server) checkOverrideNotShared(orgID, appID, className string) (int, error) {
-	rows, err := s.store.ListAllAgentOverrides()
+// overrideAccessBeyond lists what an app override would let a class do
+// beyond the access the organization approved for each installed version of
+// the app: another runtime, package, image or executable and arguments, or
+// more packages, network hosts or folders. A class a version didn't approve
+// at all is beyond it too.
+func (s *Server) overrideAccessBeyond(orgID, appID string, entry registry.AgentRegistryEntry) ([]string, error) {
+	installs, err := s.store.ListOrgAppInstalls(orgID, appID)
 	if err != nil {
-		return http.StatusInternalServerError, fmt.Errorf("failed to read agent overrides")
+		return nil, fmt.Errorf("failed to read installed apps")
 	}
-	for _, row := range rows {
-		if row.AppID == appID && row.ClassName == className && row.OrgID != orgID {
-			return http.StatusConflict, fmt.Errorf("another organization overrides %s for app %s", className, appID)
+	var host map[string]registry.AgentRegistryEntry
+	if reg, err := s.agentRegistry(); err == nil {
+		host = reg.PlatformEntries()
+	}
+	requested := []app.AgentAccess{entryAccess(entry)}
+	var out []string
+	for i := range installs {
+		install := &installs[i].Install
+		var pkg *app.Package
+		if len(install.ApprovedAccess) == 0 {
+			// Recorded before approvals were: installing the package
+			// approved what it asks for.
+			pkg, _ = installedPackage(install.AppID, install.Version)
+		}
+		for _, item := range app.AccessBeyond(approvedAccess(install, pkg, host), requested) {
+			item = install.Version + ": " + item
+			if !slices.Contains(out, item) {
+				out = append(out, item)
+			}
 		}
 	}
-	return http.StatusOK, nil
+	return out, nil
+}
+
+// entryAccess is the access a registry entry gives its class.
+func entryAccess(entry registry.AgentRegistryEntry) app.AgentAccess {
+	access := app.AgentAccess{
+		ClassName: entry.ClassName, Source: "override", Runtime: string(entry.Runtime), Package: entry.Package,
+		Image: entry.Image, Executable: entry.Executable, Args: entry.Args, WithDependencies: entry.WithDependencies,
+		Network: []string{}, Filesystem: []registry.FilesystemPermission{},
+	}
+	if entry.Network != nil {
+		access.Network = entry.Network
+	}
+	if entry.Filesystem != nil {
+		access.Filesystem = entry.Filesystem
+	}
+	return access
 }
 
 func (s *Server) handleDeleteAgentOverride() http.HandlerFunc {
@@ -241,6 +346,9 @@ func MirrorAgentOverrides(db store.DependencyStore) error {
 	}
 	overrides := registry.Overrides{}
 	for _, row := range rows {
+		if row.AppID != "" && row.OrgID == "" {
+			continue // an app override no organization holds applies to none
+		}
 		var entry map[string]interface{}
 		if err := json.Unmarshal(row.Entry, &entry); err != nil {
 			continue
@@ -253,10 +361,13 @@ func MirrorAgentOverrides(db store.DependencyStore) error {
 			overrides.Global = append(overrides.Global, parsed)
 			continue
 		}
-		if overrides.Apps == nil {
-			overrides.Apps = map[string][]registry.AgentRegistryEntry{}
+		if overrides.Orgs == nil {
+			overrides.Orgs = map[string]map[string][]registry.AgentRegistryEntry{}
 		}
-		overrides.Apps[row.AppID] = append(overrides.Apps[row.AppID], parsed)
+		if overrides.Orgs[row.OrgID] == nil {
+			overrides.Orgs[row.OrgID] = map[string][]registry.AgentRegistryEntry{}
+		}
+		overrides.Orgs[row.OrgID][row.AppID] = append(overrides.Orgs[row.OrgID][row.AppID], parsed)
 	}
 	return registry.WriteOverrides(registry.OverridesPath(), overrides)
 }

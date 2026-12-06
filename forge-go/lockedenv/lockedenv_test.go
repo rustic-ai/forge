@@ -26,6 +26,8 @@ type fakeUV struct {
 	calls    [][]string
 	checkErr bool
 	failOn   string
+	// failErr, when set, is the error of the call failOn matches.
+	failErr string
 	// block, when set, holds the venv step until it is closed.
 	block chan struct{}
 	// onFreeze runs before pip freeze answers.
@@ -40,6 +42,9 @@ func (f *fakeUV) run(_ context.Context, _ string, args, _ []string) ([]byte, err
 	f.mu.Unlock()
 	joined := strings.Join(args, " ")
 	if f.failOn != "" && strings.Contains(joined, f.failOn) {
+		if f.failErr != "" {
+			return nil, errors.New(f.failErr)
+		}
 		return nil, errors.New("boom")
 	}
 	switch {
@@ -598,12 +603,62 @@ func TestEnsureInstallsResolversConstrainedByTheLock(t *testing.T) {
 	other, fake := setup(t, testLock)
 	other.Resolvers = []string{"rusticai-litellm==1.5.1"}
 	fake.failOn = " -c "
+	fake.failErr = "exit status 1: × No solution found when resolving dependencies: Because rusticai-litellm==1.5.1 depends on httpx>=1 and you require httpx==0.28.1, we can conclude that your requirements are unsatisfiable."
 	_, err = Ensure(context.Background(), other, nil)
 	if err == nil || !strings.Contains(err.Error(), "don't fit the locked packages of ai.example.chat 1.0.0 or the platform") || !errors.Is(err, ErrResolversDontFit) {
 		t.Fatalf("err = %v", err)
 	}
 	if _, statErr := os.Stat(Dir(other)); !os.IsNotExist(statErr) {
 		t.Fatalf("a failed build left its folder: %v", statErr)
+	}
+}
+
+func TestResolverInstallFailingOnTheNetworkIsNotAConflict(t *testing.T) {
+	lock, fake := setup(t, testLock)
+	lock.Resolvers = []string{"rusticai-litellm==1.5.1"}
+	fake.failOn = " -c "
+	fake.failErr = "exit status 2: error: Failed to fetch: `https://pypi.org/simple/rusticai-litellm/`: Could not connect, are you offline? (dns error: failed to lookup address information)"
+	_, err := Ensure(context.Background(), lock, nil)
+	if err == nil || errors.Is(err, ErrResolversDontFit) || !strings.Contains(err.Error(), "Could not connect") {
+		t.Fatalf("a network failure must come back as it is, not as a conflict: %v", err)
+	}
+}
+
+func TestPlatformConstraintsBuildOnceForConcurrentCallers(t *testing.T) {
+	_, fake := setup(t, testLock)
+	fake.block = make(chan struct{})
+	// A caller that stops waiting doesn't stop the build for the others.
+	ctx, cancel := context.WithCancel(context.Background())
+	waiting := make(chan error, 1)
+	go func() {
+		_, err := PlatformConstraints(ctx)
+		waiting <- err
+	}()
+	results := make(chan error, 2)
+	for i := 0; i < 2; i++ {
+		go func() {
+			_, err := PlatformConstraints(context.Background())
+			results <- err
+		}()
+	}
+	cancel()
+	if err := <-waiting; !errors.Is(err, context.Canceled) {
+		t.Fatalf("the canceled caller got %v", err)
+	}
+	close(fake.block)
+	for i := 0; i < 2; i++ {
+		if err := <-results; err != nil {
+			t.Fatal(err)
+		}
+	}
+	venvs := 0
+	for _, call := range fake.joined() {
+		if strings.HasPrefix(call, "venv ") {
+			venvs++
+		}
+	}
+	if venvs != 1 {
+		t.Fatalf("the platform environment was built %d times", venvs)
 	}
 }
 
@@ -619,5 +674,76 @@ func TestKeyChangesWithResolvers(t *testing.T) {
 	}
 	if Key(&reordered) != Key(&withResolver) {
 		t.Fatal("the same resolver set gives different keys")
+	}
+}
+
+func TestPythonMismatchKeepsTheLockPinsWithResolvers(t *testing.T) {
+	// The lock isn't installed for another Python, so the resolvers are
+	// re-resolved with the agent's requirements; the result must still hold
+	// the lock's pins for the packages it shares with the lock.
+	lock, fake := setup(t, testLock)
+	lock.Python = "3.12"
+	lock.Resolvers = []string{"rusticai-litellm==1.5.1"}
+	fake.freeze = "httpx==0.28.1\nanyio==4.9.0\nrusticai-litellm==1.5.1\n"
+	dir, err := Ensure(context.Background(), lock, []string{"example-chat"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if record, err := Read(dir); err != nil || record.Status != StatusReResolved {
+		t.Fatalf("record = %+v, %v", record, err)
+	}
+
+	moved, fake := setup(t, testLock)
+	moved.Python = "3.12"
+	moved.Resolvers = []string{"rusticai-litellm==1.5.1"}
+	fake.freeze = "httpx==0.27.0\nanyio==4.9.0\nrusticai-litellm==1.5.1\n"
+	_, err = Ensure(context.Background(), moved, []string{"example-chat"})
+	if !errors.Is(err, ErrResolversDontFit) || !strings.Contains(err.Error(), "httpx 0.28.1 -> 0.27.0") {
+		t.Fatalf("err = %v", err)
+	}
+
+	// Without resolvers a re-resolve may move the lock's pins, as before.
+	plain, fake := setup(t, testLock)
+	plain.Python = "3.12"
+	fake.freeze = "httpx==0.27.0\nanyio==4.9.0\n"
+	if _, err := Ensure(context.Background(), plain, []string{"example-chat"}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPlatformConstraintsPinThePlatformEnvironment(t *testing.T) {
+	_, fake := setup(t, testLock)
+	fake.freeze = "rusticai-core==1.5.0\npydantic==2.11.0\nrusticai-forge @ file:///src/forge\n"
+	path, err := PlatformConstraints(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := string(data); got != "pydantic==2.11.0\nrusticai-core==1.5.0\n" {
+		t.Fatalf("constraints = %q", got)
+	}
+	if filepath.Dir(path) != PlatformDir() {
+		t.Fatalf("path = %s, want it in %s", path, PlatformDir())
+	}
+	var installed bool
+	for _, call := range fake.joined() {
+		if strings.HasPrefix(call, "pip install") && strings.Contains(call, "rusticai-core") {
+			installed = true
+		}
+	}
+	if !installed {
+		t.Fatalf("platform packages not installed: %v", fake.joined())
+	}
+
+	// The environment is built once.
+	before := len(fake.joined())
+	if again, err := PlatformConstraints(context.Background()); err != nil || again != path {
+		t.Fatalf("again = %s, %v", again, err)
+	}
+	if len(fake.joined()) != before {
+		t.Fatal("the platform environment was built again")
 	}
 }

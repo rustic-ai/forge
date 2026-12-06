@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -20,21 +21,38 @@ import (
 	"github.com/rustic-ai/forge/forge-go/app/signing"
 	"github.com/rustic-ai/forge/forge-go/appstore"
 	"github.com/rustic-ai/forge/forge-go/dependencies"
+	"github.com/rustic-ai/forge/forge-go/registry"
 )
 
 const hostileText = "Hi <script>alert(1)</script> {% include x %} {{ site.secret }} [x](javascript:alert(1))"
 
+// storeTestUpdated is when each test version was packed.
+var storeTestUpdated = map[string]time.Time{
+	"1.0.0": time.Date(2026, 4, 1, 12, 0, 0, 0, time.UTC),
+	"1.2.0": time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC),
+}
+
 func storeTestPackage(t *testing.T, id, version string, key ed25519.PrivateKey) *app.Package {
 	t.Helper()
+	created, err := app.ParseDate("2026-03-10")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var updated *time.Time
+	if at, ok := storeTestUpdated[version]; ok {
+		updated = &at
+	}
 	manifest := app.Manifest{
+		Created: &created, UpdatedAt: updated,
 		Schema: app.SchemaVersion, ID: id, Version: version, Publisher: "Example",
 		Listing: app.Listing{
 			Name: "Echo " + version, Tagline: "Says it back", Category: "Testing", Tags: []string{"echo"},
 			Description: "# Echo\n\n" + hostileText, ReleaseNotes: "Fixed **things**. <img src=x onerror=alert(1)>",
 			Icon: "assets/icon.svg", Screenshots: []string{"assets/shot.png", "assets/notes.txt"},
 		},
-		Engines:   map[string]string{"forge": ">=0.1.0"},
-		Blueprint: app.BlueprintSection{Exposure: "private", StarterPrompts: []string{"Say hello"}},
+		Engines:    map[string]string{"forge": ">=0.1.0"},
+		Blueprint:  app.BlueprintSection{Exposure: "private", StarterPrompts: []string{"Say hello"}},
+		AgentNeeds: map[string][]registry.Need{"Echo": {{Key: "search", Type: "t.Search", Scopes: []string{"agent"}}}},
 	}
 	blueprint := app.BlueprintDoc{
 		Name: "Echo", Description: "Echoes", Version: version, Exposure: "private",
@@ -44,7 +62,8 @@ func storeTestPackage(t *testing.T, id, version string, key ed25519.PrivateKey) 
 		},
 	}
 	extra := map[string][]byte{
-		app.RegistryFile:  []byte("entries:\n  - id: EchoAgent\n    class_name: test.EchoAgent\n    runtime: uvx\n    package: echo\n    network:\n      - api.example.com\n"),
+		app.RegistryFile: []byte("entries:\n  - id: EchoAgent\n    class_name: test.EchoAgent\n    runtime: uvx\n    package: echo\n    network:\n      - api.example.com\n" +
+			"    needs:\n      - {key: llm, type: t.LLM, scopes: [agent], capabilities: [tools]}\n      - {key: filesystem, type: t.FS, scopes: [guild]}\n"),
 		"assets/icon.svg": []byte("<svg/>"),
 		"assets/shot.png": []byte("png"),
 	}
@@ -167,9 +186,23 @@ func TestStoreExportJekyll(t *testing.T) {
 		t.Fatalf("echo = %+v", echo)
 	}
 	newest := echo.Versions[0]
+	// Each distinct need of the version's agents is listed, so the store's
+	// Dependencies tab can show which apps need each type.
+	if newest.Requires == nil || !reflect.DeepEqual(newest.Requires.Needs, []appstore.CatalogNeed{
+		{Key: "filesystem", Type: "t.FS"}, {Key: "llm", Type: "t.LLM", Capabilities: []string{"tools"}}, {Key: "search", Type: "t.Search"},
+	}) {
+		t.Fatalf("requires = %+v", newest.Requires)
+	}
 	if newest.URL != "packages/com.example.echo-1.2.0.rustic" || len(newest.SignedBy) != 1 ||
 		newest.SignedBy[0].Publisher != "Example Inc" || newest.Engines["forge"] != ">=0.1.0" {
 		t.Fatalf("newest = %+v", newest)
+	}
+	// The app was made once; it was last updated when its newest version
+	// was packed, and each version says when it was.
+	if echo.Created != "2026-03-10" || echo.UpdatedAt == nil || !echo.UpdatedAt.Equal(storeTestUpdated["1.2.0"]) ||
+		newest.UpdatedAt == nil || !newest.UpdatedAt.Equal(storeTestUpdated["1.2.0"]) ||
+		echo.Versions[1].UpdatedAt == nil || !echo.Versions[1].UpdatedAt.Equal(storeTestUpdated["1.0.0"]) {
+		t.Fatalf("dates: created %q, updated %v, versions %v / %v", echo.Created, echo.UpdatedAt, newest.UpdatedAt, echo.Versions[1].UpdatedAt)
 	}
 	if echo.Listing.Icon != "assets/apps/com.example.echo/icon.svg" || echo.Page != "apps/com.example.echo/" {
 		t.Fatalf("listing = %+v page %q", echo.Listing, echo.Page)

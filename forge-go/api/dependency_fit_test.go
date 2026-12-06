@@ -40,7 +40,7 @@ func fitTestLock(t *testing.T, version string) protocol.AgentLock {
 		joined := strings.Join(args, " ")
 		switch {
 		case strings.Contains(joined, " -c "):
-			return []byte("Because rusticai-litellm needs httpx>=1"), errors.New("exit status 1")
+			return []byte("No solution found when resolving dependencies: Because rusticai-litellm needs httpx>=1, your requirements are unsatisfiable"), errors.New("exit status 1")
 		case args[0] == "venv":
 			return nil, os.MkdirAll(args[len(args)-1], 0o755)
 		case args[0] == "pip" && args[1] == "freeze":
@@ -74,4 +74,21 @@ func TestFitCheckReportsResolversThatDontFitALock(t *testing.T) {
 	other.Resolvers = []string{"something-else==1.0"}
 	_, timedOut = runFitJobs(ctx, []fitJob{{app: protocol.AppRef{ID: "com.example.chat", Version: "1.0.0"}, lock: other, agents: []string{"D"}}})
 	require.True(t, timedOut)
+}
+
+func TestFitCheckDoesNotHoldANetworkFailureAgainstAChange(t *testing.T) {
+	lock := fitTestLock(t, "1.0.0")
+	previous := lockedenv.Run
+	lockedenv.Run = func(ctx context.Context, executable string, args, env []string) ([]byte, error) {
+		if strings.Contains(strings.Join(args, " "), " -c ") {
+			return nil, errors.New("exit status 2: error: Failed to fetch: `https://pypi.org/simple/rusticai-litellm/`: Could not connect, are you offline?")
+		}
+		return previous(ctx, executable, args, env)
+	}
+	t.Cleanup(func() { lockedenv.Run = previous })
+	offline := lock
+	offline.Resolvers = []string{"rusticai-litellm==1.5.1"}
+	conflicts, timedOut := runFitJobs(context.Background(), []fitJob{{app: protocol.AppRef{ID: "com.example.chat", Version: "1.0.0"}, lock: offline, agents: []string{"A"}}})
+	require.False(t, timedOut)
+	require.Empty(t, conflicts, "a build that fails to reach the index says nothing about whether the packages fit")
 }

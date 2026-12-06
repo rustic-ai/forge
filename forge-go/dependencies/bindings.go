@@ -143,6 +143,15 @@ func BuildProfile(row *store.DependencyProfile, impl *Implementation) (*Profile,
 		Needs:        append([]ImplementationNeed{}, impl.Needs...),
 	}
 	if len(row.Capabilities) > 0 {
+		// A profile narrows what its implementation can do; it can't claim
+		// more than the implementation or one of its presets has.
+		allowed := append([]string{}, impl.Capabilities...)
+		for i := range impl.Presets {
+			allowed = append(allowed, impl.Presets[i].Capabilities...)
+		}
+		if extra := CapabilitiesBeyond(row.Capabilities, allowed); len(extra) > 0 {
+			return nil, fmt.Errorf("profile %q claims capabilities %s, which implementation %s %s doesn't have", row.ID, strings.Join(extra, ", "), impl.ID, impl.Version)
+		}
 		profile.Capabilities = append([]string{}, row.Capabilities...)
 	}
 	if strings.TrimSpace(profile.DisplayName) == "" {
@@ -165,6 +174,18 @@ func BuildProfile(row *store.DependencyProfile, impl *Implementation) (*Profile,
 	}
 	profile.Requirements = requirements
 	return profile, nil
+}
+
+// CapabilitiesBeyond lists the capabilities in have that allowed doesn't
+// hold, compared as needs compare them (registry.HasCapabilities).
+func CapabilitiesBeyond(have, allowed []string) []string {
+	var out []string
+	for _, capability := range have {
+		if !registry.HasCapabilities(allowed, []string{capability}) {
+			out = append(out, capability)
+		}
+	}
+	return out
 }
 
 // MergeRequirements joins credential requirements; a secret or provider
@@ -308,8 +329,11 @@ type UnboundNeed struct {
 	AgentIDs                []string
 	AgentNames              []string
 	PreferredImplementation string
-	// Via names the profile whose resolver needs it, if any.
-	Via string
+	// Via lists the profiles whose resolvers need it; empty when only
+	// agents do. One binding of the key serves the agents and every one.
+	Via []string
+	// ViaNames are the display names of the profiles in Via.
+	ViaNames []string
 	// Reasons say why bindings that exist for the key don't fit the need.
 	Reasons []string
 }
@@ -334,7 +358,7 @@ func Resolve(catalog *Catalog, in Input) (*Resolution, error) {
 	}
 	for _, agent := range in.Agents {
 		for _, need := range agent.Needs {
-			if err := r.walk(agent, need, "", nil); err != nil {
+			if err := r.walk(agent, need, "", false, nil); err != nil {
 				return nil, err
 			}
 		}
@@ -358,9 +382,10 @@ type resolver struct {
 	unbound map[string]*UnboundNeed
 }
 
-// walk binds one need. via is the profile whose resolver needs it; chain
-// lists the implementations walked through, for finding cycles.
-func (r *resolver) walk(agent AgentInput, need registry.Need, via string, chain []string) error {
+// walk binds one need. via is the profile whose resolver needs it, and an
+// optional need of a resolver that nothing binds is skipped; chain lists the
+// implementations walked through, for finding cycles.
+func (r *resolver) walk(agent AgentInput, need registry.Need, via string, optional bool, chain []string) error {
 	if profileID, ok := agent.LaunchProfiles[need.Key]; ok && via == "" {
 		return r.bindLaunch(agent, need, profileID, chain)
 	}
@@ -388,6 +413,9 @@ func (r *resolver) walk(agent AgentInput, need registry.Need, via string, chain 
 			continue
 		}
 		return r.bind(agent, need, profile, level, via, chain)
+	}
+	if optional {
+		return nil
 	}
 	r.markUnbound(agent, need, via, reasons)
 	return nil
@@ -425,7 +453,7 @@ func (r *resolver) bind(agent AgentInput, need registry.Need, profile *Profile, 
 		if err != nil {
 			return err
 		}
-		if err := r.walk(agent, registry.Need{Key: key, Type: child.Type, Scopes: need.Scopes}, profile.ID, chain); err != nil {
+		if err := r.walk(agent, registry.Need{Key: key, Type: child.Type, Scopes: need.Scopes}, profile.ID, child.Optional, chain); err != nil {
 			return err
 		}
 	}
@@ -445,16 +473,26 @@ func (n ImplementationNeed) keyFor(profile *Profile) (string, error) {
 }
 
 func (r *resolver) markUnbound(agent AgentInput, need registry.Need, via string, reasons []string) {
-	id := need.Key + "\x00" + need.Type + "\x00" + via
+	// One entry per key and type: a binding of the key serves the agents
+	// and the resolvers that need it alike.
+	id := need.Key + "\x00" + need.Type
 	entry, ok := r.unbound[id]
 	if !ok {
-		entry = &UnboundNeed{Need: need, PreferredImplementation: r.in.Preferred[need.Key], Via: via}
+		entry = &UnboundNeed{Need: need, PreferredImplementation: r.in.Preferred[need.Key]}
 		entry.Need.Scopes = nil
 		entry.Need.Capabilities = nil
 		r.unbound[id] = entry
 	}
 	entry.Need.Scopes = joinScopes(entry.Need.Scopes, need.Scopes)
 	entry.Need.Capabilities = joinScopes(entry.Need.Capabilities, need.Capabilities)
+	if via != "" && !containsString(entry.Via, via) {
+		name := via
+		if profile, ok := r.catalog.Profiles[via]; ok && profile.DisplayName != "" {
+			name = profile.DisplayName
+		}
+		entry.Via = append(entry.Via, via)
+		entry.ViaNames = append(entry.ViaNames, name)
+	}
 	for _, reason := range reasons {
 		if !containsString(entry.Reasons, reason) {
 			entry.Reasons = append(entry.Reasons, reason)
@@ -465,6 +503,14 @@ func (r *resolver) markUnbound(agent AgentInput, need registry.Need, via string,
 		entry.AgentNames = append(entry.AgentNames, agent.Name)
 	}
 }
+
+// NeededVia reports whether profileID's resolver needs it.
+func (u UnboundNeed) NeededVia(profileID string) bool { return containsString(u.Via, profileID) }
+
+// BoundOnce reports whether the need is bound for the app or the
+// organization rather than chosen at launch: a shared need, or one a
+// resolver injects.
+func (u UnboundNeed) BoundOnce() bool { return u.Need.Shared() || len(u.Via) > 0 }
 
 // ProfilesByAgent lists, per agent id, the profiles its needs are bound to.
 func (r *Resolution) ProfilesByAgent() map[string][]string {
@@ -610,8 +656,8 @@ func (r *Resolution) Error() error {
 		if len(need.Need.Capabilities) > 0 {
 			label += " with " + strings.Join(need.Need.Capabilities, ", ")
 		}
-		if need.Via != "" {
-			label += " for profile " + need.Via
+		if len(need.Via) > 0 {
+			label += " for profiles " + strings.Join(need.Via, ", ")
 		}
 		part := fmt.Sprintf("%s, needed by %s", label, strings.Join(need.AgentNames, ", "))
 		if len(need.Reasons) > 0 {

@@ -172,8 +172,8 @@ entries:
 		"deps should have been restored from the guild store")
 	require.Equal(t, &protocol.AgentLock{App: "com.example.analyst", Version: "1.0.0", File: "locks/analyst.txt", SHA256: "abc"},
 		sup.spec(t, guildID, "analyst").ForgeLock, "the lock should have been restored from the guild store")
-	require.Equal(t, &protocol.AppRef{ID: "com.example.analyst", Version: "1.0.0"},
-		sup.spec(t, guildID, "analyst").ForgeApp, "the app version should have been restored from the guild store")
+	require.Equal(t, &protocol.AppRef{ID: "com.example.analyst", Version: "1.0.0", Org: "org-deps"},
+		sup.spec(t, guildID, "analyst").ForgeApp, "the app version should have been restored from the guild store, run by the guild's organization")
 
 	// Sibling agents must not inherit them — per-agent scoping is the whole point.
 	handler.handleSpawn(ctx, &protocol.SpawnRequest{

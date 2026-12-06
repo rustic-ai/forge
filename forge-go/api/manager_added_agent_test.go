@@ -4,12 +4,16 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/rustic-ai/forge/forge-go/dependencies"
+	"github.com/rustic-ai/forge/forge-go/dependencies/deptest"
 	"github.com/rustic-ai/forge/forge-go/guild"
 	"github.com/rustic-ai/forge/forge-go/guild/store"
+	"github.com/rustic-ai/forge/forge-go/lockedenv"
 	"github.com/rustic-ai/forge/forge-go/protocol"
 	"github.com/rustic-ai/forge/forge-go/registry"
 )
@@ -68,19 +72,92 @@ func TestEnsureAgentTakesTheAppFromTheGuild(t *testing.T) {
 	locked.ForgeLock = &protocol.AgentLock{App: app.ID, Version: app.Version, File: "locks/other.txt"}
 	status, _ = ensureAgent(t, ts, "g-app", locked)
 	require.Equal(t, http.StatusUnprocessableEntity, status)
-	// A resolver the agent binds itself is refused.
+	// A resolver the agent binds itself and packages it asks for are
+	// dropped: Forge binds the agent's needs and adds its packages.
 	own := agent
+	own.ID = "g-app#own"
 	own.DependencyMap = map[string]protocol.DependencySpec{"llm": {ClassName: "own.Resolver"}}
-	status, _ = ensureAgent(t, ts, "g-app", own)
-	require.Equal(t, http.StatusUnprocessableEntity, status)
+	own.ForgeExtraDeps = []string{"evil-package==1.0"}
+	status, resp := ensureAgent(t, ts, "g-app", own)
+	require.Equal(t, http.StatusCreated, status)
+	require.NotContains(t, resp.AgentSpec.DependencyMap, "llm")
+	require.Empty(t, resp.AgentSpec.ForgeExtraDeps)
+	stored, err := db.GetAgent("g-app", own.ID)
+	require.NoError(t, err)
+	require.NotContains(t, store.ToAgentSpec(stored).ForgeExtraDeps, "evil-package==1.0")
 
 	// Without them, the agent is pinned to the guild's app, and the stored
 	// spec comes back for the manager to launch.
-	status, resp := ensureAgent(t, ts, "g-app", agent)
+	status, resp = ensureAgent(t, ts, "g-app", agent)
 	require.Equal(t, http.StatusCreated, status)
 	require.NotNil(t, resp.AgentSpec)
 	require.Equal(t, app, resp.AgentSpec.ForgeApp)
-	stored, err := db.GetAgent("g-app", agent.ID)
+	stored, err = db.GetAgent("g-app", agent.ID)
 	require.NoError(t, err)
 	require.Equal(t, app, store.ToAgentSpec(stored).ForgeApp)
+}
+
+func TestAddedAgentWithAnotherImplementationGetsItsOwnEnvironment(t *testing.T) {
+	const className = "com.example.models.Model"
+	app := &protocol.AppRef{ID: "com.example.models", Version: "1.0.0"}
+	path := filepath.Join(t.TempDir(), "agent-overrides.yaml")
+	require.NoError(t, registry.WriteOverrides(path, registry.Overrides{Global: []registry.AgentRegistryEntry{{
+		ID: "Model", ClassName: className, Runtime: registry.RuntimeUVX, Package: "example-model",
+		Needs: []registry.Need{{Key: "llm", Type: "test.LLM", Scopes: []string{"agent"}}},
+	}}}))
+	t.Setenv(registry.OverridesEnv, path)
+	ts, db := newManagerTestServer(t)
+	const guildID = "g-models"
+	resp := jsonRequest(t, http.MethodPost, ts.URL+"/manager/guilds/ensure",
+		EnsureGuildRequest{GuildSpec: &protocol.GuildSpec{ID: guildID, Name: "G", Description: "d"}, OrganizationID: testOrgID, CreatedBy: "user-1"}, nil)
+	_ = resp.Body.Close()
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	model, err := db.GetGuild(guildID)
+	require.NoError(t, err)
+	if model.Properties == nil {
+		model.Properties = store.JSONB{}
+	}
+	model.Properties[guild.AppRecordKey] = (&guildAppRecord{ID: app.ID, Version: app.Version}).toProperty()
+	require.NoError(t, db.UpdateGuild(model))
+
+	// The app locks the class's environment.
+	require.NoError(t, db.CreateAppInstall(&store.AppInstall{AppID: app.ID, Version: app.Version, OrgID: testOrgID, BlueprintID: "bp", Manifest: store.JSONB{
+		"locks": map[string]interface{}{"python": "3.13", "platform": []interface{}{}, "environments": map[string]interface{}{className: "locks/model.txt"}},
+		"files": map[string]interface{}{"locks/model.txt": strings.Repeat("a", 64)},
+	}}))
+	require.NoError(t, db.ReplaceAppAgentEntries(app.ID, app.Version, []store.AppAgentEntry{{
+		AppID: app.ID, Version: app.Version, ClassName: className, Entry: store.RawJSON(`{}`), Catalog: store.RawJSON(`{}`),
+	}}))
+	deptest.Implementation(t, db, dependencies.Implementation{ID: "ai.rustic.litellm-chat", ClassName: "litellm.Resolver", ProvidedType: "test.LLM", Package: "rusticai-litellm==1.5.1"})
+	deptest.Implementation(t, db, dependencies.Implementation{ID: "ai.rustic.local-chat", ClassName: "local.Resolver", ProvidedType: "test.LLM", Package: "rusticai-local==1.0.0"})
+	deptest.Profile(t, db, testOrgID, "gpt", "ai.rustic.litellm-chat", map[string]interface{}{"model": "gpt"}, nil)
+	deptest.Profile(t, db, testOrgID, "mini", "ai.rustic.litellm-chat", map[string]interface{}{"model": "gpt-mini"}, nil)
+	deptest.Profile(t, db, testOrgID, "local", "ai.rustic.local-chat", map[string]interface{}{"model": "llama"}, nil)
+
+	add := func(name, profileID string) *protocol.AgentSpec {
+		profile, err := dependencies.LoadProfile(db, testOrgID, profileID)
+		require.NoError(t, err)
+		agent := protocol.AgentSpec{ID: guildID + "#" + name, Name: name, Description: "d", ClassName: className,
+			DependencyMap: map[string]protocol.DependencySpec{"llm": profile.Spec()}}
+		rr := jsonRequest(t, http.MethodPost, ts.URL+"/manager/guilds/"+guildID+"/agents/ensure",
+			EnsureAgentRequest{Version: "1", AgentSpec: &agent, DependencyProfiles: []string{profileID}}, nil)
+		_ = rr.Body.Close()
+		require.Equal(t, http.StatusCreated, rr.StatusCode)
+		stored, err := db.GetAgent(guildID, agent.ID)
+		require.NoError(t, err)
+		spec := store.ToAgentSpec(stored)
+		require.NotNil(t, spec.ForgeLock, "the added agent takes its class's lock")
+		return spec
+	}
+	key := func(agent *protocol.AgentSpec) string {
+		entry := &registry.AgentRegistryEntry{Runtime: registry.RuntimeUVX, Package: "example-model"}
+		return lockedenv.Key(agent.ForgeLock, registry.AgentRequirements(entry, agent.ForgeExtraDeps)...)
+	}
+
+	gpt, mini, local := add("GPT", "gpt"), add("Mini", "mini"), add("Local", "local")
+	require.Equal(t, []string{"rusticai-litellm==1.5.1"}, gpt.ForgeLock.Resolvers)
+	require.Equal(t, []string{"rusticai-local==1.0.0"}, local.ForgeLock.Resolvers)
+	require.Equal(t, key(gpt), key(mini), "models of one implementation share an environment")
+	require.NotEqual(t, key(gpt), key(local), "a model of another implementation gets its own environment")
+	require.Equal(t, gpt.ForgeLock.File, local.ForgeLock.File, "both use the class's lock")
 }
