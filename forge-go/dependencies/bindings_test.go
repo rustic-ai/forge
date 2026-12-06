@@ -272,7 +272,7 @@ func newTestStore(t *testing.T) store.Store {
 	return db
 }
 
-func TestResolveSkipsOptionalResolverNeedsNothingBinds(t *testing.T) {
+func TestResolveNeverBindsOptionalResolverNeeds(t *testing.T) {
 	splitter := testProfile("splitter", "ai.rustic.splitter", "t.Splitter", "split==1",
 		ImplementationNeed{Key: "embeddings", Type: "t.Embeddings", Optional: true})
 	splitter.DisplayName = "Text splitter"
@@ -288,14 +288,31 @@ func TestResolveSkipsOptionalResolverNeedsNothingBinds(t *testing.T) {
 		t.Fatalf("an unbound optional need blocked or bound: %+v", res)
 	}
 
-	res, err = Resolve(testCatalog([]*Profile{splitter, embeddings},
-		orgBinding("textsplitter", "t.Splitter", "splitter"), orgBinding("embeddings", "t.Embeddings", "bge")),
-		Input{Agents: []AgentInput{agentInput("a", need)}})
+	// An organization default for the type doesn't bind it either: the
+	// splitter would bring that profile's credentials and packages into an
+	// agent that never embeds.
+	catalog := testCatalog([]*Profile{splitter, embeddings},
+		orgBinding("textsplitter", "t.Splitter", "splitter"), orgBinding("embeddings", "t.Embeddings", "bge"))
+	res, err = Resolve(catalog, Input{Agents: []AgentInput{agentInput("a", need)}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(res.Bound) != 2 || res.Bound[1].ProfileID != "bge" || res.Bound[1].Via != "splitter" {
-		t.Fatalf("a bound optional need isn't injected: %+v", res.Bound)
+	if len(res.Bound) != 1 || res.Bound[0].ProfileID != "splitter" {
+		t.Fatalf("an optional need was bound from a default: %+v", res.Bound)
+	}
+	if pkgs := res.PackagesByAgent()["a"]; strings.Join(pkgs, ",") != "split==1" {
+		t.Fatalf("packages = %v", pkgs)
+	}
+
+	// When the agent needs the key itself, it is bound once, for that need,
+	// and the splitter finds it beside it.
+	res, err = Resolve(catalog, Input{Agents: []AgentInput{agentInput("a", need,
+		registry.Need{Key: "embeddings", Type: "t.Embeddings", Scopes: []string{registry.ScopeGuild}})}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Bound) != 2 || res.Bound[1].ProfileID != "bge" || res.Bound[1].Via != "" {
+		t.Fatalf("the agent's own need isn't bound: %+v", res.Bound)
 	}
 	if pkgs := res.PackagesByAgent()["a"]; strings.Join(pkgs, ",") != "embed==1,split==1" {
 		t.Fatalf("packages = %v", pkgs)

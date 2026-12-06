@@ -358,7 +358,7 @@ func Resolve(catalog *Catalog, in Input) (*Resolution, error) {
 	}
 	for _, agent := range in.Agents {
 		for _, need := range agent.Needs {
-			if err := r.walk(agent, need, "", false, nil); err != nil {
+			if err := r.walk(agent, need, "", nil); err != nil {
 				return nil, err
 			}
 		}
@@ -382,10 +382,9 @@ type resolver struct {
 	unbound map[string]*UnboundNeed
 }
 
-// walk binds one need. via is the profile whose resolver needs it, and an
-// optional need of a resolver that nothing binds is skipped; chain lists the
-// implementations walked through, for finding cycles.
-func (r *resolver) walk(agent AgentInput, need registry.Need, via string, optional bool, chain []string) error {
+// walk binds one need. via is the profile whose resolver needs it; chain
+// lists the implementations walked through, for finding cycles.
+func (r *resolver) walk(agent AgentInput, need registry.Need, via string, chain []string) error {
 	if profileID, ok := agent.LaunchProfiles[need.Key]; ok && via == "" {
 		return r.bindLaunch(agent, need, profileID, chain)
 	}
@@ -413,9 +412,6 @@ func (r *resolver) walk(agent AgentInput, need registry.Need, via string, option
 			continue
 		}
 		return r.bind(agent, need, profile, level, via, chain)
-	}
-	if optional {
-		return nil
 	}
 	r.markUnbound(agent, need, via, reasons)
 	return nil
@@ -449,11 +445,18 @@ func (r *resolver) bind(agent AgentInput, need registry.Need, profile *Profile, 
 	}
 	chain = append(append([]string(nil), chain...), profile.ImplementationID)
 	for _, child := range profile.Needs {
+		// An optional need is never bound for the resolver's sake: it uses
+		// the key when another need of the agent or guild binds it (a text
+		// splitter fits its chunks to the embeddings a vector store binds),
+		// so it brings no profile, credentials or packages of its own.
+		if child.Optional {
+			continue
+		}
 		key, err := child.keyFor(profile)
 		if err != nil {
 			return err
 		}
-		if err := r.walk(agent, registry.Need{Key: key, Type: child.Type, Scopes: need.Scopes}, profile.ID, child.Optional, chain); err != nil {
+		if err := r.walk(agent, registry.Need{Key: key, Type: child.Type, Scopes: need.Scopes}, profile.ID, chain); err != nil {
 			return err
 		}
 	}
