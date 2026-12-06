@@ -167,6 +167,9 @@ func StartClient(ctx context.Context, config *ClientConfig) error {
 		controlPlane = control.NewRedisControlTransport(rdb)
 		statusStore = supervisor.NewRedisAgentStatusStore(rdb)
 		msgBackend = messaging.NewRedisBackend(rdb)
+		// rusticai-forge leaves Redis out: agents and guild managers get it
+		// from the host that runs them on Redis.
+		registry.AddHostExtraDeps(protocol.RedisMessagingPackage)
 	} else {
 		return fmt.Errorf("either --redis or --nats URL is required for distributed client mode")
 	}

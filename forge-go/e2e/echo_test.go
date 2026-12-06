@@ -111,6 +111,8 @@ func TestLevel1_EchoAgentIntegration(t *testing.T) {
 			pwd, _ := os.Getwd()
 			forgePythonPath, _ := filepath.Abs(filepath.Join(pwd, "..", "..", "forge-python"))
 			t.Setenv("FORGE_PYTHON_PKG", forgePythonPath)
+			// The agent talks to Redis itself, as on a Redis host, which adds the package.
+			t.Setenv("FORGE_EXTRA_DEPS", protocol.RedisMessagingPackage)
 
 			regConfPath := filepath.Join(pwd, "..", "conf", "forge-agent-registry.yaml")
 			r, err := registry.Load(regConfPath, nil)

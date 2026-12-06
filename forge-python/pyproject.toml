@@ -9,12 +9,18 @@ dependencies = [
     "pyzmq>=26.0.0,<28.0.0",
     # DO NOT CHANGE THESE TO LOCAL FILE PATHS. Always use package references.
     "rusticai-core>=1.5.4,<2.0.0",
-    "rusticai-redis>=1.5.1,<2.0.0",
     "httpx>=0.28.1,<1.0.0",
 ]
 
+[project.optional-dependencies]
+# Redis messaging and control. A Forge host on Redis adds rusticai-redis to the
+# environments it prepares; a NATS host does not need it.
+# DO NOT CHANGE THIS TO A LOCAL FILE PATH. Always use package references.
+redis = ["rusticai-redis>=1.5.1,<2.0.0"]
+
 [dependency-groups]
 dev = [
+    "rusticai-redis>=1.5.1,<2.0.0",
     "pytest>=9.2.0,<10.0.0",
     "pytest-xdist>=3.5.0,<4.0.0",
     "requests>=2.33.0,<3.0.0",

@@ -390,3 +390,26 @@ func TestUVPythonDefaultsToSupportedVersion(t *testing.T) {
 		t.Errorf("UVPython() = %q, want the FORGE_UV_PYTHON value", got)
 	}
 }
+
+func TestAddHostExtraDepsAppendsOnce(t *testing.T) {
+	t.Setenv("FORGE_EXTRA_DEPS", "")
+	AddHostExtraDeps("rusticai-redis")
+	if got := os.Getenv("FORGE_EXTRA_DEPS"); got != "rusticai-redis" {
+		t.Fatalf("FORGE_EXTRA_DEPS = %q, want rusticai-redis", got)
+	}
+
+	t.Setenv("FORGE_EXTRA_DEPS", "pandas, rusticai-redis")
+	AddHostExtraDeps("rusticai-redis", "numpy")
+	if got := os.Getenv("FORGE_EXTRA_DEPS"); got != "pandas, rusticai-redis,numpy" {
+		t.Fatalf("FORGE_EXTRA_DEPS = %q, want pandas, rusticai-redis,numpy", got)
+	}
+
+	entry := &AgentRegistryEntry{Runtime: RuntimeUVX, Package: "rusticai-core"}
+	found := false
+	for _, requirement := range DependencyRequirements(entry, nil) {
+		found = found || requirement == "rusticai-redis"
+	}
+	if !found {
+		t.Fatalf("DependencyRequirements does not include the host's rusticai-redis")
+	}
+}

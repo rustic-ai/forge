@@ -206,7 +206,7 @@ Full detail on the secret chain, OAuth PKCE flow, and keychain bridging is in [S
 | `FORGE_UV_CACHE_DIR` (+ `UV_CACHE_DIR`, `XDG_CACHE_HOME`, `XDG_DATA_HOME`) | — | Writable cache/data dirs for `uv`/`uvx` when spawning agent processes. |
 | `FORGE_UVX_PATH` | — | Override the `uvx` binary path. |
 | `FORGE_AGENT_REGISTRY` | — | Path to `forge-agent-registry.yaml`. |
-| `FORGE_EXTRA_DEPS` | — | Extra Python dependencies to install alongside **every** agent in the guild. For per-agent packages, prefer the `forge_extra_deps` field on an agent spec (see below). |
+| `FORGE_EXTRA_DEPS` | — | Extra Python dependencies to install alongside **every** agent in the guild. For per-agent packages, prefer the `forge_extra_deps` field on an agent spec (see below). A server or client node on the Redis backend adds `rusticai-redis` to it at startup: `rusticai-forge` leaves Redis out, as an optional `redis` extra, so agent environments on NATS don't install it. |
 | `FORGE_DATABASE_URL` | — | Deployment-time equivalent of `--db` for container/process managers. |
 | `FORGE_AGENT_TRANSPORT` | — | Default agent transport (`direct` \| `supervisor-zmq`), deployment-time equivalent of `--default-agent-transport`. |
 | `FORGE_INJECT_FS` / `FORGE_INJECT_NET` | — | Sandbox/supervisor injection toggles for filesystem/network access. |

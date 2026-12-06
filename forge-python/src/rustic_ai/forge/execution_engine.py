@@ -7,19 +7,21 @@ import threading
 import time
 import uuid
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional, Type
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Type
 
 import nats
 import nats.errors
 import nats.js.api
 import nats.js.errors
-from redis import Redis
 
 from rustic_ai.core.agents.system.launch import new_launch_id
 from rustic_ai.core.guild.agent import Agent, AgentSpec
 from rustic_ai.core.guild.dsl import GuildSpec
 from rustic_ai.core.guild.execution.execution_engine import ExecutionEngine
 from rustic_ai.core.messaging import Client, MessageTrackingClient, MessagingConfig
+
+if TYPE_CHECKING:
+    from redis import Redis
 
 logger = logging.getLogger(__name__)
 
@@ -37,6 +39,19 @@ def _ctrl_sanitize(name: str) -> str:
 def _kv_sanitize(name: str) -> str:
     """Matches Go kvSanitize: allow only [a-zA-Z0-9-_.], replace others with '_'."""
     return re.sub(r"[^a-zA-Z0-9\-_.]", "_", name)
+
+
+def _redis_client(host: str, port: int, db: int) -> "Redis":
+    """Connects to the Redis control plane. Redis is optional: a Forge host on
+    Redis installs it (rusticai-redis) into the guild manager's environment."""
+    try:
+        from redis import Redis
+    except ImportError as exc:
+        raise RuntimeError(
+            "The Redis control plane needs the redis package; install "
+            "rusticai-forge[redis], or set NATS_URL to use NATS."
+        ) from exc
+    return Redis(host=host, port=port, db=db)
 
 
 def _decode_redis(value: bytes | str) -> str:
@@ -243,7 +258,7 @@ class ForgeExecutionEngine(ExecutionEngine):
             host = os.environ.get("REDIS_HOST", "localhost")
             port = int(os.environ.get("REDIS_PORT", "6379"))
             db = int(os.environ.get("REDIS_DB", "0"))
-            self._rdb = Redis(host=host, port=port, db=db)
+            self._rdb = _redis_client(host=host, port=port, db=db)
 
     def _send_command(self, command: str, payload: dict) -> Optional[dict]:
         """Sends a command to the control queue and waits for a response."""

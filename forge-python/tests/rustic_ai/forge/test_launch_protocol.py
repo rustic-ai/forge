@@ -437,7 +437,7 @@ def engine():
     redis.connection_pool = MagicMock()
     redis.connection_pool.connection_kwargs = {"host": "localhost"}
     redis.brpop.return_value = (b"q", json.dumps({"success": True}).encode())
-    with patch("rustic_ai.forge.execution_engine.Redis", return_value=redis):
+    with patch("rustic_ai.forge.execution_engine._redis_client", return_value=redis):
         eng = ForgeExecutionEngine(guild_id="guild-1", organization_id="org-1")
     eng._accepted_warmup_seconds = 0
     return eng, redis

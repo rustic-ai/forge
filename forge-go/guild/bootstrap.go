@@ -2,7 +2,6 @@ package guild
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"github.com/rustic-ai/forge/forge-go/applayers"
@@ -254,44 +253,7 @@ func applyDefaults(spec *protocol.GuildSpec) {
 
 	// Messaging default (env var overrides supported)
 	if spec.Properties["messaging"] == nil {
-		backendModule := os.Getenv("RUSTIC_AI_MESSAGING_MODULE")
-		if backendModule == "" {
-			backendModule = "rustic_ai.redis.messaging.backend"
-		}
-		backendClass := os.Getenv("RUSTIC_AI_MESSAGING_CLASS")
-		if backendClass == "" {
-			backendClass = "RedisMessagingBackend"
-		}
-		var backendConfig map[string]interface{}
-		if raw := os.Getenv("RUSTIC_AI_MESSAGING_BACKEND_CONFIG"); raw != "" {
-			_ = json.Unmarshal([]byte(raw), &backendConfig)
-		}
-		if backendConfig == nil {
-			if backendClass == "NATSMessagingBackend" {
-				backendConfig = map[string]interface{}{}
-			} else {
-				redisHost := os.Getenv("REDIS_HOST")
-				if redisHost == "" {
-					redisHost = "localhost"
-				}
-				redisPort := os.Getenv("REDIS_PORT")
-				if redisPort == "" {
-					redisPort = "6379"
-				}
-				backendConfig = map[string]interface{}{
-					"redis_client": map[string]interface{}{
-						"host": redisHost,
-						"port": redisPort,
-						"db":   0,
-					},
-				}
-			}
-		}
-		spec.Properties["messaging"] = map[string]interface{}{
-			"backend_module": backendModule,
-			"backend_class":  backendClass,
-			"backend_config": backendConfig,
-		}
+		spec.Properties["messaging"] = protocol.DefaultMessaging()
 	}
 
 	applyStateManagerDefault(spec)

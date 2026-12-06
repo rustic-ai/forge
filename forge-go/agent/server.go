@@ -211,13 +211,16 @@ func StartServer(ctx context.Context, cfg *ServerConfig) error {
 		controlPlane = natsCP
 		statusStore = natsStatus
 		_ = os.Setenv("NATS_URL", natsURL)
-		_ = os.Setenv("RUSTIC_AI_MESSAGING_MODULE", "rustic_ai.nats.messaging.backend")
-		_ = os.Setenv("RUSTIC_AI_MESSAGING_CLASS", "NATSMessagingBackend")
+		_ = os.Setenv(protocol.EnvMessagingModule, protocol.NATSMessagingModule)
+		_ = os.Setenv(protocol.EnvMessagingClass, protocol.NATSMessagingClass)
 		l.Info("Using NATS messaging + control plane", "nats_url", natsURL)
 	} else {
 		msgBackend = messaging.NewRedisBackend(redisClient)
 		controlPlane = control.NewRedisControlTransport(redisClient)
 		statusStore = supervisor.NewRedisAgentStatusStore(redisClient)
+		// rusticai-forge leaves Redis out: agents and guild managers get it
+		// from the host that runs them on Redis.
+		registry.AddHostExtraDeps(protocol.RedisMessagingPackage)
 		l.Info("Using Redis messaging + control plane")
 	}
 

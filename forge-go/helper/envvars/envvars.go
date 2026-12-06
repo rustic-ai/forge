@@ -132,8 +132,7 @@ func BuildAgentLaunch(
 // buildMessaging resolves the messaging client an agent connects with, from the guild's
 // messaging properties, the node's environment and Forge's defaults.
 func buildMessaging(guildSpec *protocol.GuildSpec, orgID string) ManifestMessaging {
-	backendModule := "rustic_ai.redis.messaging.backend"
-	backendClass := "RedisMessagingBackend"
+	backendModule, backendClass := protocol.DefaultMessagingBackend()
 	backendConfig := map[string]interface{}{}
 	if guildSpec.Properties != nil {
 		if msgMap, ok := guildSpec.Properties["messaging"].(map[string]interface{}); ok {

@@ -465,6 +465,31 @@ func DependencyRequirements(entry *AgentRegistryEntry, extraDeps []string) []str
 	return appendAgentRequirements(requirements, entry, extraDeps)
 }
 
+// AddHostExtraDeps adds packages to this host's FORGE_EXTRA_DEPS, which every
+// agent environment it prepares or launches includes. A package already
+// listed is not added again.
+func AddHostExtraDeps(packages ...string) {
+	current := os.Getenv("FORGE_EXTRA_DEPS")
+	listed := map[string]bool{}
+	for _, dep := range strings.Split(current, ",") {
+		if dep = strings.TrimSpace(dep); dep != "" {
+			listed[dep] = true
+		}
+	}
+	for _, pkg := range packages {
+		if pkg = strings.TrimSpace(pkg); pkg == "" || listed[pkg] {
+			continue
+		}
+		listed[pkg] = true
+		if strings.TrimSpace(current) == "" {
+			current = pkg
+		} else {
+			current += "," + pkg
+		}
+	}
+	_ = os.Setenv("FORGE_EXTRA_DEPS", current)
+}
+
 // PlatformRequirements lists the Python packages the host provides to every
 // agent: the Forge runner and rustic-ai core.
 func PlatformRequirements() []string {

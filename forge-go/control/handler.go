@@ -360,11 +360,7 @@ func (h *ControlQueueHandler) handleSpawn(ctx context.Context, req *protocol.Spa
 			Description: "Guild " + name,
 			Agents:      []protocol.AgentSpec{},
 			Properties: map[string]interface{}{
-				"messaging": map[string]interface{}{
-					"backend_module": "rustic_ai.redis.messaging.backend",
-					"backend_class":  "RedisMessagingBackend",
-					"backend_config": map[string]interface{}{},
-				},
+				"messaging": protocol.DefaultMessaging(),
 			},
 		}
 	}

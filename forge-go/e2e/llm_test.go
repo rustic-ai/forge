@@ -105,6 +105,8 @@ func TestLevel3_LLMAgentIntegration(t *testing.T) {
 	pwd, _ := os.Getwd()
 	forgePythonPath := filepath.Join(pwd, "..", "..", "forge-python")
 	t.Setenv("FORGE_PYTHON_PKG", forgePythonPath)
+	// The agent talks to Redis itself, as on a Redis host, which adds the package.
+	t.Setenv("FORGE_EXTRA_DEPS", protocol.RedisMessagingPackage)
 
 	r, err := registry.Load("../conf/forge-agent-registry.yaml", nil)
 	require.NoError(t, err, "Failed to load custom registry yaml")

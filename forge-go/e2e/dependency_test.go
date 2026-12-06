@@ -107,6 +107,8 @@ func TestLevel2_FileDependencyIntegration(t *testing.T) {
 	pwd, _ := os.Getwd()
 	forgePythonPath := filepath.Join(pwd, "..", "..", "forge-python")
 	t.Setenv("FORGE_PYTHON_PKG", forgePythonPath)
+	// The agent talks to Redis itself, as on a Redis host, which adds the package.
+	t.Setenv("FORGE_EXTRA_DEPS", protocol.RedisMessagingPackage)
 
 	// Use an e2e-local registry fixture that explicitly includes FileManagerAgent.
 	regConfPath := filepath.Join(t.TempDir(), "registry.yaml")
