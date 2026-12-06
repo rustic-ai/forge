@@ -1,4 +1,5 @@
 import fcntl
+import json
 import os
 import socket
 import subprocess
@@ -72,8 +73,21 @@ def redis_server() -> Generator[int, None, None]:
     if not redis_bin:
         pytest.skip("redis-server not found in PATH")
 
+    redis_dir = tempfile.TemporaryDirectory()
     proc = subprocess.Popen(
-        [redis_bin, "--port", str(port)],
+        [
+            redis_bin,
+            "--port",
+            str(port),
+            # No persistence: a dump.rdb left in the working directory
+            # would replay an earlier run's messages into this one.
+            "--save",
+            "",
+            "--appendonly",
+            "no",
+            "--dir",
+            redis_dir.name,
+        ],
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     )
@@ -95,6 +109,7 @@ def redis_server() -> Generator[int, None, None]:
 
     proc.terminate()
     proc.wait(timeout=5)
+    redis_dir.cleanup()
 
 
 @pytest.fixture(scope="module")
@@ -126,6 +141,14 @@ filesystem:
         forge_log = open(Path(tmpdir) / "forge_server.log", "w")
         server_env = os.environ.copy()
         server_env["FORGE_HOME"] = str(forge_home)
+        # The server reads credential declarations from the agent registry at
+        # startup; its default path is relative to forge-go.
+        server_env["FORGE_AGENT_REGISTRY"] = str(
+            repo_root / "forge-go" / "conf" / "forge-agent-registry.yaml"
+        )
+        # The default identity mode is local, which needs a local user and org.
+        server_env["FORGE_LOCAL_USER_ID"] = "contract-user"
+        server_env["FORGE_LOCAL_ORGANIZATION_ID"] = "org-contract-1"
 
         forge_proc = subprocess.Popen(
             [
@@ -164,6 +187,21 @@ filesystem:
                 + (Path(tmpdir) / "forge_server.log").read_text()
             )
 
+        # Guild bootstrap reads each agent's dependencies from the catalog, so
+        # the echo agent the tests launch must be registered there first.
+        echo_agent = json.loads(
+            (
+                repo_root
+                / "forge-go"
+                / "e2e"
+                / "testdata"
+                / "rustic_ui_seed"
+                / "echo_agent.json"
+            ).read_text()
+        )
+        resp = requests.post(f"{server_url}/catalog/agents", json=echo_agent)
+        assert resp.status_code == 201, resp.text
+
         yield server_url
 
         forge_proc.terminate()
@@ -183,12 +221,17 @@ def test_rest_api_contract_create_guild(go_server):
     """
     payload = {
         "org_id": "org-contract-1",
+        "user_id": "contract-user",
         "spec": {
             "id": "my-guild",
             "name": "Contract Guild",
             "description": "testing 123",
             "agents": [
-                {"id": "a-1", "name": "First Agent", "class_name": "test.Agent1"}
+                {
+                    "id": "a-1",
+                    "name": "First Agent",
+                    "class_name": "rustic_ai.core.agents.testutils.echo_agent.EchoAgent",
+                }
             ],
             "properties": {},
         },
@@ -196,7 +239,7 @@ def test_rest_api_contract_create_guild(go_server):
 
     # 1. API creates guild
     resp = requests.post(f"{go_server}/api/guilds", json=payload)
-    assert resp.status_code == 201
+    assert resp.status_code == 201, resp.text
 
     data = resp.json()
     assert "id" in data
@@ -214,7 +257,10 @@ def test_rest_api_contract_create_guild(go_server):
     assert len(get_data["agents"]) == 1
     assert get_data["agents"][0]["id"] == "a-1"
     assert get_data["agents"][0]["name"] == "First Agent"
-    assert get_data["agents"][0]["class_name"] == "test.Agent1"
+    assert (
+        get_data["agents"][0]["class_name"]
+        == "rustic_ai.core.agents.testutils.echo_agent.EchoAgent"
+    )
 
 
 @pytest.mark.xdist_group("forge_server")
@@ -232,6 +278,7 @@ def test_rest_api_filesystem_contract(go_server):
     # To use a known guild_id, we create one first
     payload = {
         "org_id": "org-contract-1",
+        "user_id": "contract-user",
         "spec": {
             "id": "file-guild",
             "name": "File Guild",
@@ -245,7 +292,7 @@ def test_rest_api_filesystem_contract(go_server):
         },
     }
     resp = requests.post(f"{go_server}/api/guilds", json=payload)
-    assert resp.status_code == 201
+    assert resp.status_code == 201, resp.text
     guild_id = resp.json()["id"]
 
     resp_up = requests.post(f"{go_server}/api/guilds/{guild_id}/files/", files=files)
