@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/rustic-ai/forge/forge-go/helper/envvars"
 	"github.com/rustic-ai/forge/forge-go/protocol"
 	"github.com/rustic-ai/forge/forge-go/registry"
 	"github.com/stretchr/testify/require"
@@ -13,14 +14,15 @@ import (
 
 type stubSupervisor struct {
 	launched bool
+	launch   envvars.AgentLaunch
 }
 
-func (s *stubSupervisor) Launch(ctx context.Context, guildID string, agentSpec *protocol.AgentSpec, reg *registry.Registry, env []string) error {
+func (s *stubSupervisor) Launch(ctx context.Context, guildID string, agentSpec *protocol.AgentSpec, reg *registry.Registry, launch envvars.AgentLaunch) error {
 	_ = ctx
 	_ = guildID
 	_ = agentSpec
 	_ = reg
-	_ = env
+	s.launch = launch
 	s.launched = true
 	return nil
 }
@@ -70,7 +72,7 @@ entries:
 		"guild-1",
 		&protocol.AgentSpec{ID: "agent-1", ClassName: "test.Agent"},
 		reg,
-		[]string{protocol.EnvForgeAgentTransport + "=" + string(protocol.AgentTransportSupervisorZMQ)},
+		envvars.AgentLaunch{LaunchID: "L1", Env: []string{protocol.EnvForgeAgentTransport + "=" + string(protocol.AgentTransportSupervisorZMQ)}},
 	)
 	require.NoError(t, err)
 	require.True(t, dockerSup.launched)

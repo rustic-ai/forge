@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/rustic-ai/forge/forge-go/helper/envvars"
 	"github.com/rustic-ai/forge/forge-go/protocol"
 	"github.com/rustic-ai/forge/forge-go/registry"
 	"github.com/rustic-ai/forge/forge-go/supervisor"
@@ -106,6 +107,8 @@ func TestLevel2_FileDependencyIntegration(t *testing.T) {
 	pwd, _ := os.Getwd()
 	forgePythonPath := filepath.Join(pwd, "..", "..", "forge-python")
 	t.Setenv("FORGE_PYTHON_PKG", forgePythonPath)
+	// The agent talks to Redis itself, as on a Redis host, which adds the package.
+	t.Setenv("FORGE_EXTRA_DEPS", protocol.RedisMessagingPackage)
 
 	// Use an e2e-local registry fixture that explicitly includes FileManagerAgent.
 	regConfPath := filepath.Join(t.TempDir(), "registry.yaml")
@@ -130,7 +133,8 @@ func TestLevel2_FileDependencyIntegration(t *testing.T) {
 	defer cancelAgent()
 
 	go func() {
-		err := sup.Launch(agentCtx, guildSpec.ID, &agentSpec, r, env)
+		// The specs travel in the legacy variables above; a launch without specs has no manifest.
+		err := sup.Launch(agentCtx, guildSpec.ID, &agentSpec, r, envvars.AgentLaunch{Env: env})
 		if err != nil && !strings.Contains(err.Error(), "killed") {
 			t.Logf("Agent process exited with error: %v", err)
 		}

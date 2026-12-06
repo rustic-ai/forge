@@ -14,6 +14,7 @@ import (
 	"github.com/rustic-ai/forge/forge-go/guild"
 	"github.com/rustic-ai/forge/forge-go/guild/store"
 	"github.com/rustic-ai/forge/forge-go/helper/idgen"
+	"github.com/rustic-ai/forge/forge-go/launchevents"
 	"github.com/rustic-ai/forge/forge-go/protocol"
 	"github.com/rustic-ai/forge/forge-go/registry"
 	"github.com/rustic-ai/forge/forge-go/scheduler"
@@ -375,26 +376,63 @@ func (s *Server) startUpgradedGuild(ctx context.Context, guildID string, plan *s
 	if s.controlPusher == nil {
 		return "the control plane is unavailable"
 	}
-	if err := guild.EnqueueGuildManagerSpawn(ctx, s.controlPusher, s.infraPublisher, spec, model.OrganizationID, model.CreatedBy); err != nil {
-		return "starting the chat failed: " + err.Error()
-	}
-	waitFor := []string{guildID + "#manager_agent"}
+	managerID := guildID + "#manager_agent"
+	waitFor := []string{managerID}
 	for _, agent := range plan.Rows.Agents {
 		waitFor = append(waitFor, agent.ID)
 	}
+	// Statuses and failures of earlier launches must neither fail nor pass the new one. Remember
+	// the launches known now, and forget the recorded failures: the new manager would otherwise
+	// not relaunch an agent whose last failure was terminal.
+	launches := newUpgradeLaunches()
+	for _, agentID := range waitFor {
+		if status, err := s.statusStore.GetStatus(ctx, guildID, agentID); err == nil && status != nil {
+			launches.forget(status.LaunchID)
+		}
+	}
+	launches.forget(decodeLaunchFailure(model.LastError).LaunchID)
+	for _, agent := range model.Agents {
+		launches.forget(decodeLaunchFailure(agent.LastError).LaunchID)
+	}
+	if err := s.store.ClearLaunchFailures(guildID, nil); err != nil {
+		slog.Warn("app update: clear launch failures", "guild_id", guildID, "error", err)
+	}
+	launchID, err := guild.EnqueueGuildManagerLaunch(ctx, s.controlPusher, s.infraPublisher, spec, model.OrganizationID, model.CreatedBy)
+	if err != nil {
+		return "starting the chat failed: " + err.Error()
+	}
+	launches.manager = launchID
 	times := s.upgradeTimes()
 	deadline := time.Now().Add(times.StartTimeout)
 	// When every agent last became running; zero while some aren't.
 	var runningSince time.Time
 	for {
+		// A failure the new launch recorded ends the wait at once: the manager's own on the
+		// guild, an agent's on its row.
+		current, err := s.store.GetGuild(guildID)
+		if err != nil {
+			return "reading the chat failed: " + err.Error()
+		}
+		if failure := decodeLaunchFailure(current.LastError); failure.LaunchID != "" && failure.LaunchID == launches.manager {
+			return "the chat's manager failed to start" + failureDetail(failure)
+		}
+		failures := map[string]storedLaunchFailure{}
+		for _, agent := range current.Agents {
+			if failure := decodeLaunchFailure(agent.LastError); failure.Terminal && launches.isCurrent(failure.LaunchID) {
+				failures[agent.ID] = failure
+			}
+		}
 		pending := []string{}
 		for _, agentID := range waitFor {
+			if failure, failed := failures[agentID]; failed {
+				return fmt.Sprintf("agent %s failed to start%s", agentID, failureDetail(failure))
+			}
 			status, err := s.statusStore.GetStatus(ctx, guildID, agentID)
 			if err != nil {
 				return "reading the chat's status failed: " + err.Error()
 			}
 			state := ""
-			if status != nil {
+			if status != nil && launches.statusIsCurrent(agentID == managerID, status.LaunchID) {
 				state = strings.ToLower(status.State)
 			}
 			switch state {
@@ -430,6 +468,66 @@ func (s *Server) startUpgradedGuild(ctx context.Context, guildID string, plan *s
 		case <-time.After(250 * time.Millisecond):
 		}
 	}
+}
+
+// upgradeLaunchClockSkew is how far behind the API's clock a node's may be: a launch id minted
+// earlier than the new manager launch by more than this belongs to an earlier launch.
+const upgradeLaunchClockSkew = 5 * time.Second
+
+// upgradeLaunches tells the launches an update started from earlier ones. The manager's launch is
+// known exactly; its agents' launch ids are minted by the manager, so an agent's launch is earlier
+// when its id was seen before the update started or was minted before the manager's launch.
+type upgradeLaunches struct {
+	manager string
+	earlier map[string]bool
+}
+
+func newUpgradeLaunches() *upgradeLaunches {
+	return &upgradeLaunches{earlier: map[string]bool{}}
+}
+
+func (l *upgradeLaunches) forget(launchID string) {
+	if launchID != "" {
+		l.earlier[launchID] = true
+	}
+}
+
+// isCurrent reports whether a launch id may belong to the update's launch. An empty id (a
+// runtime that predates launch ids) can't be told apart and counts as current.
+func (l *upgradeLaunches) isCurrent(launchID string) bool {
+	if launchID == "" {
+		return true
+	}
+	if l.earlier[launchID] {
+		return false
+	}
+	minted, ok := launchevents.LaunchIDTime(launchID)
+	managerMinted, managerOK := launchevents.LaunchIDTime(l.manager)
+	if ok && managerOK && minted.Before(managerMinted.Add(-upgradeLaunchClockSkew)) {
+		return false
+	}
+	return true
+}
+
+// statusIsCurrent reports whether a status belongs to the update's launch. The manager's status
+// must name the manager's launch, when it names one.
+func (l *upgradeLaunches) statusIsCurrent(isManager bool, launchID string) bool {
+	if isManager {
+		return launchID == "" || launchID == l.manager
+	}
+	return l.isCurrent(launchID)
+}
+
+// failureDetail renders a recorded launch failure for an update's problem text.
+func failureDetail(failure storedLaunchFailure) string {
+	detail := ""
+	if failure.Reason != "" {
+		detail = " (" + failure.Reason + ")"
+	}
+	if failure.Message != "" {
+		detail += ": " + failure.Message
+	}
+	return detail
 }
 
 // rollBackUpgrade restores the rows saved before the switch and starts the

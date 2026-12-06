@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -132,6 +133,11 @@ func runGuildREPL(cmd *cobra.Command, args []string) error {
 		fmt.Println("⏳ Waiting for guild to initialize...")
 	}
 	if err := runtime.WaitForGuildReady(guildID, 2*time.Minute); err != nil {
+		var launchErr *cli.GuildLaunchError
+		if errors.As(err, &launchErr) {
+			// The guild is in error and will not start; nothing can be sent to it.
+			return err
+		}
 		fmt.Printf("⚠️  Warning: guild did not report ready: %v (continuing anyway)\n", err)
 	}
 

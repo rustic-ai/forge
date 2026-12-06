@@ -105,22 +105,24 @@ func TestLevel3_LLMAgentIntegration(t *testing.T) {
 	pwd, _ := os.Getwd()
 	forgePythonPath := filepath.Join(pwd, "..", "..", "forge-python")
 	t.Setenv("FORGE_PYTHON_PKG", forgePythonPath)
+	// The agent talks to Redis itself, as on a Redis host, which adds the package.
+	t.Setenv("FORGE_EXTRA_DEPS", protocol.RedisMessagingPackage)
 
 	r, err := registry.Load("../conf/forge-agent-registry.yaml", nil)
 	require.NoError(t, err, "Failed to load custom registry yaml")
 
 	entry, _ := r.Lookup(agentSpec.ClassName)
-	envVars, err := envvars.BuildAgentEnv(ctx, guildSpec, &agentSpec, entry.Requirements, secretProvider, "")
+	launch, err := envvars.BuildAgentLaunch(ctx, "", guildSpec, &agentSpec, entry.Requirements, secretProvider, "")
 	require.NoError(t, err)
 
 	// Negative Test: Ensure unrequested host environment variables are NOT passed into the child
-	for _, e := range envVars {
+	for _, e := range launch.Env {
 		if strings.HasPrefix(e, "UNREQUESTED_SECRET=") {
 			t.Fatalf("CRITICAL SECURITY FAILURE: Unrequested secret leaked into child environment payload: %s", e)
 		}
 	}
 
-	env := append(envVars, "PYTHONUNBUFFERED=1", "LOG_LEVEL=DEBUG")
+	launch.Env = append(launch.Env, "PYTHONUNBUFFERED=1", "LOG_LEVEL=DEBUG")
 
 	// 6. Launch via Local Process Supervisor
 	sup := supervisor.NewProcessSupervisor(supervisor.NewRedisAgentStatusStore(rdb), supervisor.WithWorkDirBase(t.TempDir()))
@@ -133,7 +135,7 @@ func TestLevel3_LLMAgentIntegration(t *testing.T) {
 	defer cancelAgent()
 
 	go func() {
-		err := sup.Launch(agentCtx, "test-guild", &agentSpec, r, env)
+		err := sup.Launch(agentCtx, "test-guild", &agentSpec, r, launch)
 		if err != nil && !strings.Contains(err.Error(), "killed") {
 			t.Logf("Agent process exited with error: %v", err)
 		}

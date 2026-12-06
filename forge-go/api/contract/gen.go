@@ -14,6 +14,24 @@ import (
 	openapi_types "github.com/oapi-codegen/runtime/types"
 )
 
+// Defines values for AgentLaunchFailureLifecycle.
+const (
+	Crashed      AgentLaunchFailureLifecycle = "crashed"
+	LaunchFailed AgentLaunchFailureLifecycle = "launch_failed"
+)
+
+// Valid indicates whether the value is a known member of the AgentLaunchFailureLifecycle enum.
+func (e AgentLaunchFailureLifecycle) Valid() bool {
+	switch e {
+	case Crashed:
+		return true
+	case LaunchFailed:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for AppAgentInfoSource.
 const (
 	AppAgentInfoSourceApp    AppAgentInfoSource = "app"
@@ -269,6 +287,24 @@ func (e CelPredicatePredicateType) Valid() bool {
 	}
 }
 
+// Defines values for CredentialNeedKind.
+const (
+	CredentialNeedKindOauth  CredentialNeedKind = "oauth"
+	CredentialNeedKindSecret CredentialNeedKind = "secret"
+)
+
+// Valid indicates whether the value is a known member of the CredentialNeedKind enum.
+func (e CredentialNeedKind) Valid() bool {
+	switch e {
+	case CredentialNeedKindOauth:
+		return true
+	case CredentialNeedKindSecret:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for DependencyAvailabilityStatus.
 const (
 	DependencyAvailabilityStatusNeedsConfiguration DependencyAvailabilityStatus = "needs_configuration"
@@ -305,6 +341,27 @@ func (e FunctionalTransformerStyle) Valid() bool {
 	case FunctionalTransformerStyleContentBasedRouter:
 		return true
 	case FunctionalTransformerStyleSimple:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for GuildActionResponseMode.
+const (
+	GuildActionResponseModeRelaunched GuildActionResponseMode = "relaunched"
+	GuildActionResponseModeRequested  GuildActionResponseMode = "requested"
+	GuildActionResponseModeStopped    GuildActionResponseMode = "stopped"
+)
+
+// Valid indicates whether the value is a known member of the GuildActionResponseMode enum.
+func (e GuildActionResponseMode) Valid() bool {
+	switch e {
+	case GuildActionResponseModeRelaunched:
+		return true
+	case GuildActionResponseModeRequested:
+		return true
+	case GuildActionResponseModeStopped:
 		return true
 	default:
 		return false
@@ -493,16 +550,16 @@ func (e LaunchPreparationResponseStatus) Valid() bool {
 
 // Defines values for LaunchRequirementKind.
 const (
-	Oauth  LaunchRequirementKind = "oauth"
-	Secret LaunchRequirementKind = "secret"
+	LaunchRequirementKindOauth  LaunchRequirementKind = "oauth"
+	LaunchRequirementKindSecret LaunchRequirementKind = "secret"
 )
 
 // Valid indicates whether the value is a known member of the LaunchRequirementKind enum.
 func (e LaunchRequirementKind) Valid() bool {
 	switch e {
-	case Oauth:
+	case LaunchRequirementKindOauth:
 		return true
-	case Secret:
+	case LaunchRequirementKindSecret:
 		return true
 	default:
 		return false
@@ -512,6 +569,7 @@ func (e LaunchRequirementKind) Valid() bool {
 // Defines values for LaunchRequirementStatus.
 const (
 	Configured          LaunchRequirementStatus = "configured"
+	Expired             LaunchRequirementStatus = "expired"
 	InsufficientScope   LaunchRequirementStatus = "insufficient_scope"
 	Missing             LaunchRequirementStatus = "missing"
 	ProviderUnavailable LaunchRequirementStatus = "provider_unavailable"
@@ -521,6 +579,8 @@ const (
 func (e LaunchRequirementStatus) Valid() bool {
 	switch e {
 	case Configured:
+		return true
+	case Expired:
 		return true
 	case InsufficientScope:
 		return true
@@ -536,6 +596,7 @@ func (e LaunchRequirementStatus) Valid() bool {
 // Defines values for LaunchRequirementSourceOrigin.
 const (
 	LaunchRequirementSourceOriginAgent   LaunchRequirementSourceOrigin = "agent"
+	LaunchRequirementSourceOriginCatalog LaunchRequirementSourceOrigin = "catalog"
 	LaunchRequirementSourceOriginProfile LaunchRequirementSourceOrigin = "profile"
 )
 
@@ -543,6 +604,8 @@ const (
 func (e LaunchRequirementSourceOrigin) Valid() bool {
 	switch e {
 	case LaunchRequirementSourceOriginAgent:
+		return true
+	case LaunchRequirementSourceOriginCatalog:
 		return true
 	case LaunchRequirementSourceOriginProfile:
 		return true
@@ -779,6 +842,28 @@ type AgentEntryOutput struct {
 	// QualifiedClassName The qualified class name of the agent.
 	QualifiedClassName string `json:"qualified_class_name"`
 }
+
+// AgentLaunchFailure rustic-ai core's AgentLaunchFailure: why the last launch failed.
+type AgentLaunchFailure struct {
+	At          string                      `json:"at"`
+	Attempt     *int                        `json:"attempt,omitempty"`
+	LaunchId    string                      `json:"launch_id"`
+	Lifecycle   AgentLaunchFailureLifecycle `json:"lifecycle"`
+	MaxAttempts *int                        `json:"max_attempts,omitempty"`
+	Message     string                      `json:"message"`
+
+	// MissingCredentials The credentials a credential_missing, credential_rejected or credential_expired failure is about.
+	MissingCredentials *[]CredentialNeed `json:"missing_credentials,omitempty"`
+	NextRetryAt        *string           `json:"next_retry_at,omitempty"`
+
+	// Reason A LaunchFailureReason code, e.g. launch_config_too_large, credential_missing, crash_loop.
+	Reason   string `json:"reason"`
+	Source   string `json:"source"`
+	Terminal bool   `json:"terminal"`
+}
+
+// AgentLaunchFailureLifecycle defines model for AgentLaunchFailure.Lifecycle.
+type AgentLaunchFailureLifecycle string
 
 // AgentNameWithIcon defines model for AgentNameWithIcon.
 type AgentNameWithIcon struct {
@@ -1377,8 +1462,14 @@ type BasicGuildInfo struct {
 	CreatedBy   string  `json:"created_by"`
 	Icon        *string `json:"icon,omitempty"`
 	Id          string  `json:"id"`
-	Name        string  `json:"name"`
-	Status      string  `json:"status"`
+
+	// LastError Why the guild's manager could not start; null unless the guild is in error.
+	LastError *AgentLaunchFailure `json:"last_error,omitempty"`
+	Name      string              `json:"name"`
+	Status    string              `json:"status"`
+
+	// UserAgentStatus The status of the caller's own user proxy agent in the guild (listing a user's guilds only); null when it has none.
+	UserAgentStatus *string `json:"user_agent_status,omitempty"`
 }
 
 // BlueprintAgentsIconReqRes defines model for BlueprintAgentsIconReqRes.
@@ -1572,6 +1663,20 @@ type CreateSecretRequest struct {
 	Value string `json:"value"`
 }
 
+// CredentialNeed rustic-ai core's CredentialNeed: one credential a launch could not use.
+type CredentialNeed struct {
+	// Key The secret key, for a secret.
+	Key   *string            `json:"key,omitempty"`
+	Kind  CredentialNeedKind `json:"kind"`
+	Label string             `json:"label"`
+
+	// Provider The OAuth provider, for a connection.
+	Provider *string `json:"provider,omitempty"`
+}
+
+// CredentialNeedKind defines model for CredentialNeed.Kind.
+type CredentialNeedKind string
+
 // DependencyAvailability defines model for DependencyAvailability.
 type DependencyAvailability struct {
 	Reasons []string                     `json:"reasons"`
@@ -1620,6 +1725,14 @@ type GatewayConfig struct {
 	OutputFormats   []string  `json:"output_formats"`
 	ReturnedFormats *[]string `json:"returned_formats,omitempty"`
 }
+
+// GuildActionResponse How the request was carried out: sent to the running guild manager, or done directly.
+type GuildActionResponse struct {
+	Mode GuildActionResponseMode `json:"mode"`
+}
+
+// GuildActionResponseMode defines model for GuildActionResponse.Mode.
+type GuildActionResponseMode string
 
 // GuildApp The app version a chat runs and the version it can move to.
 type GuildApp struct {
@@ -1695,8 +1808,11 @@ type GuildSpecResponse struct {
 	Description   string                     `json:"description"`
 	Gateway       *GatewayConfig             `json:"gateway,omitempty"`
 	Id            *string                    `json:"id,omitempty"`
-	Name          string                     `json:"name"`
-	Properties    *map[string]interface{}    `json:"properties,omitempty"`
+
+	// LastError Why the guild's manager could not start; null unless the guild is in error.
+	LastError  *AgentLaunchFailure     `json:"last_error,omitempty"`
+	Name       string                  `json:"name"`
+	Properties *map[string]interface{} `json:"properties,omitempty"`
 
 	// Routes Represents a routing slip for a message.
 	//
@@ -1924,10 +2040,12 @@ type LaunchRequirementConfiguredResponse struct {
 	Configured bool `json:"configured"`
 }
 
-// LaunchRequirementSource defines model for LaunchRequirementSource.
+// LaunchRequirementSource What needs a credential. Origins agent and profile name the agent that uses it; origin catalog names a model the guild's configuration lets members add later, and catalog_key and field_title say where it was chosen.
 type LaunchRequirementSource struct {
-	AgentId     string                        `json:"agent_id"`
-	AgentName   string                        `json:"agent_name"`
+	AgentId     *string                       `json:"agent_id,omitempty"`
+	AgentName   *string                       `json:"agent_name,omitempty"`
+	CatalogKey  *string                       `json:"catalog_key,omitempty"`
+	FieldTitle  *string                       `json:"field_title,omitempty"`
 	Origin      LaunchRequirementSourceOrigin `json:"origin"`
 	ProfileKey  *string                       `json:"profile_key,omitempty"`
 	ProfileName *string                       `json:"profile_name,omitempty"`
@@ -2127,6 +2245,11 @@ type RelaunchResponse struct {
 	IsRelaunching bool `json:"is_relaunching"`
 }
 
+// RemoveGuildAgentReq Remove an agent from a running guild.
+type RemoveGuildAgentReq struct {
+	RequestedBy string `json:"requested_by"`
+}
+
 // ResourceSpec A specification for the resources required by an agent.
 //
 // Attributes:
@@ -2171,6 +2294,12 @@ type ResourceSpecNumGpus1 = float32
 // ResourceSpec_NumGpus defines model for ResourceSpec.NumGpus.
 type ResourceSpec_NumGpus struct {
 	union json.RawMessage
+}
+
+// RetryGuildReq Relaunch agents whose launch failed. With no agent_ids, every failed agent and the requester's own proxy.
+type RetryGuildReq struct {
+	AgentIds    *[]string `json:"agent_ids,omitempty"`
+	RequestedBy string    `json:"requested_by"`
 }
 
 // RoutingDestination Represents a destination for a message in a routing slip.
@@ -2389,6 +2518,11 @@ type StateTransformer struct {
 // If using JSON Patch, ensure that the paths provided in operations you are updating already exist in the state.
 // If you are not sure whether a path exists, provide the patch to the State Update Request instead of in the operations.
 type StateUpdateFormat string
+
+// StopGuildReq defines model for StopGuildReq.
+type StopGuildReq struct {
+	UserId string `json:"user_id"`
+}
 
 // TypeEqualsPredicate defines model for TypeEqualsPredicate.
 type TypeEqualsPredicate struct {
@@ -2927,8 +3061,17 @@ type CreateGuildJSONRequestBody = LaunchGuildReq
 // UploadFileForAgentMultipartRequestBody defines body for UploadFileForAgent for multipart/form-data ContentType.
 type UploadFileForAgentMultipartRequestBody = BodyUploadFileForAgent
 
+// RemoveGuildAgentJSONRequestBody defines body for RemoveGuildAgent for application/json ContentType.
+type RemoveGuildAgentJSONRequestBody = RemoveGuildAgentReq
+
 // UploadFileForGuildMultipartRequestBody defines body for UploadFileForGuild for multipart/form-data ContentType.
 type UploadFileForGuildMultipartRequestBody = BodyUploadFileForGuild
+
+// RetryGuildLaunchJSONRequestBody defines body for RetryGuildLaunch for application/json ContentType.
+type RetryGuildLaunchJSONRequestBody = RetryGuildReq
+
+// StopGuildJSONRequestBody defines body for StopGuild for application/json ContentType.
+type StopGuildJSONRequestBody = StopGuildReq
 
 // StartGuildUpgradeJSONRequestBody defines body for StartGuildUpgrade for application/json ContentType.
 type StartGuildUpgradeJSONRequestBody = StartUpgradeRequest
@@ -3970,6 +4113,9 @@ type ServerInterface interface {
 	// GetFileForAgent Get File For Agent
 	// (GET /api/guilds/{guild_id}/agents/{agent_id}/files/{filename})
 	GetFileForAgent(c *gin.Context, guildId string, agentId string, filename string, params GetFileForAgentParams)
+	// RemoveGuildAgent Remove Guild Agent
+	// (POST /api/guilds/{guild_id}/agents/{agent_id}/remove)
+	RemoveGuildAgent(c *gin.Context, guildId string, agentId string)
 	// GetGuildApp Get Guild App Version
 	// (GET /api/guilds/{guild_id}/app)
 	GetGuildApp(c *gin.Context, guildId string, params GetGuildAppParams)
@@ -3988,9 +4134,15 @@ type ServerInterface interface {
 	// RelaunchGuild Relaunch Guild
 	// (POST /api/guilds/{guild_id}/relaunch)
 	RelaunchGuild(c *gin.Context, guildId string, params RelaunchGuildParams)
+	// RetryGuildLaunch Retry Guild Launch
+	// (POST /api/guilds/{guild_id}/retry)
+	RetryGuildLaunch(c *gin.Context, guildId string)
 	// GetGuildSBOM Get Guild Runtime SBOM
 	// (GET /api/guilds/{guild_id}/sbom)
 	GetGuildSBOM(c *gin.Context, guildId string)
+	// StopGuild Stop Guild
+	// (POST /api/guilds/{guild_id}/stop)
+	StopGuild(c *gin.Context, guildId string)
 	// StartGuildUpgrade Start Guild Upgrade
 	// (POST /api/guilds/{guild_id}/upgrade)
 	StartGuildUpgrade(c *gin.Context, guildId string, params StartGuildUpgradeParams)
@@ -4744,6 +4896,40 @@ func (siw *ServerInterfaceWrapper) GetFileForAgent(c *gin.Context) {
 	siw.Handler.GetFileForAgent(c, guildId, agentId, filename, params)
 }
 
+// RemoveGuildAgent operation middleware
+func (siw *ServerInterfaceWrapper) RemoveGuildAgent(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "guild_id" -------------
+	var guildId string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "guild_id", c.Param("guild_id"), &guildId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter guild_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// ------------- Path parameter "agent_id" -------------
+	var agentId string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "agent_id", c.Param("agent_id"), &agentId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter agent_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.RemoveGuildAgent(c, guildId, agentId)
+}
+
 // GetGuildApp operation middleware
 func (siw *ServerInterfaceWrapper) GetGuildApp(c *gin.Context) {
 
@@ -4994,6 +5180,31 @@ func (siw *ServerInterfaceWrapper) RelaunchGuild(c *gin.Context) {
 	siw.Handler.RelaunchGuild(c, guildId, params)
 }
 
+// RetryGuildLaunch operation middleware
+func (siw *ServerInterfaceWrapper) RetryGuildLaunch(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "guild_id" -------------
+	var guildId string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "guild_id", c.Param("guild_id"), &guildId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter guild_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.RetryGuildLaunch(c, guildId)
+}
+
 // GetGuildSBOM operation middleware
 func (siw *ServerInterfaceWrapper) GetGuildSBOM(c *gin.Context) {
 
@@ -5017,6 +5228,31 @@ func (siw *ServerInterfaceWrapper) GetGuildSBOM(c *gin.Context) {
 	}
 
 	siw.Handler.GetGuildSBOM(c, guildId)
+}
+
+// StopGuild operation middleware
+func (siw *ServerInterfaceWrapper) StopGuild(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "guild_id" -------------
+	var guildId string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "guild_id", c.Param("guild_id"), &guildId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter guild_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.StopGuild(c, guildId)
 }
 
 // StartGuildUpgrade operation middleware
@@ -7760,13 +7996,16 @@ func RegisterHandlersWithOptions(router gin.IRouter, si ServerInterface, options
 	router.POST(options.BaseURL+"/api/guilds/:guild_id/agents/:agent_id/files/", wrapper.UploadFileForAgent)
 	router.DELETE(options.BaseURL+"/api/guilds/:guild_id/agents/:agent_id/files/:filename", wrapper.DeleteAgentFile)
 	router.GET(options.BaseURL+"/api/guilds/:guild_id/agents/:agent_id/files/:filename", wrapper.GetFileForAgent)
+	router.POST(options.BaseURL+"/api/guilds/:guild_id/agents/:agent_id/remove", wrapper.RemoveGuildAgent)
 	router.GET(options.BaseURL+"/api/guilds/:guild_id/app", wrapper.GetGuildApp)
 	router.GET(options.BaseURL+"/api/guilds/:guild_id/files/", wrapper.ListFilesForGuild)
 	router.POST(options.BaseURL+"/api/guilds/:guild_id/files/", wrapper.UploadFileForGuild)
 	router.DELETE(options.BaseURL+"/api/guilds/:guild_id/files/:filename", wrapper.DeleteGuildFile)
 	router.GET(options.BaseURL+"/api/guilds/:guild_id/files/:filename", wrapper.GetFileForGuild)
 	router.POST(options.BaseURL+"/api/guilds/:guild_id/relaunch", wrapper.RelaunchGuild)
+	router.POST(options.BaseURL+"/api/guilds/:guild_id/retry", wrapper.RetryGuildLaunch)
 	router.GET(options.BaseURL+"/api/guilds/:guild_id/sbom", wrapper.GetGuildSBOM)
+	router.POST(options.BaseURL+"/api/guilds/:guild_id/stop", wrapper.StopGuild)
 	router.POST(options.BaseURL+"/api/guilds/:guild_id/upgrade", wrapper.StartGuildUpgrade)
 	router.POST(options.BaseURL+"/api/guilds/:guild_id/upgrade/plan", wrapper.PlanGuildUpgrade)
 	router.GET(options.BaseURL+"/api/guilds/:guild_id/upgrades", wrapper.ListGuildUpgrades)

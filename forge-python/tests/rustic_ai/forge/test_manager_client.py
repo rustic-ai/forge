@@ -151,3 +151,21 @@ def test_manager_client_gets_catalog_agent_with_encoded_class_name():
     assert captured["method"] == "GET"
     assert captured["raw_path"] == b"/catalog/agents/example.Agent%2Fvariant"
     assert captured["headers"]["x-forge-manager-token"] == "tkn"
+
+
+def test_parse_credential_needs_reads_forges_missing_credentials():
+    from rustic_ai.forge.metastore.manager_client import parse_credential_needs
+
+    needs = parse_credential_needs(
+        [
+            {"kind": "secret", "key": "OPENAI_API_KEY", "label": "OpenAI API key"},
+            {"kind": "oauth", "provider": "github", "label": "GitHub"},
+            {"kind": "unknown"},
+        ]
+    )
+
+    assert [(n.kind, n.key, n.provider, n.label) for n in needs] == [
+        ("secret", "OPENAI_API_KEY", None, "OpenAI API key"),
+        ("oauth", None, "github", "GitHub"),
+    ]
+    assert parse_credential_needs(None) == []

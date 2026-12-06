@@ -653,3 +653,43 @@ local:
 		t.Fatalf("configuration was changed: %#v", configuration)
 	}
 }
+
+func TestProfileSelectionTemplateValuesListTheModelsByName(t *testing.T) {
+	db, err := store.NewGormStore("sqlite", "file::memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	registerTestLLMAgent(t, db)
+	configPath := filepath.Join(t.TempDir(), "dependencies.yaml")
+	profile := func(key, name string) string {
+		return key + `:
+  class_name: example.LLMResolver
+  provided_type: ` + testLLMType + `
+  catalog:
+    display_name: ` + name + `
+    capabilities: [chat]
+    selectable: true
+  properties:
+    model: ` + key + `/model
+`
+	}
+	config := profile("zeta", "Zeta") + profile("alpha", "alpha") + profile("beta", "Beta") + profile("beta2", "Beta")
+	if err := os.WriteFile(configPath, []byte(config), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	bp, err := db.CreateBlueprint(testDependencyBlueprint())
+	if err != nil {
+		t.Fatal(err)
+	}
+	configuration := map[string]interface{}{"model": "zeta", "dynamic_models": []interface{}{"zeta", "beta2", "alpha", "beta"}}
+
+	view := profileSelectionTemplateValues(bp, configuration, configPath)
+
+	got := []string{}
+	for _, entry := range view["dynamic_models"].([]interface{}) {
+		got = append(got, entry.(map[string]interface{})["key"].(string))
+	}
+	if want := []string{"alpha", "beta", "beta2", "zeta"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("models = %v, want %v (by name ignoring case, then key)", got, want)
+	}
+}

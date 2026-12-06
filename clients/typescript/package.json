@@ -1,6 +1,6 @@
 {
   "name": "@rustic-ai/api-client",
-  "version": "0.9.2",
+  "version": "0.9.3",
   "description": "TypeScript client for the Rustic AI HTTP API, generated from its OpenAPI specification.",
   "license": "MIT",
   "repository": {
@@ -25,10 +25,10 @@
     "prepublishOnly": "npm run clean && npm run build"
   },
   "dependencies": {
-    "axios": "^1.7.0"
+    "axios": "^1.22.0"
   },
   "devDependencies": {
     "@openapitools/openapi-generator-cli": "^2.44.0",
-    "typescript": "^5.4.0"
+    "typescript": "^7.0.2"
   }
 }

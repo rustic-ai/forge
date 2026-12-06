@@ -14,6 +14,7 @@ import (
 	"github.com/gorilla/websocket"
 	"github.com/rustic-ai/forge/forge-go/guild/store"
 	"github.com/rustic-ai/forge/forge-go/helper/logging"
+	"github.com/rustic-ai/forge/forge-go/launchevents"
 	"github.com/rustic-ai/forge/forge-go/messaging"
 	"github.com/rustic-ai/forge/forge-go/protocol"
 	"go.opentelemetry.io/otel"
@@ -107,11 +108,12 @@ func userCommsHandler(msgClient messaging.Backend, guildStore store.Store, gemGe
 			"user_name": userName,
 		})
 
-		senderID := fmt.Sprintf("user_socket:%s", userID)
+		// The platform asks the manager for the user's proxy; the user travels in the payload.
+		senderID := launchevents.SenderGateway
 		creationMsg := &protocol.Message{
 			ID:      creationGemID.ToInt(),
 			Topics:  protocol.TopicsFromString(systemTopic),
-			Sender:  protocol.AgentTag{ID: &senderID, Name: &userName},
+			Sender:  protocol.AgentTag{ID: &senderID, Name: &senderID},
 			Format:  userProxyCreateFmt,
 			Payload: json.RawMessage(payloadBytes),
 		}

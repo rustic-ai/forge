@@ -8,6 +8,7 @@ import (
 
 	"github.com/rustic-ai/forge/forge-go/guild"
 	guildstore "github.com/rustic-ai/forge/forge-go/guild/store"
+	"github.com/rustic-ai/forge/forge-go/launchevents"
 	"github.com/rustic-ai/forge/forge-go/protocol"
 )
 
@@ -27,6 +28,59 @@ func main() {
 	}
 
 	switch cmd {
+	case "launch-protocol-samples":
+		// Go's launch protocol values, for core's models to validate.
+		reason := launchevents.ReasonCredentialMissing
+		failed := launchevents.Failed("g-1", "upa-u1", launchevents.NewLaunchID(), reason, "OPENAI_API_KEY is not set")
+		secretKey := "OPENAI_API_KEY"
+		failed.MissingCredentials = []launchevents.CredentialNeed{{Kind: "secret", Key: &secretKey, Label: "OpenAI API key"}}
+		attempt, maxAttempts := 2, 4
+		retry := "2026-01-01T00:00:15.000000+00:00"
+		retrying := launchevents.Event{
+			GuildID: "g-1", AgentID: "a", LaunchID: launchevents.NewLaunchID(), Phase: launchevents.PhaseRetrying,
+			Reason: &[]launchevents.Reason{launchevents.ReasonDependencyInstall}[0], Message: "uv sync failed",
+			Attempt: &attempt, MaxAttempts: &maxAttempts, NextRetryAt: &retry,
+			Detail: map[string]any{"exit_code": 1}, At: launchevents.Now(), Source: launchevents.Source,
+		}
+		preparing := launchevents.Progress("g-1", "a", launchevents.NewLaunchID(), launchevents.PhasePreparing, "installing dependencies")
+		failure := launchevents.FailureFrom(failed)
+		launchID := failed.LaunchID
+		report := launchevents.HealthReport{
+			Agents: map[string]launchevents.Heartbeat{
+				"g-1#manager_agent": {
+					CheckTime: launchevents.Now(), CheckStatus: launchevents.HeartbeatError,
+					ResponseTime: launchevents.Now(), CheckMeta: map[string]any{},
+					LaunchID: &launchID, Failure: &failure,
+				},
+			},
+			UserAgents:  []string{},
+			GuildHealth: launchevents.HeartbeatError,
+		}
+		terminal := []launchevents.Reason{}
+		for _, r := range launchevents.AllReasons {
+			if launchevents.IsTerminal(r) {
+				terminal = append(terminal, r)
+			}
+		}
+		output, _ := json.Marshal(map[string]any{
+			"reasons":          launchevents.AllReasons,
+			"terminal_reasons": terminal,
+			"events":           []launchevents.Event{failed, retrying, preparing},
+			"health_report":    report,
+			"retry_request":    launchevents.RetryRequest{RequestedBy: "u1", AgentIDs: []string{"a"}},
+			"stop_request":     launchevents.StopGuildRequest{GuildID: "g-1", UserID: "u1"},
+			"formats": map[string]string{
+				"event":  launchevents.EventFormat,
+				"health": launchevents.HealthReportFormat,
+				"retry":  launchevents.RetryFormat,
+				"stop":   launchevents.StopGuildFormat,
+				"remove": launchevents.RemoveAgentFormat,
+			},
+			"senders":    []string{launchevents.SenderGateway, launchevents.SenderPlatformAPI, launchevents.SenderPlatformCLI},
+			"launch_ids": []string{launchevents.NewLaunchID(), launchevents.NewLaunchID()},
+		})
+		fmt.Print(string(output))
+
 	case "parse-guild":
 		var spec protocol.GuildSpec
 		if err := json.Unmarshal(input, &spec); err != nil {

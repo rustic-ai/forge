@@ -114,8 +114,21 @@ class TestForgeRedisIntegration(IntegrationTestABC):
         if not redis_bin:
             pytest.skip("redis-server not found in PATH")
 
+        redis_dir = tempfile.TemporaryDirectory()
         proc = subprocess.Popen(
-            [redis_bin, "--port", str(port)],
+            [
+                redis_bin,
+                "--port",
+                str(port),
+                # No persistence: a dump.rdb left in the working directory
+                # would replay an earlier run's messages into this one.
+                "--save",
+                "",
+                "--appendonly",
+                "no",
+                "--dir",
+                redis_dir.name,
+            ],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
@@ -137,6 +150,7 @@ class TestForgeRedisIntegration(IntegrationTestABC):
 
         proc.terminate()
         proc.wait(timeout=5)
+        redis_dir.cleanup()
 
     @pytest.fixture
     def messaging(self, guild_id, redis_server) -> MessagingConfig:
@@ -157,7 +171,15 @@ class TestForgeRedisIntegration(IntegrationTestABC):
         return "rustic_ai.forge.execution_engine.ForgeExecutionEngine"
 
     @pytest.fixture(autouse=True)
-    def setup_forge_daemon(self, redis_server):
+    def setup_forge_daemon(
+        self,
+        redis_server,
+        guild_id,
+        org_id,
+        messaging,
+        initiator_agent,
+        responder_agent,
+    ):
         # Create a registry.yaml mapping the test agent classes
         initiator_cls = (
             f"{InitiatorProbeAgent.__module__}.{InitiatorProbeAgent.__name__}"
@@ -217,6 +239,9 @@ entries:
             env["REDIS_PORT"] = str(redis_server)
             env["FORGE_AGENT_REGISTRY"] = str(reg_path)
             env["FORGE_HOME"] = str(forge_home)
+            # The default identity mode is local, which needs a local user and org.
+            env["FORGE_LOCAL_USER_ID"] = "integration-user"
+            env["FORGE_LOCAL_ORGANIZATION_ID"] = "integration-org"
             env["PYTHONPATH"] = (
                 f"{RUSTIC_AI_CORE / 'src'}:{RUSTIC_AI_REDIS / 'src'}:{RUSTIC_AI_CORE / 'tests'}:{FORGE_PYTHON_SRC}"
             )
@@ -274,6 +299,39 @@ entries:
                     "Forge client node never registered. Log: "
                     + (Path(tmpdir) / "forge.log").read_text()
                 )
+
+            # Forge dispatches spawns only for guilds in its store. The test
+            # builds its guild in-process, so register it the way a guild
+            # manager does, without launching anything.
+            resp = requests.post(
+                f"{server_url}/manager/guilds/ensure",
+                json={
+                    "guild_spec": {
+                        "id": guild_id,
+                        "name": "Test Guild",
+                        "description": "A guild for integration testing",
+                        "properties": {"messaging": messaging.model_dump(mode="json")},
+                    },
+                    "organization_id": org_id,
+                    "created_by": "integration-user",
+                },
+                timeout=10,
+            )
+            assert resp.ok, f"ensure guild failed: {resp.status_code} {resp.text}"
+            # Its agents are launched through Forge, which needs their rows too.
+            for agent_spec in (initiator_agent, responder_agent):
+                resp = requests.post(
+                    f"{server_url}/manager/guilds/{guild_id}/agents/ensure",
+                    json={
+                        "version": "1",
+                        "agent_spec": agent_spec.model_dump(
+                            mode="json", exclude_none=True
+                        ),
+                        "dependency_profiles": [],
+                    },
+                    timeout=10,
+                )
+                assert resp.ok, f"ensure agent failed: {resp.status_code} {resp.text}"
 
             yield
 

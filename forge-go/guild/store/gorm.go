@@ -2,6 +2,7 @@ package store
 
 import (
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -80,6 +81,9 @@ func NewGormStore(driverName, dsn string) (Store, error) {
 	}
 	if err := runSchemaParityMigrations(db); err != nil {
 		return nil, fmt.Errorf("failed to run schema parity migrations: %w", err)
+	}
+	if err := stripManagerGuildSpecCopies(db); err != nil {
+		return nil, fmt.Errorf("failed to strip guild spec copies from guild manager rows: %w", err)
 	}
 
 	return &gormStore{db: db}, nil
@@ -221,6 +225,61 @@ func runSchemaParityMigrations(db *gorm.DB) error {
 		}
 	}
 	return nil
+}
+
+// stripManagerGuildSpecCopies removes the guild spec copy older releases kept in each guild
+// manager's properties. The manager's row is part of its guild, so the copy was fed back into every
+// agent's spec. Guild managers now read the spec from the store.
+func stripManagerGuildSpecCopies(db *gorm.DB) error {
+	var managers []AgentModel
+	if err := db.Where("id LIKE ?", "%#manager_agent").Find(&managers).Error; err != nil {
+		return err
+	}
+	for i := range managers {
+		changes, changed, err := withoutManagerSpecCopy(&managers[i])
+		if err != nil {
+			return err
+		}
+		if !changed {
+			continue
+		}
+		if err := db.Model(&AgentModel{}).
+			Where("guild_id = ? AND id = ?", managers[i].GuildID, managers[i].ID).
+			Updates(changes).Error; err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// withoutManagerSpecCopy returns the column updates that drop a manager row's guild spec copy.
+func withoutManagerSpecCopy(agent *AgentModel) (map[string]interface{}, bool, error) {
+	changes := map[string]interface{}{}
+	if _, ok := agent.Properties["guild_spec"]; ok {
+		props := JSONB{}
+		for k, v := range agent.Properties {
+			if k != "guild_spec" {
+				props[k] = v
+			}
+		}
+		changes["properties"] = props
+	}
+	if len(agent.SpecData) > 0 {
+		var spec map[string]interface{}
+		if err := json.Unmarshal(agent.SpecData, &spec); err == nil {
+			if props, ok := spec["properties"].(map[string]interface{}); ok {
+				if _, has := props["guild_spec"]; has {
+					delete(props, "guild_spec")
+					raw, err := json.Marshal(spec)
+					if err != nil {
+						return nil, false, err
+					}
+					changes["spec_data"] = RawJSON(raw)
+				}
+			}
+		}
+	}
+	return changes, len(changes) > 0, nil
 }
 
 func ResolveDriverAndDSN(rawDSN string) (driverName string, dsn string) {
@@ -507,7 +566,19 @@ func (s *gormStore) ProcessHeartbeatStatus(
 	agentStatus AgentStatus,
 	guildStatus GuildStatus,
 ) (effectiveAgentStatus AgentStatus, agentFound bool, err error) {
-	effectiveAgentStatus = agentStatus
+	return s.RecordLaunchStatus(guildID, agentID, LaunchStatusUpdate{
+		AgentStatus: &agentStatus,
+		GuildStatus: &guildStatus,
+	})
+}
+
+func (s *gormStore) RecordLaunchStatus(
+	guildID, agentID string,
+	update LaunchStatusUpdate,
+) (effectiveAgentStatus AgentStatus, agentFound bool, err error) {
+	if update.AgentStatus != nil {
+		effectiveAgentStatus = *update.AgentStatus
+	}
 
 	err = s.db.Transaction(func(tx *gorm.DB) error {
 		var guild GuildModel
@@ -523,10 +594,25 @@ func (s *gormStore) ProcessHeartbeatStatus(
 			agentFound = true
 			effectiveAgentStatus = agent.Status
 			if agent.Status != AgentStatusDeleted {
-				effectiveAgentStatus = agentStatus
-				if agent.Status != agentStatus {
-					agent.Status = agentStatus
-					if err := tx.Save(&agent).Error; err != nil {
+				changes := map[string]interface{}{}
+				status := agent.Status
+				if update.AgentStatus != nil {
+					status = *update.AgentStatus
+				}
+				if update.SetLastError {
+					changes["last_error"] = update.LastError
+					if update.LastError.IsNull() && status == AgentStatusError {
+						status = AgentStatusPendingLaunch
+					}
+				}
+				if status != agent.Status {
+					changes["status"] = status
+				}
+				effectiveAgentStatus = status
+				if len(changes) > 0 {
+					if err := tx.Model(&AgentModel{}).
+						Where("guild_id = ? AND id = ?", guildID, agentID).
+						Updates(changes).Error; err != nil {
 						return err
 					}
 				}
@@ -535,9 +621,12 @@ func (s *gormStore) ProcessHeartbeatStatus(
 			return err
 		}
 
-		if guild.Status != guildStatus {
-			guild.Status = guildStatus
-			if err := tx.Save(&guild).Error; err != nil {
+		// A stopping or stopped guild keeps its status: health reports of agents being stopped
+		// must not bring it back.
+		if update.GuildStatus != nil && guild.Status != *update.GuildStatus &&
+			guild.Status != GuildStatusStopping && guild.Status != GuildStatusStopped {
+			if err := tx.Model(&GuildModel{}).Where("id = ?", guildID).
+				Update("status", *update.GuildStatus).Error; err != nil {
 				return err
 			}
 		}
@@ -545,6 +634,53 @@ func (s *gormStore) ProcessHeartbeatStatus(
 	})
 
 	return effectiveAgentStatus, agentFound, err
+}
+
+func (s *gormStore) SetGuildError(guildID string, lastError NullableJSON) error {
+	result := s.db.Model(&GuildModel{}).Where("id = ?", guildID).
+		Updates(map[string]interface{}{"status": GuildStatusError, "last_error": lastError})
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *gormStore) ClearLaunchFailures(guildID string, agentIDs []string) error {
+	return s.db.Transaction(func(tx *gorm.DB) error {
+		var guild GuildModel
+		if err := tx.Where("id = ?", guildID).First(&guild).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrNotFound
+			}
+			return err
+		}
+		guildChanges := map[string]interface{}{"last_error": NullableJSON(nil)}
+		if guild.Status == GuildStatusError {
+			guildChanges["status"] = GuildStatusPendingLaunch
+		}
+		if err := tx.Model(&GuildModel{}).Where("id = ?", guildID).Updates(guildChanges).Error; err != nil {
+			return err
+		}
+
+		agents := tx.Model(&AgentModel{}).Where("guild_id = ?", guildID)
+		if agentIDs != nil {
+			if len(agentIDs) == 0 {
+				return nil
+			}
+			agents = agents.Where("id IN ?", agentIDs)
+		}
+		if err := agents.Session(&gorm.Session{}).Update("last_error", NullableJSON(nil)).Error; err != nil {
+			return err
+		}
+		errored := tx.Model(&AgentModel{}).Where("guild_id = ? AND status = ?", guildID, AgentStatusError)
+		if agentIDs != nil {
+			errored = errored.Where("id IN ?", agentIDs)
+		}
+		return errored.Update("status", AgentStatusPendingLaunch).Error
+	})
 }
 
 func (s *gormStore) Close() error {

@@ -75,42 +75,58 @@ def requested_agent() -> AgentSpec:
     )
 
 
-def test_add_agent_persists_before_spawn():
+def launching_manager(running: bool = False):
+    """A manager with launch state, a guild double and recorded calls."""
     manager = dynamic_manager()
     manager.guild_spec.id = "guild-1"
+    manager.guild_spec.agents = []
+    manager.id = "guild-1#manager_agent"
+    manager.state_manager = Mock()
+    manager._init_launch_state(manager.guild_spec)
     calls = []
     manager.guild = SimpleNamespace(
-        launch_agent=Mock(side_effect=lambda _: calls.append("spawn"))
+        register_agent=Mock(side_effect=lambda _: calls.append("register")),
+        is_agent_running=Mock(return_value=running),
+        launch_agent=Mock(side_effect=lambda *_, **__: calls.append("spawn")),
     )
-    manager.agent_health = {}
     manager.metastore.ensure_agent.side_effect = lambda *_: (
         calls.append("persist") or {"created": True}
     )
+    return manager, calls
+
+
+def test_add_agent_persists_before_spawn():
+    manager, calls = launching_manager()
     agent = requested_agent()
 
-    manager._add_agent(agent)
+    try:
+        assert manager._add_agent(agent) is True
+    finally:
+        manager._stop_launching()
 
     manager.metastore.ensure_agent.assert_called_once_with("guild-1", agent)
-    manager.guild.launch_agent.assert_called_once_with(agent)
-    assert calls == ["persist", "spawn"]
-
-
-def test_add_agent_does_not_respawn_an_existing_agent():
-    manager = dynamic_manager()
-    manager.guild_spec.id = "guild-1"
-    manager.guild = SimpleNamespace(
-        launch_agent=Mock(), register_or_launch_agent=Mock()
+    assert calls == ["register", "persist", "spawn"]
+    launch_id = manager.guild.launch_agent.call_args.kwargs["launch_id"]
+    assert launch_id == manager.launch_tracker.current_launch(agent.id)
+    # The new launch clears the agent's earlier failure.
+    manager.metastore.process_heartbeat.assert_any_call(
+        guild_id="guild-1",
+        agent_id=agent.id,
+        agent_status=None,
+        guild_status=None,
+        last_error=None,
     )
-    manager.agent_health = {}
-    manager.metastore.ensure_agent.return_value = {"created": False}
+
+
+def test_add_agent_does_not_respawn_a_running_agent():
+    manager, calls = launching_manager(running=True)
     agent = requested_agent()
 
-    manager._add_agent(agent)
+    assert manager._add_agent(agent) is True
 
-    # The row exists, but its agent may have failed to start or stopped since:
-    # the guild launches it only if it is not running.
+    # Its row exists and it is running: a second launch would only start a duplicate.
     manager.guild.launch_agent.assert_not_called()
-    manager.guild.register_or_launch_agent.assert_called_once_with(agent)
+    assert calls == ["register", "persist"]
 
 
 def launch_request(
@@ -263,12 +279,16 @@ def test_dynamic_launch_rejects_a_duplicate_agent_name():
         class_name="example.Agent",
         properties={},
     )
-    manager.guild = SimpleNamespace(list_agents=lambda: [existing])
+    manager.guild = SimpleNamespace(
+        list_agents=lambda: [existing], get_agent=lambda _: None
+    )
     ctx = SimpleNamespace(
         payload=launch_request(
             requested,
             {"llm": {"catalog_key": "models", "selector": "llm_qwen"}},
         ),
+        # A guild member asks, as /add-agent does.
+        message=SimpleNamespace(sender=SimpleNamespace(id="blueprint-agent")),
         send=Mock(),
     )
 
@@ -541,3 +561,171 @@ def test_a_failed_state_load_is_reported_and_the_guild_state_still_sent():
     assert error.state_fetch_request.agent_id == "todo_agent"
     assert error.error == "disk unavailable"
     assert sent_states(ctx) == [(StateOwner.GUILD, None, {"agents": {}}, 4)]
+
+
+def _handler(name: str):
+    """The undecorated processor method: the @processor wrapper keeps it in its closure."""
+    for cell in getattr(GuildManagerAgent, name).__closure__ or ():
+        value = cell.cell_contents
+        if callable(value) and getattr(value, "__name__", None) == name:
+            return value
+    raise AssertionError(f"no handler {name}")
+
+
+def _ctx_from(sender_id: str, payload) -> Mock:
+    ctx = Mock()
+    ctx.payload = payload
+    ctx.message.sender.id = sender_id
+    ctx.message.format = get_qualified_class_name(type(payload))
+    return ctx
+
+
+def test_a_launch_routed_from_a_user_proxy_is_accepted():
+    """``/add-agent``: the guild routes a user's proxy's message to ``system_topic``."""
+    manager, calls = launching_manager()
+    manager.guild.list_agents = Mock(return_value=[])
+    manager.guild.get_agent = Mock(return_value=None)
+    manager._announce_guild_refresh = Mock()
+    ctx = _ctx_from("upa-u1", launch_request(requested_agent(), {}))
+
+    try:
+        _handler("launch_agent")(manager, ctx)
+    finally:
+        manager._stop_launching()
+
+    assert "spawn" in calls
+    ctx.send_error.assert_not_called()
+
+
+def test_the_manager_marks_its_own_row_running_before_launching_agents():
+    manager, calls = launching_manager()
+    manager.launch_triggered = False
+    manager.organization_id = "org-1"
+    manager_spec = Mock()
+    manager.get_spec = Mock(return_value=manager_spec)
+    manager.metastore.ensure_agent.side_effect = lambda *_: (
+        calls.append("persist") or {"agent_id": manager.id}
+    )
+    manager.metastore.process_heartbeat.side_effect = lambda **kw: calls.append(
+        ("status", kw["agent_id"], kw["agent_status"])
+    )
+    manager._launch_agents = Mock(
+        side_effect=lambda *_: calls.append("launch") or False
+    )
+
+    try:
+        manager._launch_guild_agents(Mock())
+    finally:
+        manager._stop_launching()
+
+    manager.metastore.ensure_agent.assert_called_once_with("guild-1", manager_spec)
+    manager.metastore.process_heartbeat.assert_called_once_with(
+        guild_id="guild-1",
+        agent_id=manager.id,
+        agent_status=AgentStatus.RUNNING,
+        guild_status=None,
+        last_error=None,
+    )
+    assert calls == ["persist", ("status", manager.id, AgentStatus.RUNNING), "launch"]
+
+
+def _added_agent_manager(ensure_response: dict):
+    manager, calls = launching_manager()
+    manager.guild.list_agents = Mock(return_value=[])
+    manager.guild.get_agent = Mock(return_value=requested_agent())
+    manager._announce_guild_refresh = Mock()
+    manager.state_manager.get_state.return_value = SimpleNamespace(state={})
+    manager.metastore.ensure_agent.side_effect = lambda *_: (
+        calls.append("persist") or ensure_response
+    )
+    replies = []
+    reply_ctx = Mock()
+    reply_ctx.send.side_effect = replies.append
+    manager._make_process_context = Mock(return_value=reply_ctx)
+    return manager, calls, replies
+
+
+def test_an_added_agent_without_its_keys_is_not_launched_and_the_requester_hears_why():
+    from rustic_ai.core.agents.system.launch import (
+        AgentLaunchResult,
+        LaunchFailureReason,
+    )
+    from rustic_ai.core.agents.system.models import AgentLaunchResponse
+
+    manager, calls, replies = _added_agent_manager(
+        {
+            "created": True,
+            "missing_credentials": [
+                {"kind": "secret", "key": "ANTHROPIC_API_KEY", "label": "Anthropic API key"}
+            ],
+        }
+    )
+    ctx = _ctx_from("upa-u1", launch_request(requested_agent(), {}))
+
+    try:
+        _handler("launch_agent")(manager, ctx)
+    finally:
+        manager._stop_launching()
+
+    assert "spawn" not in calls, "an agent never launches without its credentials"
+    ctx.send_error.assert_not_called()
+    assert not [
+        c.args[0] for c in ctx.send.call_args_list if isinstance(c.args[0], AgentLaunchResponse)
+    ], "nothing says it is starting"
+    failure = manager.launch_tracker.failure("reviewer-a")
+    assert failure.reason == LaunchFailureReason.CREDENTIAL_MISSING
+    assert [n.key for n in failure.missing_credentials] == ["ANTHROPIC_API_KEY"]
+    assert "Anthropic API key" in failure.message
+    # The outcome goes back along the request's own routes.
+    assert manager._make_process_context.call_args.args[0] is ctx.message
+    [result] = replies
+    assert isinstance(result, AgentLaunchResult)
+    assert (result.agent_id, result.agent_name, result.outcome) == (
+        "reviewer-a",
+        "Strict Reviewer",
+        "failed",
+    )
+    assert [n.label for n in result.failure.missing_credentials] == ["Anthropic API key"]
+
+
+def test_an_added_agent_with_its_keys_launches_and_is_named():
+    from rustic_ai.core.agents.system.models import AgentLaunchResponse
+
+    manager, calls, replies = _added_agent_manager(
+        {"created": True, "missing_credentials": []}
+    )
+    ctx = _ctx_from("upa-u1", launch_request(requested_agent(), {}))
+
+    try:
+        _handler("launch_agent")(manager, ctx)
+    finally:
+        manager._stop_launching()
+
+    assert calls == ["persist", "register", "spawn"]
+    [response] = [
+        c.args[0] for c in ctx.send.call_args_list if isinstance(c.args[0], AgentLaunchResponse)
+    ]
+    assert (response.agent_name, response.status) == (
+        "Strict Reviewer",
+        "Agent launch requested",
+    )
+    assert replies == [], "the outcome comes once the agent is running"
+    assert manager._pending_launch_replies["reviewer-a"] is ctx.message
+
+
+def test_removing_an_agent_drops_its_health():
+    from rustic_ai.core.agents.system.models import RemoveAgentRequest
+
+    manager, _ = launching_manager()
+    manager.guild.remove_agent = Mock()
+    manager._forget_agent_health = Mock()
+    manager._announce_guild_refresh = Mock()
+    manager.metastore.update_agent_status.return_value = {"found": True}
+    ctx = _ctx_from("platform_api", RemoveAgentRequest(agent_id="reviewer-a"))
+
+    try:
+        _handler("remove_agent")(manager, ctx)
+    finally:
+        manager._stop_launching()
+
+    manager._forget_agent_health.assert_called_once_with(ctx, "reviewer-a")

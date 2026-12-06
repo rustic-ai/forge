@@ -12,12 +12,18 @@ import (
 // CredentialRequirementSource identifies the Forge-owned declaration that
 // contributed a credential requirement. Storage keys and environment labels
 // deliberately never appear in the public preflight representation.
+//
+// Origin "agent" and "profile" name the agent that needs the credential. Origin
+// "catalog" names a model the guild's configuration lets members add later: no
+// agent uses it yet, so CatalogKey and FieldTitle say where it was chosen.
 type CredentialRequirementSource struct {
-	AgentID     string `json:"agent_id"`
-	AgentName   string `json:"agent_name"`
+	AgentID     string `json:"agent_id,omitempty"`
+	AgentName   string `json:"agent_name,omitempty"`
 	Origin      string `json:"origin"`
 	ProfileKey  string `json:"profile_key,omitempty"`
 	ProfileName string `json:"profile_name,omitempty"`
+	CatalogKey  string `json:"catalog_key,omitempty"`
+	FieldTitle  string `json:"field_title,omitempty"`
 }
 
 type resolvedSecretRequirement struct {
@@ -210,6 +216,92 @@ func resolveAgentCredentialRequirements(
 
 	sort.Slice(out.Secrets, func(i, j int) bool { return out.Secrets[i].Need.Key < out.Secrets[j].Need.Key })
 	sort.Slice(out.OAuth, func(i, j int) bool { return out.OAuth[i].Need.Provider < out.OAuth[j].Need.Provider })
+	return out, nil
+}
+
+// resolveCatalogCredentialRequirements resolves the credentials of the profiles a guild's
+// configuration offers for adding later (spec.properties.dependency_selections). A guild
+// launches only with every credential its configuration can use, so these count as much as
+// an agent's own. A profile no longer configured is skipped: it can no longer be added.
+func resolveCatalogCredentialRequirements(
+	spec *protocol.GuildSpec,
+	profiles map[string]configuredDependencyProfile,
+) (resolvedAgentCredentialRequirements, error) {
+	out := resolvedAgentCredentialRequirements{}
+	catalogs, _ := spec.Properties["dependency_selections"].(map[string]interface{})
+	catalogKeys := make([]string, 0, len(catalogs))
+	for key := range catalogs {
+		catalogKeys = append(catalogKeys, key)
+	}
+	sort.Strings(catalogKeys)
+	secretByKey := map[string]int{}
+	oauthByProvider := map[string]int{}
+	for _, catalogKey := range catalogKeys {
+		catalog, _ := catalogs[catalogKey].(map[string]interface{})
+		fieldTitle, _ := catalog["field_title"].(string)
+		if strings.TrimSpace(fieldTitle) == "" {
+			fieldTitle = catalogKey
+		}
+		selected, _ := catalog["profiles"].(map[string]interface{})
+		profileKeys := make([]string, 0, len(selected))
+		for key := range selected {
+			profileKeys = append(profileKeys, key)
+		}
+		sort.Strings(profileKeys)
+		for _, profileKey := range profileKeys {
+			profile, exists := profiles[profileKey]
+			if !exists {
+				continue
+			}
+			profileName := ""
+			if metadata, ok := selected[profileKey].(map[string]interface{}); ok {
+				profileName, _ = metadata["display_name"].(string)
+			}
+			if strings.TrimSpace(profileName) == "" {
+				profileName = strings.TrimSpace(profile.Catalog.DisplayName)
+			}
+			if profileName == "" {
+				profileName = profileKey
+			}
+			source := CredentialRequirementSource{
+				Origin: "catalog", CatalogKey: catalogKey, FieldTitle: fieldTitle,
+				ProfileKey: profileKey, ProfileName: profileName,
+			}
+			requirements := profile.Requirements
+			requirements.Normalize()
+			if err := requirements.Validate(); err != nil {
+				return resolvedAgentCredentialRequirements{}, fmt.Errorf("profile %q requirements: %w", profileKey, err)
+			}
+			for _, secret := range requirements.Secrets {
+				if index, exists := secretByKey[secret.Key]; exists {
+					existing := &out.Secrets[index]
+					existing.Need.Optional = combinedOptional(existing.Need.Optional, secret.Optional)
+					existing.Sources = appendSource(existing.Sources, source)
+					continue
+				}
+				secretByKey[secret.Key] = len(out.Secrets)
+				out.Secrets = append(out.Secrets, resolvedSecretRequirement{Need: secret, Sources: []CredentialRequirementSource{source}})
+			}
+			for _, need := range requirements.OAuth {
+				if index, exists := oauthByProvider[need.Provider]; exists {
+					existing := &out.OAuth[index]
+					existing.Need.Optional = combinedOptional(existing.Need.Optional, need.Optional)
+					for _, scope := range need.Scopes {
+						if !containsFold(existing.Need.Scopes, scope) {
+							existing.Need.Scopes = append(existing.Need.Scopes, scope)
+						}
+					}
+					sort.Strings(existing.Need.Scopes)
+					existing.Sources = appendSource(existing.Sources, source)
+					continue
+				}
+				need.Scopes = append([]string(nil), need.Scopes...)
+				sort.Strings(need.Scopes)
+				oauthByProvider[need.Provider] = len(out.OAuth)
+				out.OAuth = append(out.OAuth, resolvedOAuthRequirement{Need: need, Sources: []CredentialRequirementSource{source}})
+			}
+		}
+	}
 	return out, nil
 }
 

@@ -117,3 +117,51 @@ func (j JSONBStringList) Value() (driver.Value, error) {
 	}
 	return json.Marshal(j)
 }
+
+// NullableJSON is a JSON document stored as SQL NULL when empty, and marshalled as the document
+// itself (not as bytes).
+type NullableJSON json.RawMessage
+
+func (j *NullableJSON) Scan(value interface{}) error {
+	var raw RawJSON
+	if err := raw.Scan(value); err != nil {
+		return err
+	}
+	if len(raw) == 0 || string(raw) == "null" {
+		*j = nil
+		return nil
+	}
+	*j = NullableJSON(raw)
+	return nil
+}
+
+func (j NullableJSON) Value() (driver.Value, error) {
+	if len(j) == 0 || string(j) == "null" {
+		return nil, nil
+	}
+	if !json.Valid(j) {
+		return nil, fmt.Errorf("invalid NullableJSON payload")
+	}
+	return []byte(j), nil
+}
+
+func (j NullableJSON) MarshalJSON() ([]byte, error) {
+	if len(j) == 0 {
+		return []byte("null"), nil
+	}
+	return []byte(j), nil
+}
+
+func (j *NullableJSON) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*j = nil
+		return nil
+	}
+	*j = append((*j)[:0], data...)
+	return nil
+}
+
+// IsNull reports whether no document is stored.
+func (j NullableJSON) IsNull() bool {
+	return len(j) == 0 || string(j) == "null"
+}

@@ -31,6 +31,11 @@ type SpawnRequest struct {
 	Requirements       CredentialRequirements `json:"credential_requirements,omitempty"`
 	ResponseMode       string                 `json:"response_mode,omitempty"`
 	TraceContext       map[string]string      `json:"trace_context,omitempty"`
+	// LaunchID identifies this launch of the agent in every launch event, status and heartbeat
+	// it produces (rusticai-core's launch protocol). The intake mints one when it is empty.
+	LaunchID string `json:"launch_id,omitempty"`
+	// Attempt counts the scheduler's placements of this launch; it resets with a new LaunchID.
+	Attempt int `json:"attempt,omitempty"`
 }
 
 const (

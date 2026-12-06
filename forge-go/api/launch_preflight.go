@@ -1,9 +1,11 @@
 package api
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"sort"
@@ -11,6 +13,7 @@ import (
 	"time"
 
 	"github.com/rustic-ai/forge/forge-go/guild/store"
+	"github.com/rustic-ai/forge/forge-go/oauth"
 	"github.com/rustic-ai/forge/forge-go/protocol"
 	"github.com/rustic-ai/forge/forge-go/registry"
 )
@@ -62,6 +65,21 @@ func (s *Server) evaluateRequirements(spec *protocol.GuildSpec, dependencyProfil
 	if err != nil {
 		return LaunchPreflightResponse{}, err
 	}
+	profiles, err := loadConfiguredDependencyProfilesFor(dependencyConfigPath(), spec.App())
+	if err != nil {
+		return LaunchPreflightResponse{}, err
+	}
+	catalog, err := resolveCatalogCredentialRequirements(spec, profiles)
+	if err != nil {
+		return LaunchPreflightResponse{}, err
+	}
+	resolved = append(resolved, catalog)
+	return s.evaluateResolvedRequirements(resolved, spec, orgID)
+}
+
+// evaluateResolvedRequirements merges resolved requirements by credential and checks each
+// against the organization's secrets and connections.
+func (s *Server) evaluateResolvedRequirements(resolved []resolvedAgentCredentialRequirements, spec *protocol.GuildSpec, orgID string) (LaunchPreflightResponse, error) {
 
 	secretRequirements := map[string]*LaunchRequirement{}
 	oauthRequirements := map[string]*LaunchRequirement{}
@@ -164,6 +182,10 @@ func (s *Server) setRequirementStatus(requirement *LaunchRequirement, orgID stri
 	if ready {
 		requirement.Status = "configured"
 		requirement.Action = &LaunchRequirementAction{Kind: "reconnect_oauth", Method: http.MethodPost, RequiresClientCredentials: s.oauthManager.RequiresClientCredentials(requirement.provider)}
+		// A connection whose token expired and cannot be renewed has to be made again.
+		if _, err := s.oauthManager.GetAccessToken(context.Background(), orgID, requirement.provider); errors.Is(err, oauth.ErrRefreshFailed) {
+			requirement.Status = "expired"
+		}
 		return nil
 	}
 	requirement.MissingScopes = missing

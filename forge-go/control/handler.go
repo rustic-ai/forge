@@ -15,6 +15,7 @@ import (
 	"github.com/rustic-ai/forge/forge-go/guild/store"
 	"github.com/rustic-ai/forge/forge-go/helper/envvars"
 	"github.com/rustic-ai/forge/forge-go/infraevents"
+	"github.com/rustic-ai/forge/forge-go/launchevents"
 	"github.com/rustic-ai/forge/forge-go/lockedenv"
 	"github.com/rustic-ai/forge/forge-go/protocol"
 	"github.com/rustic-ai/forge/forge-go/registry"
@@ -40,10 +41,16 @@ type ControlQueueHandler struct {
 	listener            *ControlQueueListener
 	responder           *ControlQueueResponder
 	infraPublisher      *infraevents.Publisher
+	launchPublisher     *launchevents.Publisher
 	statusStore         supervisor.AgentStatusStore
 	nodeID              string
 	stopAgentsOnExit    bool
 	dependencyPrewarmer *dependencies.Coordinator
+
+	// Preparing-lease timings; zero means the defaults.
+	preparingRenewEvery time.Duration
+	preparingLeaseTTL   time.Duration
+	preparingEventEvery time.Duration
 }
 
 // NewControlQueueHandler creates a fully integrated control handler.
@@ -111,6 +118,12 @@ func WithNodeID(id string) HandlerOption {
 
 func WithInfraEventPublisher(p *infraevents.Publisher) HandlerOption {
 	return func(h *ControlQueueHandler) { h.infraPublisher = p }
+}
+
+// WithLaunchEventPublisher sets the publisher of the typed launch events (core's
+// AgentLaunchEvent) the handler reports each failed launch and its preparation with.
+func WithLaunchEventPublisher(p *launchevents.Publisher) HandlerOption {
+	return func(h *ControlQueueHandler) { h.launchPublisher = p }
 }
 
 // WithStopAgentsOnExit controls whether Stop() terminates all managed agents.
@@ -255,7 +268,10 @@ func shouldSuppressSpawnResponse(req *protocol.SpawnRequest) bool {
 
 // handleSpawn orchestrates booting an agent based on the remote SpawnRequest
 func (h *ControlQueueHandler) handleSpawn(ctx context.Context, req *protocol.SpawnRequest) {
-	slog.Info("handleSpawn: received spawn request", "agent_id", req.AgentSpec.ID, "class", req.AgentSpec.ClassName, "guild", req.GuildID, "request_id", req.RequestID)
+	if req.LaunchID == "" {
+		req.LaunchID = launchevents.NewLaunchID()
+	}
+	slog.Info("handleSpawn: received spawn request", "agent_id", req.AgentSpec.ID, "class", req.AgentSpec.ClassName, "guild", req.GuildID, "request_id", req.RequestID, "launch_id", req.LaunchID)
 	_ = h.infraPublisher.Emit(ctx, infraevents.EmitParams{
 		Kind:             "agent.spawn.received",
 		Severity:         infraevents.SeverityInfo,
@@ -270,10 +286,14 @@ func (h *ControlQueueHandler) handleSpawn(ctx context.Context, req *protocol.Spa
 	})
 
 	// IDEMPOTENCY GATE: check StatusStore for cross-node awareness
+	var previousStatus *supervisor.AgentStatusJSON
 	if h.statusStore != nil {
 		existing, err := h.statusStore.GetStatus(ctx, req.GuildID, req.AgentSpec.ID)
+		if err == nil {
+			previousStatus = existing
+		}
 		if err == nil && existing != nil &&
-			(existing.State == "running" || existing.State == "starting") &&
+			(existing.State == "running" || existing.State == "starting" || existing.State == StatePreparing) &&
 			existing.NodeID != "" && existing.NodeID != h.nodeID {
 			slog.Info("handleSpawn: agent active on different node, skipping",
 				"agent_id", req.AgentSpec.ID,
@@ -303,30 +323,6 @@ func (h *ControlQueueHandler) handleSpawn(ctx context.Context, req *protocol.Spa
 		}
 	}
 
-	// ACK: Write "starting" to StatusStore immediately (distributed signal)
-	if h.statusStore != nil {
-		_ = h.statusStore.WriteStatus(ctx, req.GuildID, req.AgentSpec.ID,
-			&supervisor.AgentStatusJSON{
-				State:     "starting",
-				NodeID:    h.nodeID,
-				Timestamp: time.Now(),
-			}, 120*time.Second)
-	}
-
-	entry, err := h.registry.LookupFor(req.AgentSpec.ClassName, req.AgentSpec.App())
-	if err != nil {
-		slog.Error("handleSpawn: registry lookup failed", "class", req.AgentSpec.ClassName, "error", err)
-		_ = h.emitSpawnRejected(ctx, req, "spawn rejected because registry lookup failed", map[string]any{
-			"error":  err.Error(),
-			"reason": "registry_lookup_failed",
-		})
-		if !shouldSuppressSpawnResponse(req) {
-			h.sendError(ctx, req.RequestID, fmt.Sprintf("failed to lookup agent class %s from registry: %v", req.AgentSpec.ClassName, err))
-		}
-		return
-	}
-	slog.Info("handleSpawn: registry lookup OK", "agent_id", req.AgentSpec.ID, "entry_id", entry.ID)
-
 	var guildSpec *protocol.GuildSpec
 	var guildOrgID string
 	if h.store != nil {
@@ -347,7 +343,7 @@ func (h *ControlQueueHandler) handleSpawn(ctx context.Context, req *protocol.Spa
 	}
 	if guildSpec == nil {
 		// Last-resort stub for guilds this node knows nothing about (no store row, no
-		// guild_spec in the spawn payload). It is serialized into FORGE_GUILD_JSON and
+		// guild_spec in the spawn payload). It goes into the launch manifest and is
 		// validated by rustic-ai core, whose GuildSpec requires a non-empty name and
 		// description and a list-typed `agents` — so the stub must satisfy those or the
 		// agent process dies on a validation error before it runs.
@@ -364,11 +360,7 @@ func (h *ControlQueueHandler) handleSpawn(ctx context.Context, req *protocol.Spa
 			Description: "Guild " + name,
 			Agents:      []protocol.AgentSpec{},
 			Properties: map[string]interface{}{
-				"messaging": map[string]interface{}{
-					"backend_module": "rustic_ai.redis.messaging.backend",
-					"backend_class":  "RedisMessagingBackend",
-					"backend_config": map[string]interface{}{},
-				},
+				"messaging": protocol.DefaultMessaging(),
 			},
 		}
 	}
@@ -418,9 +410,50 @@ func (h *ControlQueueHandler) handleSpawn(ctx context.Context, req *protocol.Spa
 
 	orgID := h.resolveOrganizationForSpawn(req, guildOrgID)
 	sup := h.supervisorForOrganization(orgID)
+	if sup == nil {
+		h.reportLaunchFailure(ctx, req, launchevents.ReasonSandboxUnavailable, nil, "spawn rejected because no supervisor is available", "no_supervisor_available",
+			"no supervisor available for organization")
+		return
+	}
+
+	// A spawn of an agent this node already runs must leave the running launch's status
+	// alone, so the check comes before this launch writes any status of its own.
+	if runningLaunchID, managed := supervisor.ManagedLaunch(sup, req.GuildID, req.AgentSpec.ID); managed {
+		h.handleAlreadyManaged(ctx, req, orgID, &supervisor.AlreadyManagedError{
+			GuildID: req.GuildID, AgentID: req.AgentSpec.ID, LaunchID: runningLaunchID,
+		}, nil)
+		return
+	}
+
+	entry, err := h.registry.LookupFor(req.AgentSpec.ClassName, req.AgentSpec.App())
+	if err != nil {
+		slog.Error("handleSpawn: registry lookup failed", "class", req.AgentSpec.ClassName, "error", err)
+		h.reportLaunchFailure(ctx, req, launchevents.ReasonAgentClassNotFound, err, "spawn rejected because registry lookup failed", "registry_lookup_failed",
+			fmt.Sprintf("failed to lookup agent class %s from registry: %v", req.AgentSpec.ClassName, err))
+		return
+	}
+	slog.Info("handleSpawn: registry lookup OK", "agent_id", req.AgentSpec.ID, "entry_id", entry.ID)
+
+	// ACK: Write "starting" to StatusStore (distributed signal)
+	if h.statusStore != nil {
+		_ = h.statusStore.WriteStatus(ctx, req.GuildID, req.AgentSpec.ID,
+			&supervisor.AgentStatusJSON{
+				State:     "starting",
+				NodeID:    h.nodeID,
+				Timestamp: time.Now(),
+				LaunchID:  req.LaunchID,
+				Attempt:   req.Attempt,
+			}, startingStatusTTL)
+	}
+
+	// Dependency preparation and image pulls can take minutes: hold a "preparing" lease
+	// and keep the guild manager's launch deadline alive until the agent's process starts.
+	preparing := h.startPreparing(ctx, req)
+	defer preparing.stop()
+
 	// A locked agent that runs in a container gets its lock's pins there; a
 	// host environment built for it would never be used.
-	inContainer := sup != nil && supervisor.RunsInContainer(sup, entry)
+	inContainer := supervisor.RunsInContainer(sup, entry)
 	lockedInContainer := inContainer && req.AgentSpec.ForgeLock != nil
 	if h.dependencyPrewarmer != nil && entry.Runtime == registry.RuntimeUVX && !lockedInContainer {
 		metadata := dependencies.Metadata{
@@ -436,72 +469,61 @@ func (h *ControlQueueHandler) handleSpawn(ctx context.Context, req *protocol.Spa
 		}
 		if prepareErr != nil {
 			slog.Error("handleSpawn: dependency preparation failed", "agent_id", req.AgentSpec.ID, "error", prepareErr)
-			if h.statusStore != nil {
-				_ = h.statusStore.WriteStatus(ctx, req.GuildID, req.AgentSpec.ID, &supervisor.AgentStatusJSON{
-					State: "failed", NodeID: h.nodeID, Timestamp: time.Now(),
-				}, 120*time.Second)
-			}
-			_ = h.emitSpawnRejected(ctx, req, "spawn rejected because dependency preparation failed", map[string]any{
-				"error": prepareErr.Error(), "reason": "dependency_preparation_failed",
-			})
-			if !shouldSuppressSpawnResponse(req) {
-				h.sendError(ctx, req.RequestID, prepareErr.Error())
-			}
+			preparing.stop()
+			h.reportLaunchFailure(ctx, req, launchevents.ReasonDependencyInstall, prepareErr, "spawn rejected because dependency preparation failed", "dependency_preparation_failed",
+				prepareErr.Error())
 			return
 		}
 	}
 
-	envVars, err := envvars.BuildAgentEnv(ctx, guildSpec, &req.AgentSpec, req.Requirements, h.secrets, orgID)
+	launch, err := envvars.BuildAgentLaunch(ctx, req.LaunchID, guildSpec, &req.AgentSpec, req.Requirements, h.secrets, orgID)
+	launch.Attempt = req.Attempt
 	if err != nil {
-		reason := "env_build_failed"
+		reason := launchevents.ReasonInternalError
+		legacy := "env_build_failed"
+		var needs []launchevents.CredentialNeed
 		var missingCredential *envvars.MissingCredentialError
+		var expiredCredential *envvars.ExpiredCredentialError
 		if errors.As(err, &missingCredential) {
-			reason = "credential_missing"
+			reason = launchevents.ReasonCredentialMissing
+			legacy = "credential_missing"
+			needs = credentialNeeds(missingCredential.Needs)
+		} else if errors.As(err, &expiredCredential) {
+			reason = launchevents.ReasonCredentialExpired
+			legacy = "credential_expired"
+			needs = credentialNeeds([]envvars.MissingCredential{{Kind: "oauth", Name: expiredCredential.Provider, Label: expiredCredential.Label}})
 		}
-		slog.Error("handleSpawn: env var build failed", "agent_id", req.AgentSpec.ID, "error", err)
-		_ = h.emitSpawnRejected(ctx, req, "spawn rejected because environment build failed", map[string]any{
-			"error":  err.Error(),
-			"reason": reason,
-		})
-		if !shouldSuppressSpawnResponse(req) {
-			h.sendError(ctx, req.RequestID, fmt.Sprintf("failed to build environment variables: %v", err))
-		}
+		slog.Error("handleSpawn: launch build failed", "agent_id", req.AgentSpec.ID, "error", err)
+		preparing.stop()
+		h.reportLaunchFailureNeeding(ctx, req, reason, err, needs, "spawn rejected because environment build failed", legacy,
+			fmt.Sprintf("failed to build environment variables: %v", err))
 		return
 	}
 
-	// Inject organization_id into FORGE_CLIENT_PROPERTIES_JSON so the Python
-	// agent_runner can extract it (client_props.pop("organization_id")).
-	envVars = injectClientProperty(envVars, "organization_id", orgID)
+	slog.Info("handleSpawn: launch built OK", "agent_id", req.AgentSpec.ID, "launch_id", launch.LaunchID, "env_count", len(launch.Env))
 
-	slog.Info("handleSpawn: env vars built OK", "agent_id", req.AgentSpec.ID, "env_count", len(envVars))
-	if sup == nil {
-		_ = h.emitSpawnRejected(ctx, req, "spawn rejected because no supervisor is available", map[string]any{
-			"reason": "no_supervisor_available",
-		})
-		if !shouldSuppressSpawnResponse(req) {
-			h.sendError(ctx, req.RequestID, "no supervisor available for organization")
-		}
-		return
-	}
-
-	err = sup.Launch(ctx, req.GuildID, &req.AgentSpec, h.registry, envVars)
+	err = sup.Launch(supervisor.WithBeforeExec(ctx, preparing.stop), req.GuildID, &req.AgentSpec, h.registry, launch)
+	preparing.stop()
 	if err != nil {
-		if strings.Contains(err.Error(), "already managed") {
-			slog.Warn("handleSpawn: agent already managed locally", "agent_id", req.AgentSpec.ID, "org", orgID, "error", err)
-		} else {
-			slog.Error("handleSpawn: supervisor launch failed", "agent_id", req.AgentSpec.ID, "org", orgID, "error", err)
+		if alreadyManaged, ok := asAlreadyManaged(err, req.GuildID, req.AgentSpec.ID); ok {
+			// Another spawn won the race to the supervisor after this one wrote its status:
+			// hand the status back to the running launch.
+			h.handleAlreadyManaged(ctx, req, orgID, alreadyManaged, &statusRestore{previous: previousStatus})
+			return
 		}
-		reason := "supervisor_launch_failed"
-		if strings.Contains(err.Error(), "already managed") {
-			reason = "already_managed"
+		if errors.Is(err, supervisor.ErrLaunchStopped) {
+			// A stop overtook the launch: nothing failed and nothing runs. Clear what this
+			// launch wrote while it prepared; the stop already cleared the agent's status.
+			slog.Info("handleSpawn: launch stopped before the agent started", "agent_id", req.AgentSpec.ID, "launch_id", req.LaunchID)
+			h.clearOwnStatus(ctx, req)
+			if !shouldSuppressSpawnResponse(req) {
+				h.sendError(ctx, req.RequestID, "agent was stopped before it started")
+			}
+			return
 		}
-		_ = h.emitSpawnRejected(ctx, req, "spawn rejected by supervisor", map[string]any{
-			"error":  err.Error(),
-			"reason": reason,
-		})
-		if !shouldSuppressSpawnResponse(req) {
-			h.sendError(ctx, req.RequestID, fmt.Sprintf("failed to launch process via supervisor: %v", err))
-		}
+		slog.Error("handleSpawn: supervisor launch failed", "agent_id", req.AgentSpec.ID, "org", orgID, "error", err)
+		h.reportLaunchFailure(ctx, req, supervisor.LaunchFailureReason(err, launchevents.ReasonExecFailed), err, "spawn rejected by supervisor", "supervisor_launch_failed",
+			fmt.Sprintf("failed to launch process via supervisor: %v", err))
 		return
 	}
 	h.recordAgentOrganization(req.GuildID, req.AgentSpec.ID, orgID)
@@ -509,6 +531,7 @@ func (h *ControlQueueHandler) handleSpawn(ctx context.Context, req *protocol.Spa
 	if !inContainer {
 		h.recordLockedEnvironment(ctx, req, entry)
 	}
+	h.publishLaunchEvent(ctx, launchevents.Progress(req.GuildID, req.AgentSpec.ID, req.LaunchID, launchevents.PhaseStarted, "agent process started"))
 
 	msg := &protocol.SpawnResponse{
 		RequestID: req.RequestID,
@@ -606,31 +629,6 @@ func organizationFromValue(v interface{}) string {
 
 func agentOrgKey(guildID, agentID string) string {
 	return guildID + "::" + agentID
-}
-
-// injectClientProperty patches FORGE_CLIENT_PROPERTIES_JSON in an env slice
-// to include an additional key-value pair. The Python agent_runner reads client
-// properties from this JSON blob, so this is the channel for passing metadata
-// like organization_id to spawned agent processes.
-func injectClientProperty(envVars []string, key, value string) []string {
-	const prefix = "FORGE_CLIENT_PROPERTIES_JSON="
-	for i, entry := range envVars {
-		if strings.HasPrefix(entry, prefix) {
-			raw := entry[len(prefix):]
-			var props map[string]interface{}
-			if err := json.Unmarshal([]byte(raw), &props); err != nil {
-				props = make(map[string]interface{})
-			}
-			props[key] = value
-			if patched, err := json.Marshal(props); err == nil {
-				envVars[i] = prefix + string(patched)
-			}
-			return envVars
-		}
-	}
-	// No existing entry — create one.
-	blob, _ := json.Marshal(map[string]interface{}{key: value})
-	return append(envVars, prefix+string(blob))
 }
 
 func (h *ControlQueueHandler) resolveOrganizationForSpawn(req *protocol.SpawnRequest, guildOrgID string) string {

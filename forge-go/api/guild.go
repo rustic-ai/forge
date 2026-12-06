@@ -106,7 +106,7 @@ func (s *Server) HandleRelaunchGuild(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	isRunning, err := isManagerAgentRunning(r.Context(), s.statusStore, guildID)
+	isRunning, err := isManagerAgentRunning(r.Context(), s.statusStore, guildModel)
 	if err != nil {
 		ReplyError(w, http.StatusInternalServerError, "failed to inspect guild runtime state")
 		return
@@ -114,6 +114,11 @@ func (s *Server) HandleRelaunchGuild(w http.ResponseWriter, r *http.Request) {
 
 	isRelaunching := !isRunning
 	if isRelaunching {
+		if blocked := s.blockedRequirements(guildModel, nil); blocked != nil {
+			userID := s.callerID(r, guildModel.CreatedBy)
+			s.replyBlockedLaunch(w, blocked, userID, guildModel.OrganizationID)
+			return
+		}
 		if err := s.store.CreateGuildRelaunch(&store.GuildRelaunchModel{GuildID: guildID}); err != nil {
 			ReplyError(w, http.StatusInternalServerError, "failed to record relaunch")
 			return
@@ -131,22 +136,58 @@ func (s *Server) HandleRelaunchGuild(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func isManagerAgentRunning(ctx context.Context, statusStore supervisor.AgentStatusStore, guildID string) (bool, error) {
-	managerID := guildID + "#manager_agent"
-	status, err := statusStore.GetStatus(ctx, guildID, managerID)
-	if err != nil {
-		return false, err
+// isManagerAgentRunning reports whether the guild's manager runs or is starting. A status that
+// records a failed launch is not a running manager: a failed (or terminal) outcome, or the launch
+// the guild's own last_error names, which is how the scheduler records a manager that could not
+// start.
+func isManagerAgentRunning(ctx context.Context, statusStore supervisor.AgentStatusStore, model *store.GuildModel) (bool, error) {
+	state, err := guildManagerState(ctx, statusStore, model)
+	return state != managerDown, err
+}
+
+// guildManagerState tells a running manager from one whose launch is still under way, and both
+// from none (see isManagerAgentRunning for what counts as a failed launch).
+func guildManagerState(ctx context.Context, statusStore supervisor.AgentStatusStore, model *store.GuildModel) (managerState, error) {
+	if statusStore == nil {
+		return managerDown, nil
 	}
-	if status == nil {
-		return false, nil
+	managerID := model.ID + "#manager_agent"
+	status, err := statusStore.GetStatus(ctx, model.ID, managerID)
+	if err != nil {
+		return managerDown, err
+	}
+	if status == nil || status.Terminal {
+		return managerDown, nil
+	}
+	if status.LaunchID != "" && status.LaunchID == decodeLaunchFailure(model.LastError).LaunchID {
+		return managerDown, nil
 	}
 
 	switch strings.ToLower(status.State) {
-	case "running", "starting", "restarting":
-		return true, nil
+	case "running", "restarting":
+		return managerLive, nil
+	case "starting", "preparing":
+		return managerStarting, nil
 	default:
-		return false, nil
+		return managerDown, nil
 	}
+}
+
+// storedLaunchFailure is the part of a stored AgentLaunchFailure the API reads.
+type storedLaunchFailure struct {
+	LaunchID string `json:"launch_id"`
+	Reason   string `json:"reason"`
+	Terminal bool   `json:"terminal"`
+	Message  string `json:"message"`
+}
+
+// decodeLaunchFailure decodes a stored launch failure; an empty or unreadable one is the zero value.
+func decodeLaunchFailure(raw store.NullableJSON) storedLaunchFailure {
+	var failure storedLaunchFailure
+	if len(raw) > 0 {
+		_ = json.Unmarshal(raw, &failure)
+	}
+	return failure
 }
 
 func (s *Server) HandleGetHistoricalMessages(w http.ResponseWriter, r *http.Request) {
@@ -226,6 +267,8 @@ type GuildSpecResponse struct {
 	*protocol.GuildSpec
 	Status    store.GuildStatus `json:"status"`
 	CreatedBy string            `json:"created_by"`
+	// LastError is why the guild's manager could not start (core's AgentLaunchFailure), or null.
+	LastError json.RawMessage `json:"last_error"`
 }
 
 func (s *Server) HandleGetGuild(w http.ResponseWriter, r *http.Request) {
@@ -242,11 +285,16 @@ func (s *Server) HandleGetGuild(w http.ResponseWriter, r *http.Request) {
 	}
 
 	spec := store.ToGuildSpec(model)
-	ReplyJSON(w, http.StatusOK, GuildSpecResponse{
+	response := GuildSpecResponse{
 		GuildSpec: spec,
 		Status:    model.Status,
 		CreatedBy: model.CreatedBy,
-	})
+		LastError: json.RawMessage("null"),
+	}
+	if raw := nullableJSONValue(model.LastError); raw != nil {
+		response.LastError = raw.(json.RawMessage)
+	}
+	ReplyJSON(w, http.StatusOK, response)
 }
 
 // HandleGuildSBOM returns a CycloneDX SBOM of what the guild's locked agents

@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	goruntime "runtime"
 	"sort"
 	"strings"
 	"syscall"
@@ -20,6 +21,7 @@ import (
 	"github.com/gorilla/websocket"
 	"github.com/redis/go-redis/v9"
 	"github.com/rustic-ai/forge/forge-go/forgepath"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -44,6 +46,35 @@ func TestE2E_RusticUIEchoLaunchSingleProcess(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping Rustic UI single-process echo e2e test in short mode")
 	}
+	runRusticUIEchoLaunchSingleProcess(t, nil)
+}
+
+// largeGuildPaddingBytes takes the guild spec past Linux's limit of 128 KiB for one environment
+// string, which agents used to receive the spec in (rustic-ui #856, #865).
+const largeGuildPaddingBytes = 150 * 1024
+
+// TestE2E_RusticUIEchoLaunchSingleProcess_LargeGuild runs the whole chat flow (manager launch,
+// relaunch, health, the user's proxy created when the chat opens, an echo) for a guild whose
+// spec is larger than one environment string may be on Linux. On Linux it also checks that every
+// agent received the spec in its launch file, not in its environment.
+func TestE2E_RusticUIEchoLaunchSingleProcess_LargeGuild(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping Rustic UI large-guild e2e test in short mode")
+	}
+	runRusticUIEchoLaunchSingleProcess(t, func(blueprint map[string]interface{}) {
+		spec, ok := blueprint["spec"].(map[string]interface{})
+		require.True(t, ok, "echo blueprint has no spec")
+		props, _ := spec["properties"].(map[string]interface{})
+		if props == nil {
+			props = map[string]interface{}{}
+		}
+		props["e2e_padding"] = strings.Repeat("x", largeGuildPaddingBytes)
+		spec["properties"] = props
+	})
+}
+
+func runRusticUIEchoLaunchSingleProcess(t *testing.T, mutateBlueprint func(map[string]interface{})) {
+	t.Helper()
 
 	binPath := requireE2EForgeBin(t)
 
@@ -54,7 +85,7 @@ func TestE2E_RusticUIEchoLaunchSingleProcess(t *testing.T) {
 	server := startSingleProcessForgeServer(t, binPath, forgeRoot, "")
 	client := &http.Client{Timeout: 30 * time.Second}
 
-	seededBlueprintID := seedRusticUIEchoCatalog(t, client, server.rusticBase)
+	seededBlueprintID := seedRusticUIEchoCatalogWith(t, client, server.rusticBase, mutateBlueprint)
 
 	blueprintID := selectRusticUIEchoBlueprint(t, client, server.rusticBase)
 	require.Equal(t, seededBlueprintID, blueprintID)
@@ -136,11 +167,61 @@ func TestE2E_RusticUIEchoLaunchSingleProcess(t *testing.T) {
 	require.True(t, senderIsEchoAgent(echoMsg), "expected echo response from Echo Agent")
 	require.Contains(t, string(echoMsg), promptText, "expected echoed prompt on usercomms socket")
 
-	server.agentProcessGroups = assertGuildAgentProcesses(t, server.redisAddr, guildID, []string{
+	agentIDs := []string{
 		guildID + "#manager_agent",
 		asString(t, echoParticipant["id"], "echo participant id"),
 		asString(t, userParticipant["id"], "user participant id"),
-	})
+	}
+	server.agentProcessGroups = assertGuildAgentProcesses(t, server.redisAddr, guildID, agentIDs)
+	if mutateBlueprint != nil {
+		assertSpecsInLaunchFiles(t, server.redisAddr, guildID, agentIDs, largeGuildPaddingBytes)
+	}
+}
+
+// assertSpecsInLaunchFiles checks, on Linux, that each agent's environment carries no spec and
+// points to a launch file whose guild spec holds the padding. Other systems have no /proc.
+func assertSpecsInLaunchFiles(t *testing.T, redisAddr, guildID string, agentIDs []string, minGuildBytes int) {
+	t.Helper()
+	if goruntime.GOOS != "linux" {
+		t.Log("launch file check skipped: /proc is Linux only")
+		return
+	}
+
+	rdb := redis.NewClient(&redis.Options{Addr: redisAddr})
+	defer func() { _ = rdb.Close() }()
+	statuses, err := loadGuildAgentStatuses(context.Background(), rdb, guildID)
+	require.NoError(t, err)
+
+	for _, agentID := range agentIDs {
+		pid := statuses[agentID].PID
+		raw, err := os.ReadFile(fmt.Sprintf("/proc/%d/environ", pid))
+		require.NoError(t, err, "read environment of agent %s", agentID)
+		env := map[string]string{}
+		for _, entry := range strings.Split(string(raw), "\x00") {
+			if name, value, ok := strings.Cut(entry, "="); ok {
+				env[name] = value
+			}
+			require.LessOrEqual(t, len(entry), 128*1024, "agent %s has an environment string over 128 KiB", agentID)
+		}
+		_, hasGuildJSON := env["FORGE_GUILD_JSON"]
+		assert.False(t, hasGuildJSON, "agent %s still receives the guild spec in its environment", agentID)
+		manifestPath := env["FORGE_LAUNCH_MANIFEST"]
+		require.NotEmpty(t, manifestPath, "agent %s has no launch file", agentID)
+		assert.NotEmpty(t, env["FORGE_LAUNCH_ID"], "agent %s has no launch id", agentID)
+
+		content, err := os.ReadFile(manifestPath)
+		require.NoError(t, err, "read launch file of agent %s", agentID)
+		var manifest struct {
+			LaunchID  string          `json:"launch_id"`
+			GuildSpec json.RawMessage `json:"guild_spec"`
+		}
+		require.NoError(t, json.Unmarshal(content, &manifest))
+		assert.Equal(t, env["FORGE_LAUNCH_ID"], manifest.LaunchID, "agent %s's launch file is another launch's", agentID)
+		assert.Greater(t, len(manifest.GuildSpec), minGuildBytes, "agent %s's guild spec lacks the padding", agentID)
+		info, err := os.Stat(manifestPath)
+		require.NoError(t, err)
+		assert.Equal(t, os.FileMode(0o600), info.Mode().Perm(), "agent %s's launch file is not private", agentID)
+	}
 }
 
 // startSingleProcessForgeServer launches a forge server subprocess.
@@ -207,7 +288,12 @@ func startSingleProcessForgeServer(t *testing.T, binPath, forgeRoot string, nats
 	)
 	if natsURL != "" {
 		// Use the published rusticai-nats package from PyPI for Python agents.
-		env = append(env, "FORGE_EXTRA_DEPS=rusticai-nats")
+		// Keep any extra deps the caller set (e.g. a local rusticai-core checkout).
+		extraDeps := "rusticai-nats"
+		if existing := strings.TrimSpace(os.Getenv("FORGE_EXTRA_DEPS")); existing != "" {
+			extraDeps = existing + "," + extraDeps
+		}
+		env = append(env, "FORGE_EXTRA_DEPS="+extraDeps)
 	}
 	cmd.Env = env
 
@@ -289,7 +375,9 @@ func startSingleProcessForgeServer(t *testing.T, binPath, forgeRoot string, nats
 	return server
 }
 
-func seedRusticUIEchoCatalog(t *testing.T, client *http.Client, rusticBase string) string {
+// seedRusticUIEchoCatalogWith seeds the echo agent and blueprint, letting a test change the
+// blueprint first.
+func seedRusticUIEchoCatalogWith(t *testing.T, client *http.Client, rusticBase string, mutateBlueprint func(map[string]interface{})) string {
 	t.Helper()
 
 	agentPayload := loadRusticUIEchoAgentPayload(t)
@@ -297,6 +385,9 @@ func seedRusticUIEchoCatalog(t *testing.T, client *http.Client, rusticBase strin
 	require.Equal(t, http.StatusCreated, status, "register echo agent failed: %s", string(body))
 
 	blueprintPayload := loadRusticUIEchoBlueprint(t)
+	if mutateBlueprint != nil {
+		mutateBlueprint(blueprintPayload)
+	}
 	respBody, respStatus := postJSON(t, client, rusticBase+"/catalog/blueprints/", blueprintPayload, nil)
 	require.Equal(t, http.StatusCreated, respStatus, "create echo blueprint failed: %s", string(respBody))
 

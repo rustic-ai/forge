@@ -5,14 +5,32 @@ from typing import Any, Optional
 from urllib.parse import quote
 
 import httpx
+from rustic_ai.core.agents.system.launch import CredentialNeed
+from rustic_ai.core.agents.system.launch_mixin import KEEP
 from rustic_ai.core.guild.agent import AgentSpec
 from rustic_ai.core.guild.dsl import GuildSpec
 from rustic_ai.core.guild.metastore.models import AgentStatus, GuildStatus
 from rustic_ai.core.messaging.core.message import RoutingRule
 
 
+def parse_credential_needs(raw: Any) -> list[CredentialNeed]:
+    """The credentials Forge says an agent would launch without (ensure_agent's
+    ``missing_credentials``). An entry that doesn't parse is skipped."""
+    needs: list[CredentialNeed] = []
+    for entry in raw or []:
+        try:
+            needs.append(CredentialNeed.model_validate(entry))
+        except Exception:
+            continue
+    return needs
+
+
 class ManagerAPIError(RuntimeError):
     """Raised when manager metastore API calls fail."""
+
+    def __init__(self, message: str, status_code: Optional[int] = None) -> None:
+        super().__init__(message)
+        self.status_code = status_code
 
 
 class ManagerMetastoreClient:
@@ -114,15 +132,22 @@ class ManagerMetastoreClient:
         self,
         guild_id: str,
         agent_id: str,
-        agent_status: AgentStatus,
-        guild_status: GuildStatus,
+        agent_status: Optional[AgentStatus] = None,
+        guild_status: Optional[GuildStatus] = None,
+        last_error: Any = KEEP,
     ) -> dict[str, Any]:
+        """Record an agent's launch status. ``None`` statuses are left as they are; so is the
+        agent's last launch failure while ``last_error`` is ``KEEP``. ``None`` clears it."""
         gid = quote(guild_id, safe="")
-        payload = {
-            "agent_id": agent_id,
-            "agent_status": _enum_wire_value(agent_status),
-            "guild_status": _enum_wire_value(guild_status),
-        }
+        payload: dict[str, Any] = {"agent_id": agent_id}
+        if agent_status is not None:
+            payload["agent_status"] = _enum_wire_value(agent_status)
+        if guild_status is not None:
+            payload["guild_status"] = _enum_wire_value(guild_status)
+        if last_error is None:
+            payload["clear_last_error"] = True
+        elif last_error is not KEEP:
+            payload["last_error"] = last_error
         return self._request(
             "POST",
             f"/manager/guilds/{gid}/lifecycle/heartbeat",
@@ -148,7 +173,8 @@ class ManagerMetastoreClient:
             pass
 
         raise ManagerAPIError(
-            f"manager api {method} {path} failed ({response.status_code}): {message}"
+            f"manager api {method} {path} failed ({response.status_code}): {message}",
+            status_code=response.status_code,
         )
 
 

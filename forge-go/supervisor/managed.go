@@ -28,6 +28,17 @@ type ManagedAgent struct {
 	RestartCount   int
 	LastError      error
 
+	// LaunchID is the launch this agent runs; LaunchFile its manifest and WorkDir the
+	// directory its runner writes its launch result in.
+	LaunchID   string
+	LaunchFile string
+	// Attempt is the placement attempt of the launch, recorded in the statuses it reports.
+	Attempt int
+	WorkDir string
+	// messagingProps are the launch's messaging client properties, kept for a supervisor
+	// that replaces the client (supervisor-zmq).
+	messagingProps map[string]interface{}
+
 	// Timestamps
 	StartedAt  time.Time
 	LastExitAt time.Time
@@ -43,6 +54,13 @@ func NewManagedAgent(guildID, id string) *ManagedAgent {
 		State:   StateStarting,
 		stopCh:  make(chan struct{}),
 	}
+}
+
+// GetLaunchID returns the launch this agent runs.
+func (m *ManagedAgent) GetLaunchID() string {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.LaunchID
 }
 
 func (m *ManagedAgent) SetState(state AgentState) {

@@ -3,7 +3,6 @@ package control
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -13,6 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/rustic-ai/forge/forge-go/helper/envvars"
 	"github.com/rustic-ai/forge/forge-go/infraevents"
 	"github.com/rustic-ai/forge/forge-go/messaging"
 	"github.com/rustic-ai/forge/forge-go/protocol"
@@ -58,26 +58,26 @@ func (f *fakeStatusStore) DeleteStatus(_ context.Context, guildID, agentID strin
 // orderTrackingSupervisor records when Launch is called, for testing call ordering.
 type orderTrackingSupervisor struct {
 	mu        sync.Mutex
-	launched  map[string]struct{}
+	launched  map[string]string // key -> launch id
 	stopped   map[string]struct{}
 	callOrder []string
 }
 
 func newOrderTrackingSupervisor() *orderTrackingSupervisor {
 	return &orderTrackingSupervisor{
-		launched: make(map[string]struct{}),
+		launched: make(map[string]string),
 		stopped:  make(map[string]struct{}),
 	}
 }
 
-func (o *orderTrackingSupervisor) Launch(_ context.Context, guildID string, agentSpec *protocol.AgentSpec, _ *registry.Registry, _ []string) error {
+func (o *orderTrackingSupervisor) Launch(_ context.Context, guildID string, agentSpec *protocol.AgentSpec, _ *registry.Registry, launch envvars.AgentLaunch) error {
 	key := guildID + "::" + agentSpec.ID
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	if _, exists := o.launched[key]; exists {
-		return fmt.Errorf("agent %s is already managed in guild %s", agentSpec.ID, guildID)
+	if runningLaunch, exists := o.launched[key]; exists {
+		return &supervisor.AlreadyManagedError{GuildID: guildID, AgentID: agentSpec.ID, LaunchID: runningLaunch}
 	}
-	o.launched[key] = struct{}{}
+	o.launched[key] = launch.LaunchID
 	o.callOrder = append(o.callOrder, "launch:"+key)
 	return nil
 }

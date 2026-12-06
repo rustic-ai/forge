@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"os"
 	"testing"
@@ -326,4 +327,50 @@ func contains(s, substr string) bool {
 		}
 	}
 	return len(substr) == 0
+}
+
+// A guild in error never becomes ready: WaitForGuildReady stops at once and reports the guild's
+// last_error instead of waiting out its timeout.
+func TestWaitForGuildReady_StopsOnError(t *testing.T) {
+	r := newHTTPRuntime(t, http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.URL.Path != "/api/guilds/g-1" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		_, _ = w.Write([]byte(`{"id":"g-1","status":"error","last_error":{"launch_id":"L1","reason":"launch_config_too_large","terminal":true,"message":"FORGE_GUILD_JSON is 300000 bytes"}}`))
+	}))
+	start := time.Now()
+	err := r.WaitForGuildReady("g-1", 30*time.Second)
+	if err == nil {
+		t.Fatal("expected an error for a guild in error")
+	}
+	if time.Since(start) > 5*time.Second {
+		t.Fatalf("WaitForGuildReady waited %v; it should stop on error", time.Since(start))
+	}
+	var launchErr *GuildLaunchError
+	if !errors.As(err, &launchErr) {
+		t.Fatalf("error = %T %v, want *GuildLaunchError", err, err)
+	}
+	if launchErr.Reason != "launch_config_too_large" || launchErr.Message != "FORGE_GUILD_JSON is 300000 bytes" {
+		t.Errorf("launch error = %+v", launchErr)
+	}
+	want := "guild g-1 failed to start (launch_config_too_large): FORGE_GUILD_JSON is 300000 bytes"
+	if err.Error() != want {
+		t.Errorf("error text = %q, want %q", err.Error(), want)
+	}
+}
+
+func TestWaitForGuildReady_ErrorWithoutLastErrorAndReady(t *testing.T) {
+	serve := func(status string) *GuildRuntime {
+		return newHTTPRuntime(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(`{"id":"g-2","status":"` + status + `","last_error":null}`))
+		}))
+	}
+	err := serve("error").WaitForGuildReady("g-2", 5*time.Second)
+	if err == nil || err.Error() != "guild g-2 failed to start" {
+		t.Fatalf("error = %v, want a bare failure", err)
+	}
+	if err := serve("running").WaitForGuildReady("g-2", 5*time.Second); err != nil {
+		t.Fatalf("a running guild is ready: %v", err)
+	}
 }

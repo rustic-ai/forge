@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -22,6 +23,27 @@ func (m *mockSecretProvider) Resolve(ctx context.Context, key string) (string, e
 		return "", secrets.ErrSecretNotFound
 	}
 	return val, nil
+}
+
+// buildFullEnv flattens a launch into the environment an old runner reads it from: the
+// launch's own environment plus its legacy variables, as a binary runtime receives them.
+func buildFullEnv(
+	ctx context.Context,
+	guildSpec *protocol.GuildSpec,
+	agentSpec *protocol.AgentSpec,
+	requirements protocol.CredentialRequirements,
+	provider secrets.SecretProvider,
+	orgID string,
+) ([]string, error) {
+	launch, err := BuildAgentLaunch(ctx, "", guildSpec, agentSpec, requirements, provider, orgID)
+	if err != nil {
+		return nil, err
+	}
+	legacy, err := launch.LegacyEnv()
+	if err != nil {
+		return nil, err
+	}
+	return append(append([]string{}, launch.Env...), legacy...), nil
 }
 
 func TestBuildAgentEnv(t *testing.T) {
@@ -55,7 +77,7 @@ func TestBuildAgentEnv(t *testing.T) {
 		},
 	}
 
-	envSlice, err := BuildAgentEnv(ctx, guildSpec, agentSpec, requirements, provider, orgID)
+	envSlice, err := buildFullEnv(ctx, guildSpec, agentSpec, requirements, provider, orgID)
 	if err != nil {
 		t.Fatalf("BuildAgentEnv failed: %v", err)
 	}
@@ -91,7 +113,7 @@ func TestBuildAgentEnv(t *testing.T) {
 
 	optional := true
 	requirements.Secrets = append(requirements.Secrets, protocol.SecretNeed{Key: "MISSING_KEY", Env: "MISSING_KEY", Label: "Missing Key", Optional: &optional})
-	envSlice, err = BuildAgentEnv(ctx, guildSpec, agentSpec, requirements, provider, orgID)
+	envSlice, err = buildFullEnv(ctx, guildSpec, agentSpec, requirements, provider, orgID)
 	if err != nil {
 		t.Fatalf("Expected BuildAgentEnv to succeed despite missing secret, got: %v", err)
 	}
@@ -125,7 +147,7 @@ func TestBuildAgentEnv_RedisOSOverride(t *testing.T) {
 	// Simulate OS environment variables set by StartLocal
 	t.Setenv("FORGE_CLIENT_PROPERTIES_JSON", `{"redis_client": {"host": "127.0.0.1", "port": "45629", "db": 0}}`)
 
-	envSlice, err := BuildAgentEnv(ctx, guildSpec, agentSpec, protocol.NewCredentialRequirements(), &mockSecretProvider{secrets: map[string]string{}}, "")
+	envSlice, err := buildFullEnv(ctx, guildSpec, agentSpec, protocol.NewCredentialRequirements(), &mockSecretProvider{secrets: map[string]string{}}, "")
 	if err != nil {
 		t.Fatalf("BuildAgentEnv failed: %v", err)
 	}
@@ -181,7 +203,7 @@ func TestBuildAgentEnv_NATSAutoInjection(t *testing.T) {
 	// Case 1: NATS_URL env var set — should inject that URL.
 	t.Setenv("NATS_URL", "nats://nats.example.com:4222")
 
-	envSlice, err := BuildAgentEnv(ctx, guildSpec, agentSpec, protocol.NewCredentialRequirements(), &mockSecretProvider{secrets: map[string]string{}}, "")
+	envSlice, err := buildFullEnv(ctx, guildSpec, agentSpec, protocol.NewCredentialRequirements(), &mockSecretProvider{secrets: map[string]string{}}, "")
 	if err != nil {
 		t.Fatalf("BuildAgentEnv failed: %v", err)
 	}
@@ -222,7 +244,7 @@ func TestBuildAgentEnv_NATSAutoInjection(t *testing.T) {
 	// Case 2: No NATS_URL set — should fall back to nats://localhost:4222.
 	t.Setenv("NATS_URL", "")
 
-	envSlice2, err := BuildAgentEnv(ctx, guildSpec, agentSpec, protocol.NewCredentialRequirements(), &mockSecretProvider{secrets: map[string]string{}}, "")
+	envSlice2, err := buildFullEnv(ctx, guildSpec, agentSpec, protocol.NewCredentialRequirements(), &mockSecretProvider{secrets: map[string]string{}}, "")
 	if err != nil {
 		t.Fatalf("BuildAgentEnv failed: %v", err)
 	}
@@ -269,7 +291,7 @@ func TestBuildAgentEnv_RegistrySecretLabel(t *testing.T) {
 		},
 	}
 
-	envSlice, err := BuildAgentEnv(ctx, guildSpec, agentSpec, requirements, provider, orgID)
+	envSlice, err := buildFullEnv(ctx, guildSpec, agentSpec, requirements, provider, orgID)
 	if err != nil {
 		t.Fatalf("BuildAgentEnv failed: %v", err)
 	}
@@ -305,7 +327,7 @@ func TestBuildAgentEnv_RegistrySecretKeyEqualsLabelWhenOmitted(t *testing.T) {
 	orgID := "test-org"
 	provider := &mockSecretProvider{secrets: map[string]string{secrets.SecretStoreKey(orgID, "MY_SECRET"): "value123"}}
 
-	envSlice, err := BuildAgentEnv(ctx, guildSpec, agentSpec, requirements, provider, orgID)
+	envSlice, err := buildFullEnv(ctx, guildSpec, agentSpec, requirements, provider, orgID)
 	if err != nil {
 		t.Fatalf("BuildAgentEnv failed: %v", err)
 	}
@@ -342,7 +364,7 @@ func TestBuildAgentEnv_OAuthTokenLabelDefaultsFromProvider(t *testing.T) {
 		},
 	}
 
-	envSlice, err := BuildAgentEnv(ctx, guildSpec, agentSpec, requirements, provider, orgID)
+	envSlice, err := buildFullEnv(ctx, guildSpec, agentSpec, requirements, provider, orgID)
 	if err != nil {
 		t.Fatalf("BuildAgentEnv failed: %v", err)
 	}
@@ -376,7 +398,7 @@ func TestBuildAgentEnv_OAuthToken(t *testing.T) {
 		},
 	}
 
-	envSlice, err := BuildAgentEnv(ctx, guildSpec, agentSpec, requirements, provider, orgID)
+	envSlice, err := buildFullEnv(ctx, guildSpec, agentSpec, requirements, provider, orgID)
 	if err != nil {
 		t.Fatalf("BuildAgentEnv failed: %v", err)
 	}
@@ -404,7 +426,7 @@ func TestBuildAgentEnv_RegistrySecret_RequiredMissing(t *testing.T) {
 		{Key: "MISSING_KEY", Env: "MISSING_KEY", Label: "Missing Key", Optional: &optFalse},
 	}}
 
-	_, err := BuildAgentEnv(ctx, guildSpec, agentSpec, requirements, &mockSecretProvider{secrets: map[string]string{}}, "")
+	_, err := buildFullEnv(ctx, guildSpec, agentSpec, requirements, &mockSecretProvider{secrets: map[string]string{}}, "")
 	if err == nil {
 		t.Fatal("expected error for missing required secret, got nil")
 	}
@@ -425,7 +447,7 @@ func TestBuildAgentEnv_RegistrySecret_OptionalMissing(t *testing.T) {
 		{Key: "OPTIONAL_KEY", Env: "OPTIONAL_KEY", Label: "Optional Key", Optional: &optional},
 	}}
 
-	envSlice, err := BuildAgentEnv(ctx, guildSpec, agentSpec, requirements, &mockSecretProvider{secrets: map[string]string{}}, "")
+	envSlice, err := buildFullEnv(ctx, guildSpec, agentSpec, requirements, &mockSecretProvider{secrets: map[string]string{}}, "")
 	if err != nil {
 		t.Fatalf("optional missing secret should be skipped, got: %v", err)
 	}
@@ -447,7 +469,7 @@ func TestBuildAgentEnv_OAuthToken_RequiredMissing(t *testing.T) {
 		{Provider: "github", Env: "GITHUB_TOKEN", Label: "GitHub Account", Optional: &optFalse},
 	}}
 
-	_, err := BuildAgentEnv(ctx, guildSpec, agentSpec, requirements, &mockSecretProvider{secrets: map[string]string{}}, "")
+	_, err := buildFullEnv(ctx, guildSpec, agentSpec, requirements, &mockSecretProvider{secrets: map[string]string{}}, "")
 	if err == nil {
 		t.Fatal("expected error for missing required OAuth token, got nil")
 	}
@@ -468,7 +490,7 @@ func TestBuildAgentEnv_OAuthToken_OptionalMissing(t *testing.T) {
 		{Provider: "github", Env: "GITHUB_TOKEN", Label: "GitHub Account", Optional: &optional},
 	}}
 
-	envSlice, err := BuildAgentEnv(ctx, guildSpec, agentSpec, requirements, &mockSecretProvider{secrets: map[string]string{}}, "")
+	envSlice, err := buildFullEnv(ctx, guildSpec, agentSpec, requirements, &mockSecretProvider{secrets: map[string]string{}}, "")
 	if err != nil {
 		t.Fatalf("optional missing OAuth token should be skipped, got: %v", err)
 	}
@@ -502,7 +524,7 @@ func TestBuildAgentEnv_SerializesAgentDependencyMap(t *testing.T) {
 		},
 	}
 
-	envSlice, err := BuildAgentEnv(ctx, guildSpec, agentSpec, protocol.NewCredentialRequirements(), &mockSecretProvider{secrets: map[string]string{}}, "")
+	envSlice, err := buildFullEnv(ctx, guildSpec, agentSpec, protocol.NewCredentialRequirements(), &mockSecretProvider{secrets: map[string]string{}}, "")
 	if err != nil {
 		t.Fatalf("BuildAgentEnv failed: %v", err)
 	}
@@ -560,7 +582,7 @@ func TestBuildAgentEnv_RegistrySecret_WithOrgId(t *testing.T) {
 		},
 	}
 
-	envSlice, err := BuildAgentEnv(ctx, guildSpec, agentSpec, requirements, provider, orgID)
+	envSlice, err := buildFullEnv(ctx, guildSpec, agentSpec, requirements, provider, orgID)
 	if err != nil {
 		t.Fatalf("BuildAgentEnv failed: %v", err)
 	}
@@ -580,5 +602,59 @@ func TestBuildAgentEnv_RegistrySecret_WithOrgId(t *testing.T) {
 	}
 	if envMap["ORG_KEY"] != "myOrgKey" {
 		t.Errorf("expected ORG_KEY=myOrgKey, got %q", envMap["ORG_KEY"])
+	}
+}
+
+type expiredOAuthProvider struct{}
+
+func (expiredOAuthProvider) Resolve(context.Context, string) (string, error) {
+	return "", fmt.Errorf("refreshing token: %w: invalid_grant", oauth.ErrRefreshFailed)
+}
+
+func TestBuildAgentEnv_CollectsEveryMissingCredential(t *testing.T) {
+	guildSpec := &protocol.GuildSpec{ID: "test/guild", Name: "Test"}
+	agentSpec := &protocol.AgentSpec{ID: "AgentSec", ClassName: "test.AgentSec"}
+	optFalse := false
+	requirements := protocol.CredentialRequirements{
+		Secrets: []protocol.SecretNeed{
+			{Key: "SECOND_KEY", Env: "SECOND_KEY", Label: "Second", Optional: &optFalse},
+			{Key: "FIRST_KEY", Env: "FIRST_KEY", Label: "First", Optional: &optFalse},
+		},
+		OAuth: []protocol.OAuthNeed{{Provider: "github", Env: "GITHUB_TOKEN", Label: "GitHub Account", Optional: &optFalse}},
+	}
+
+	_, err := buildFullEnv(context.Background(), guildSpec, agentSpec, requirements, &mockSecretProvider{secrets: map[string]string{}}, "")
+	var missing *MissingCredentialError
+	if !errors.As(err, &missing) {
+		t.Fatalf("expected typed missing credentials, got %T: %v", err, err)
+	}
+	got := []string{}
+	for _, need := range missing.Needs {
+		got = append(got, need.Kind+":"+need.Name+":"+need.Label)
+	}
+	want := []string{"secret:FIRST_KEY:First", "secret:SECOND_KEY:Second", "oauth:github:GitHub Account"}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("missing = %v, want %v", got, want)
+	}
+	if missing.Kind != "secret" || missing.Name != "FIRST_KEY" {
+		t.Fatalf("Kind and Name are the first credential's: %+v", missing)
+	}
+}
+
+func TestBuildAgentEnv_ExpiredOAuthConnection(t *testing.T) {
+	guildSpec := &protocol.GuildSpec{ID: "test/guild", Name: "Test"}
+	agentSpec := &protocol.AgentSpec{ID: "AgentOAuth", ClassName: "test.AgentOAuth"}
+	optFalse := false
+	requirements := protocol.CredentialRequirements{OAuth: []protocol.OAuthNeed{
+		{Provider: "github", Env: "GITHUB_TOKEN", Label: "GitHub Account", Optional: &optFalse},
+	}}
+
+	_, err := buildFullEnv(context.Background(), guildSpec, agentSpec, requirements, expiredOAuthProvider{}, "")
+	var expired *ExpiredCredentialError
+	if !errors.As(err, &expired) || expired.Provider != "github" || expired.Label != "GitHub Account" {
+		t.Fatalf("expected an expired connection, got %T: %v", err, err)
+	}
+	if !errors.Is(err, oauth.ErrRefreshFailed) {
+		t.Fatalf("the refresh failure stays reachable: %v", err)
 	}
 }

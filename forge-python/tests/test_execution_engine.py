@@ -21,7 +21,9 @@ def mock_redis():
 
 @pytest.fixture
 def engine(mock_redis):
-    with patch("rustic_ai.forge.execution_engine.Redis", return_value=mock_redis):
+    with patch(
+        "rustic_ai.forge.execution_engine._redis_client", return_value=mock_redis
+    ):
         eng = ForgeExecutionEngine(guild_id="guild-1", organization_id="org-1")
         return eng
 
@@ -396,7 +398,9 @@ def test_accepted_warmup_default_and_override(
     monkeypatch.delenv("FORGE_AGENT_ACCEPTED_WARMUP_SECONDS", raising=False)
     if override is not None:
         monkeypatch.setenv("FORGE_AGENT_ACCEPTED_WARMUP_SECONDS", override)
-    with patch("rustic_ai.forge.execution_engine.Redis", return_value=mock_redis):
+    with patch(
+        "rustic_ai.forge.execution_engine._redis_client", return_value=mock_redis
+    ):
         engine = ForgeExecutionEngine(guild_id="guild-1", organization_id="org-1")
     with patch("rustic_ai.forge.execution_engine.time.sleep") as sleep:
         engine._wait_for_initial_warmup()
@@ -421,3 +425,20 @@ def test_nats_status_honours_its_lease():
     assert _unexpired_status({"state": "running", "expires_at": go_time}) is None
     # Forge 0.8.1 and earlier wrote no lease; the bucket TTL removes those.
     assert _unexpired_status({"state": "running"}) == {"state": "running"}
+
+
+def test_nats_control_plane_does_not_need_redis(monkeypatch):
+    # rusticai-forge leaves Redis out; a guild manager on NATS must start without it.
+    monkeypatch.setitem(__import__("sys").modules, "redis", None)
+    monkeypatch.setenv("NATS_URL", "nats://localhost:4222")
+    with patch("rustic_ai.forge.execution_engine._NATSControlClient") as nats_client:
+        eng = ForgeExecutionEngine(guild_id="guild-1", organization_id="org-1")
+    assert eng._backend == "nats"
+    nats_client.assert_called_once_with("nats://localhost:4222")
+
+
+def test_redis_control_plane_without_redis_says_what_to_install(monkeypatch):
+    monkeypatch.setitem(__import__("sys").modules, "redis", None)
+    monkeypatch.delenv("NATS_URL", raising=False)
+    with pytest.raises(RuntimeError, match=r"rusticai-forge\[redis\]"):
+        ForgeExecutionEngine(guild_id="guild-1", organization_id="org-1")

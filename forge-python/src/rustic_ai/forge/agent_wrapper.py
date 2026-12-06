@@ -18,6 +18,10 @@ class ForgeAgentWrapper(AgentWrapper):
     managed by the Go-based Forge AgentSupervisor.
     """
 
+    # The supervisor restarts a process whose launch failed, so only a failure no restart can
+    # fix (``TERMINAL_REASONS``) is final.
+    launch_retried_by_runtime = True
+
     def __init__(
         self,
         guild_spec: GuildSpec,
@@ -27,6 +31,7 @@ class ForgeAgentWrapper(AgentWrapper):
         client_type: Type[Client] = MessageTrackingClient,
         client_properties: Optional[Dict[str, Any]] = None,
         organization_id: Optional[str] = None,
+        launch_id: Optional[str] = None,
     ):
         if client_properties is None:
             client_properties = {}
@@ -39,6 +44,7 @@ class ForgeAgentWrapper(AgentWrapper):
             client_type=client_type,
             client_properties=client_properties,
             organization_id=organization_id,
+            launch_id=launch_id,
         )
 
         self.shutdown_event = threading.Event()

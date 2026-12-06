@@ -1,9 +1,11 @@
 package api
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"os"
 	"reflect"
@@ -13,6 +15,7 @@ import (
 
 	"github.com/rustic-ai/forge/forge-go/guild"
 	"github.com/rustic-ai/forge/forge-go/guild/store"
+	"github.com/rustic-ai/forge/forge-go/launchevents"
 	"github.com/rustic-ai/forge/forge-go/protocol"
 )
 
@@ -87,6 +90,12 @@ func (s *Server) HandleManagerEnsureGuild(w http.ResponseWriter, r *http.Request
 	guildID := req.GuildSpec.ID
 	_, err := s.store.GetGuild(guildID)
 	if err == nil {
+		// A manager that starts clears the failure that kept the guild in error (its own
+		// failed launch); the agents' failures stay, and it reads them below.
+		if err := s.store.ClearLaunchFailures(guildID, []string{}); err != nil {
+			ReplyError(w, http.StatusInternalServerError, "failed to update guild status")
+			return
+		}
 		if err := s.store.UpdateGuildStatus(guildID, store.GuildStatusStarting); err != nil {
 			ReplyError(w, http.StatusInternalServerError, "failed to update guild status")
 			return
@@ -97,9 +106,10 @@ func (s *Server) HandleManagerEnsureGuild(w http.ResponseWriter, r *http.Request
 			return
 		}
 		ReplyJSON(w, http.StatusOK, EnsureGuildResponse{
-			GuildSpec:  store.ToGuildSpec(model),
-			WasCreated: false,
-			Status:     model.Status,
+			GuildSpec:     managerGuildSpec(model),
+			WasCreated:    false,
+			Status:        model.Status,
+			AgentFailures: agentFailures(model),
 		})
 		return
 	}
@@ -154,9 +164,10 @@ func (s *Server) HandleManagerGetGuildSpec(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	ReplyJSON(w, http.StatusOK, GuildSpecWithStatusResponse{
-		GuildSpec: store.ToGuildSpec(model),
+		GuildSpec: managerGuildSpec(model),
 		Status:    model.Status,
 		CreatedBy: model.CreatedBy,
+		LastError: json.RawMessage(model.LastError),
 	})
 }
 
@@ -200,7 +211,8 @@ func (s *Server) HandleManagerEnsureAgent(w http.ResponseWriter, r *http.Request
 		ReplyError(w, http.StatusBadRequest, "guild_id required")
 		return
 	}
-	if _, err := s.store.GetGuild(guildID); err != nil {
+	guildModel, err := s.store.GetGuild(guildID)
+	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			ReplyError(w, http.StatusNotFound, "guild not found")
 			return
@@ -250,26 +262,34 @@ func (s *Server) HandleManagerEnsureAgent(w http.ResponseWriter, r *http.Request
 
 	isManager := isGuildManagerAgent(guildID, &spec)
 	if isManager {
-		spec.Properties = withoutManagerCredentials(spec.Properties)
+		spec.Properties = withoutManagerSpecCopy(withoutManagerCredentials(spec.Properties))
+	}
+	missing := []launchevents.CredentialNeed{}
+	if !isManager {
+		missing = s.missingAgentCredentials(guildModel, &spec, validatedProfiles)
 	}
 
 	if existing, err := s.store.GetAgent(guildID, spec.ID); err == nil {
 		if isManager {
-			// The guild manager's spec carries this run's manager API address
-			// and the guild spec it was spawned with, so it changes on every
-			// relaunch. Forge owns that row: keep it current instead of
-			// rejecting the manager, keeping its place and status.
+			// The guild manager's spec carries this run's manager API address,
+			// so it changes on every relaunch. Forge owns that row: keep it
+			// current instead of rejecting the manager, keeping its place,
+			// status and last failure. Rewriting it also heals a row an older
+			// manager stored with a copy of the guild spec (properties and
+			// spec data both come from the stripped spec).
 			model := store.FromAgentSpec(&spec, guildID)
 			model.Position = existing.Position
 			model.Status = existing.Status
+			model.LastError = existing.LastError
 			model.DependencyProfiles = append(store.JSONBStringList(nil), validatedProfiles...)
 			if err := s.store.UpdateAgent(model); err != nil {
 				ReplyError(w, http.StatusInternalServerError, "failed to update agent")
 				return
 			}
 			ReplyJSON(w, http.StatusOK, EnsureAgentResponse{
-				AgentID: spec.ID,
-				Created: false,
+				AgentID:            spec.ID,
+				Created:            false,
+				MissingCredentials: missing,
 			})
 			return
 		}
@@ -291,8 +311,9 @@ func (s *Server) HandleManagerEnsureAgent(w http.ResponseWriter, r *http.Request
 			}
 		}
 		ReplyJSON(w, http.StatusOK, EnsureAgentResponse{
-			AgentID: spec.ID,
-			Created: false,
+			AgentID:            spec.ID,
+			Created:            false,
+			MissingCredentials: missing,
 		})
 		return
 	} else if !errors.Is(err, store.ErrNotFound) {
@@ -307,9 +328,45 @@ func (s *Server) HandleManagerEnsureAgent(w http.ResponseWriter, r *http.Request
 		return
 	}
 	ReplyJSON(w, http.StatusCreated, EnsureAgentResponse{
-		AgentID: spec.ID,
-		Created: true,
+		AgentID:            spec.ID,
+		Created:            true,
+		MissingCredentials: missing,
 	})
+}
+
+// missingAgentCredentials returns the mandatory credentials an agent would launch without,
+// with the labels the user knows them by. A requirement that cannot be resolved is not
+// reported here: the launch reports it.
+func (s *Server) missingAgentCredentials(guildModel *store.GuildModel, spec *protocol.AgentSpec, profiles []string) []launchevents.CredentialNeed {
+	needs := []launchevents.CredentialNeed{}
+	guildSpec := store.ToGuildSpec(guildModel)
+	guildSpec.Agents = []protocol.AgentSpec{*spec}
+	response, err := s.evaluateAgentRequirements(guildSpec, map[string][]string{spec.ID: profiles}, []string{spec.ID}, guildModel.OrganizationID)
+	if err != nil {
+		slog.Warn("could not check an added agent's credentials", "guild_id", guildModel.ID, "agent_id", spec.ID, "error", err)
+		return needs
+	}
+	return requirementNeeds(response.Requirements)
+}
+
+// requirementNeeds lists the mandatory requirements that are not configured as credential needs.
+func requirementNeeds(requirements []LaunchRequirement) []launchevents.CredentialNeed {
+	needs := []launchevents.CredentialNeed{}
+	for _, requirement := range requirements {
+		if requirement.Optional || requirement.Status == "configured" {
+			continue
+		}
+		need := launchevents.CredentialNeed{Kind: requirement.Kind, Label: requirement.Label}
+		if requirement.Kind == "oauth" {
+			provider := requirement.provider
+			need.Provider = &provider
+		} else {
+			key := requirement.secretKey
+			need.Key = &key
+		}
+		needs = append(needs, need)
+	}
+	return needs
 }
 
 // isGuildManagerAgent reports whether spec is the guild's own manager agent.
@@ -332,6 +389,33 @@ func withoutManagerCredentials(properties map[string]interface{}) map[string]int
 		}
 	}
 	return stored
+}
+
+// withoutManagerSpecCopy returns the manager agent's properties without the
+// copy of the guild spec older managers carried. The manager's row is part of
+// its guild, so a copy would be fed back into every agent's spec, and nested
+// one level deeper on every relaunch.
+func withoutManagerSpecCopy(properties map[string]interface{}) map[string]interface{} {
+	if _, ok := properties["guild_spec"]; !ok {
+		return properties
+	}
+	stored := make(map[string]interface{}, len(properties)-1)
+	for key, value := range properties {
+		if key != "guild_spec" {
+			stored[key] = value
+		}
+	}
+	return stored
+}
+
+// managerGuildSpec is the stored guild as its manager reads it, with the state
+// manager defaults a new guild gets at bootstrap, so a guild stored before a
+// default was configured still gets it (the manager no longer receives a copy
+// of the spec in its spawn request).
+func managerGuildSpec(model *store.GuildModel) *protocol.GuildSpec {
+	spec := store.ToGuildSpec(model)
+	guild.ApplyStateManagerDefaults(spec, model.OrganizationID)
+	return spec
 }
 
 func agentSpecsEquivalent(left, right *protocol.AgentSpec) bool {
@@ -518,12 +602,43 @@ func (s *Server) HandleManagerProcessHeartbeat(w http.ResponseWriter, r *http.Re
 	if !decodeJSONBody(w, r, &req) {
 		return
 	}
-	if req.AgentID == "" || req.AgentStatus == "" || req.GuildStatus == "" {
-		ReplyError(w, http.StatusUnprocessableEntity, "agent_id, agent_status and guild_status are required")
+	lastError := req.LastError
+	if string(bytes.TrimSpace(lastError)) == "null" {
+		lastError = nil
+	}
+	if req.AgentID == "" {
+		ReplyError(w, http.StatusUnprocessableEntity, "agent_id is required")
+		return
+	}
+	if req.AgentStatus == "" && req.GuildStatus == "" && len(lastError) == 0 && !req.ClearLastError {
+		ReplyError(w, http.StatusUnprocessableEntity, "agent_status, guild_status, last_error or clear_last_error is required")
+		return
+	}
+	if len(lastError) > 0 && req.ClearLastError {
+		ReplyError(w, http.StatusUnprocessableEntity, "last_error and clear_last_error are exclusive")
+		return
+	}
+	if len(lastError) > 0 && !json.Valid(lastError) {
+		ReplyError(w, http.StatusUnprocessableEntity, "last_error must be JSON")
 		return
 	}
 
-	effective, found, err := s.store.ProcessHeartbeatStatus(guildID, req.AgentID, req.AgentStatus, req.GuildStatus)
+	if len(lastError) > 0 {
+		lastError = s.withCredentialNeeds(guildID, req.AgentID, lastError)
+	}
+	update := store.LaunchStatusUpdate{
+		LastError:    store.NullableJSON(lastError),
+		SetLastError: len(lastError) > 0 || req.ClearLastError,
+	}
+	if req.AgentStatus != "" {
+		agentStatus := req.AgentStatus
+		update.AgentStatus = &agentStatus
+	}
+	if req.GuildStatus != "" {
+		guildStatus := req.GuildStatus
+		update.GuildStatus = &guildStatus
+	}
+	effective, found, err := s.store.RecordLaunchStatus(guildID, req.AgentID, update)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			ReplyError(w, http.StatusNotFound, "guild not found")
@@ -539,4 +654,81 @@ func (s *Server) HandleManagerProcessHeartbeat(w http.ResponseWriter, r *http.Re
 		GuildStatus: req.GuildStatus,
 		AgentFound:  found,
 	})
+}
+
+// agentFailures maps each of the guild's agents that has a stored launch failure to it.
+func agentFailures(model *store.GuildModel) map[string]json.RawMessage {
+	failures := map[string]json.RawMessage{}
+	for _, agent := range model.Agents {
+		if !agent.LastError.IsNull() {
+			failures[agent.ID] = json.RawMessage(agent.LastError)
+		}
+	}
+	if len(failures) == 0 {
+		return nil
+	}
+	return failures
+}
+
+// withCredentialNeeds names the credentials of a stored failure that says an agent's credentials
+// were rejected or expired. The agent that reported it knows only its dependency, not the key
+// behind it; Forge knows which credentials the agent was launched with, so the user is asked
+// for those. A failure that already names its credentials, or of another reason, is unchanged.
+func (s *Server) withCredentialNeeds(guildID, agentID string, lastError json.RawMessage) json.RawMessage {
+	var failure map[string]json.RawMessage
+	if err := json.Unmarshal(lastError, &failure); err != nil {
+		return lastError
+	}
+	var reason string
+	_ = json.Unmarshal(failure["reason"], &reason)
+	if reason != string(launchevents.ReasonCredentialRejected) && reason != string(launchevents.ReasonCredentialExpired) {
+		return lastError
+	}
+	var existing []launchevents.CredentialNeed
+	_ = json.Unmarshal(failure["missing_credentials"], &existing)
+	if len(existing) > 0 {
+		return lastError
+	}
+	model, err := s.store.GetGuild(guildID)
+	if err != nil {
+		return lastError
+	}
+	var agentModel *store.AgentModel
+	for index := range model.Agents {
+		if model.Agents[index].ID == agentID {
+			agentModel = &model.Agents[index]
+		}
+	}
+	if agentModel == nil {
+		return lastError
+	}
+	guildSpec := store.ToGuildSpec(model)
+	response, err := s.evaluateAgentRequirements(guildSpec, map[string][]string{agentID: agentModel.LaunchDependencyProfiles()}, []string{agentID}, model.OrganizationID)
+	if err != nil {
+		return lastError
+	}
+	needs := []launchevents.CredentialNeed{}
+	for _, requirement := range response.Requirements {
+		if requirement.Optional {
+			continue
+		}
+		if reason == string(launchevents.ReasonCredentialExpired) && requirement.Kind != "oauth" {
+			continue
+		}
+		requirement.Status = "rejected"
+		needs = append(needs, requirementNeeds([]LaunchRequirement{requirement})...)
+	}
+	if len(needs) == 0 {
+		return lastError
+	}
+	raw, err := json.Marshal(needs)
+	if err != nil {
+		return lastError
+	}
+	failure["missing_credentials"] = raw
+	enriched, err := json.Marshal(failure)
+	if err != nil {
+		return lastError
+	}
+	return enriched
 }

@@ -111,6 +111,8 @@ func TestLevel1_EchoAgentIntegration(t *testing.T) {
 			pwd, _ := os.Getwd()
 			forgePythonPath, _ := filepath.Abs(filepath.Join(pwd, "..", "..", "forge-python"))
 			t.Setenv("FORGE_PYTHON_PKG", forgePythonPath)
+			// The agent talks to Redis itself, as on a Redis host, which adds the package.
+			t.Setenv("FORGE_EXTRA_DEPS", protocol.RedisMessagingPackage)
 
 			regConfPath := filepath.Join(pwd, "..", "conf", "forge-agent-registry.yaml")
 			r, err := registry.Load(regConfPath, nil)
@@ -131,10 +133,10 @@ func TestLevel1_EchoAgentIntegration(t *testing.T) {
 
 			// 4. Construct the environment variables for the Python agent runner.
 			secretProvider := secrets.NewEnvSecretProvider() // Use env provider for basic mock
-			envVars, err := envvars.BuildAgentEnv(ctx, &guildSpec, &agentSpec, entry.Requirements, secretProvider, "")
+			launch, err := envvars.BuildAgentLaunch(ctx, "", &guildSpec, &agentSpec, entry.Requirements, secretProvider, "")
 			require.NoError(t, err)
 
-			env := append(envVars, "PYTHONUNBUFFERED=1")
+			launch.Env = append(launch.Env, "PYTHONUNBUFFERED=1")
 
 			// 5. Launch the Agent using chosen supervisor
 			var sup supervisor.AgentSupervisor
@@ -165,7 +167,7 @@ func TestLevel1_EchoAgentIntegration(t *testing.T) {
 
 			go func() {
 				// Launch the Python process managed by the supervisor
-				err := sup.Launch(agentCtx, guildSpec.ID, &agentSpec, r, env)
+				err := sup.Launch(agentCtx, guildSpec.ID, &agentSpec, r, launch)
 				if err != nil && !strings.Contains(err.Error(), "killed") {
 					t.Logf("Agent process exited with error: %v", err)
 				}

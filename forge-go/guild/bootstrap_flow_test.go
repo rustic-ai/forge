@@ -127,15 +127,21 @@ func TestBootstrap_Flow_PersistsRoutesAndEnqueuesSpawn(t *testing.T) {
 		t.Fatalf("manager spawn payload missing manager_api_base_url")
 	}
 
-	rawGuildSpec, ok := wrapper.Payload.ClientProperties["guild_spec"].(string)
-	if !ok || rawGuildSpec == "" {
-		t.Fatalf("expected client_properties.guild_spec string in spawn payload")
+	// The manager carries no copy of the guild spec: it reads the guild it launches from the store.
+	if _, ok := wrapper.Payload.ClientProperties["guild_spec"]; ok {
+		t.Fatalf("spawn payload must not carry client_properties.guild_spec")
 	}
-
-	var spawnedSpec protocol.GuildSpec
-	if err := json.Unmarshal([]byte(rawGuildSpec), &spawnedSpec); err != nil {
-		t.Fatalf("decode spawn guild_spec: %v", err)
+	if _, ok := wrapper.Payload.AgentSpec.Properties["guild_spec"]; ok {
+		t.Fatalf("manager properties must not carry guild_spec")
 	}
+	if wrapper.Payload.LaunchID == "" {
+		t.Fatalf("expected the manager spawn to carry a launch id")
+	}
+	launchedModel, err := db.GetGuild(wrapper.Payload.GuildID)
+	if err != nil {
+		t.Fatalf("load the guild the manager launches: %v", err)
+	}
+	spawnedSpec := store.ToGuildSpec(launchedModel)
 	if spawnedSpec.Routes == nil || len(spawnedSpec.Routes.Steps) != 1 {
 		t.Fatalf("expected spawned guild_spec to include one route")
 	}
@@ -199,15 +205,21 @@ func TestBootstrap_Flow_NormalizesSpawnedGuildSpecIDs(t *testing.T) {
 		t.Fatalf("decode control wrapper: %v", err)
 	}
 
-	rawGuildSpec, ok := wrapper.Payload.ClientProperties["guild_spec"].(string)
-	if !ok || rawGuildSpec == "" {
-		t.Fatalf("expected client_properties.guild_spec string in spawn payload")
+	// The manager carries no copy of the guild spec: it reads the guild it launches from the store.
+	if _, ok := wrapper.Payload.ClientProperties["guild_spec"]; ok {
+		t.Fatalf("spawn payload must not carry client_properties.guild_spec")
 	}
-
-	var spawnedSpec protocol.GuildSpec
-	if err := json.Unmarshal([]byte(rawGuildSpec), &spawnedSpec); err != nil {
-		t.Fatalf("decode spawn guild_spec: %v", err)
+	if _, ok := wrapper.Payload.AgentSpec.Properties["guild_spec"]; ok {
+		t.Fatalf("manager properties must not carry guild_spec")
 	}
+	if wrapper.Payload.LaunchID == "" {
+		t.Fatalf("expected the manager spawn to carry a launch id")
+	}
+	launchedModel, err := db.GetGuild(wrapper.Payload.GuildID)
+	if err != nil {
+		t.Fatalf("load the guild the manager launches: %v", err)
+	}
+	spawnedSpec := store.ToGuildSpec(launchedModel)
 
 	if spawnedSpec.ID != guildModel.ID {
 		t.Fatalf("expected spawned guild spec id %q, got %q", guildModel.ID, spawnedSpec.ID)
@@ -323,15 +335,21 @@ func TestBootstrap_Flow_PersistsResolvedFilesystemPathBase(t *testing.T) {
 		t.Fatalf("decode control wrapper: %v", err)
 	}
 
-	rawGuildSpec, ok := wrapper.Payload.ClientProperties["guild_spec"].(string)
-	if !ok || rawGuildSpec == "" {
-		t.Fatalf("expected client_properties.guild_spec string in spawn payload")
+	// The manager carries no copy of the guild spec: it reads the guild it launches from the store.
+	if _, ok := wrapper.Payload.ClientProperties["guild_spec"]; ok {
+		t.Fatalf("spawn payload must not carry client_properties.guild_spec")
 	}
-
-	var spawnedSpec protocol.GuildSpec
-	if err := json.Unmarshal([]byte(rawGuildSpec), &spawnedSpec); err != nil {
-		t.Fatalf("decode spawn guild_spec: %v", err)
+	if _, ok := wrapper.Payload.AgentSpec.Properties["guild_spec"]; ok {
+		t.Fatalf("manager properties must not carry guild_spec")
 	}
+	if wrapper.Payload.LaunchID == "" {
+		t.Fatalf("expected the manager spawn to carry a launch id")
+	}
+	launchedModel, err := db.GetGuild(wrapper.Payload.GuildID)
+	if err != nil {
+		t.Fatalf("load the guild the manager launches: %v", err)
+	}
+	spawnedSpec := store.ToGuildSpec(launchedModel)
 
 	spawnedDep, ok := spawnedSpec.DependencyMap["filesystem"]
 	if !ok {
@@ -451,15 +469,21 @@ func TestBootstrap_Flow_PersistsResolvedS3FilesystemPathBase(t *testing.T) {
 		t.Fatalf("decode control wrapper: %v", err)
 	}
 
-	rawGuildSpec, ok := wrapper.Payload.ClientProperties["guild_spec"].(string)
-	if !ok || rawGuildSpec == "" {
-		t.Fatalf("expected client_properties.guild_spec string in spawn payload")
+	// The manager carries no copy of the guild spec: it reads the guild it launches from the store.
+	if _, ok := wrapper.Payload.ClientProperties["guild_spec"]; ok {
+		t.Fatalf("spawn payload must not carry client_properties.guild_spec")
 	}
-
-	var spawnedSpec protocol.GuildSpec
-	if err := json.Unmarshal([]byte(rawGuildSpec), &spawnedSpec); err != nil {
-		t.Fatalf("decode spawn guild_spec: %v", err)
+	if _, ok := wrapper.Payload.AgentSpec.Properties["guild_spec"]; ok {
+		t.Fatalf("manager properties must not carry guild_spec")
 	}
+	if wrapper.Payload.LaunchID == "" {
+		t.Fatalf("expected the manager spawn to carry a launch id")
+	}
+	launchedModel, err := db.GetGuild(wrapper.Payload.GuildID)
+	if err != nil {
+		t.Fatalf("load the guild the manager launches: %v", err)
+	}
+	spawnedSpec := store.ToGuildSpec(launchedModel)
 
 	spawnedDep, ok := spawnedSpec.DependencyMap["filesystem"]
 	if !ok {

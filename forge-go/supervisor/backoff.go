@@ -12,6 +12,13 @@ const (
 	MaxRetries = 10
 )
 
+// MaxBackoff is the longest delay ComputeBackoff returns: MaxDelay plus its +25% jitter.
+const MaxBackoff = MaxDelay + MaxDelay/4
+
+// RestartingStatusTTL keeps a "restarting" status alive through the longest backoff before the
+// restart, with margin for the relaunch itself to write its next status.
+const RestartingStatusTTL = MaxBackoff + 15*time.Second
+
 // ComputeBackoff returns an exponential backoff duration with ±25% jitter.
 // Returns 0 when max retries are exceeded.
 func ComputeBackoff(attempt int) time.Duration {

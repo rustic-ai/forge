@@ -25,6 +25,7 @@ import (
 	"github.com/rustic-ai/forge/forge-go/dependencies"
 	"github.com/rustic-ai/forge/forge-go/helper/logging"
 	"github.com/rustic-ai/forge/forge-go/infraevents"
+	"github.com/rustic-ai/forge/forge-go/launchevents"
 	"github.com/rustic-ai/forge/forge-go/messaging"
 	"github.com/rustic-ai/forge/forge-go/protocol"
 	"github.com/rustic-ai/forge/forge-go/registry"
@@ -166,6 +167,9 @@ func StartClient(ctx context.Context, config *ClientConfig) error {
 		controlPlane = control.NewRedisControlTransport(rdb)
 		statusStore = supervisor.NewRedisAgentStatusStore(rdb)
 		msgBackend = messaging.NewRedisBackend(rdb)
+		// rusticai-forge leaves Redis out: agents and guild managers get it
+		// from the host that runs them on Redis.
+		registry.AddHostExtraDeps(protocol.RedisMessagingPackage)
 	} else {
 		return fmt.Errorf("either --redis or --nats URL is required for distributed client mode")
 	}
@@ -239,12 +243,21 @@ func StartClient(ctx context.Context, config *ClientConfig) error {
 			return fmt.Errorf("initialize dependency prewarmer: %w", err)
 		}
 	}
-	supervisorFactory := buildOrgSupervisorFactory(statusStore, config.DefaultSupervisor, config.DefaultTransport, msgBackend, infraPublisher, config.DataDir, config.AttachProcessTree, config.ZMQBridgeMode)
+	launchPublisher, err := launchevents.NewPublisher(msgBackend)
+	if err != nil {
+		return fmt.Errorf("failed to create launch event publisher: %w", err)
+	}
+	// No launch of a previous run is managed by this node any more: its manifests go.
+	if err := supervisor.SweepLaunchFiles(config.DataDir, config.NodeID); err != nil {
+		slog.Warn("Could not remove launch manifests left by the previous run", "error", err)
+	}
+	supervisorFactory := buildOrgSupervisorFactory(statusStore, config.DefaultSupervisor, config.DefaultTransport, msgBackend, infraPublisher, launchPublisher, config.DataDir, config.NodeID, config.AttachProcessTree, config.ZMQBridgeMode)
 	nodeQueueKey := "forge:control:node:" + config.NodeID
 	queueHandler := control.NewControlQueueHandlerWithQueueFactory(controlPlane, reg, sec, supervisorFactory, nil, nodeQueueKey,
 		control.WithStatusStore(statusStore),
 		control.WithNodeID(config.NodeID),
 		control.WithInfraEventPublisher(infraPublisher),
+		control.WithLaunchEventPublisher(launchPublisher),
 		control.WithStopAgentsOnExit(config.StopAgentsOnExit),
 		control.WithDependencyPrewarmer(dependencyPrewarmer),
 	)

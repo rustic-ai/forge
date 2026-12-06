@@ -157,6 +157,18 @@ func (s *Server) RelaunchGuild(c *gin.Context, guildID string, _ contract.Relaun
 	s.dispatch(c, s.HandleRelaunchGuild, map[string]string{"id": guildID})
 }
 
+func (s *Server) RetryGuildLaunch(c *gin.Context, guildID string) {
+	s.dispatch(c, s.HandleRetryGuild, map[string]string{"id": guildID})
+}
+
+func (s *Server) RemoveGuildAgent(c *gin.Context, guildID, agentID string) {
+	s.dispatch(c, s.HandleRemoveGuildAgent, map[string]string{"id": guildID, "agent_id": agentID})
+}
+
+func (s *Server) StopGuild(c *gin.Context, guildID string) {
+	s.dispatch(c, s.HandleStopGuild, map[string]string{"id": guildID})
+}
+
 func (s *Server) GetHistoricalUserMessages(c *gin.Context, guildID, userID string, _ contract.GetHistoricalUserMessagesParams) {
 	if isRusticPath(c) {
 		s.dispatchRusticHistoricalMessages(c, guildID, userID)

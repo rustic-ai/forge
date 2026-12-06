@@ -2,13 +2,11 @@ package guild
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"github.com/rustic-ai/forge/forge-go/applayers"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 
 	"log/slog"
@@ -17,6 +15,7 @@ import (
 	"github.com/rustic-ai/forge/forge-go/guild/store"
 	"github.com/rustic-ai/forge/forge-go/helper/idgen"
 	"github.com/rustic-ai/forge/forge-go/infraevents"
+	"github.com/rustic-ai/forge/forge-go/launchevents"
 	"github.com/rustic-ai/forge/forge-go/protocol"
 	"gopkg.in/yaml.v3"
 )
@@ -88,20 +87,27 @@ func BuildGuildModels(spec *protocol.GuildSpec, db store.Store, orgID, createdBy
 }
 
 func EnqueueGuildManagerSpawn(ctx context.Context, pusher protocol.ControlPusher, infraPublisher *infraevents.Publisher, spec *protocol.GuildSpec, orgID, createdBy string) error {
+	_, err := EnqueueGuildManagerLaunch(ctx, pusher, infraPublisher, spec, orgID, createdBy)
+	return err
+}
+
+// EnqueueGuildManagerLaunch enqueues a new launch of the guild's manager and returns its launch
+// id, which the manager's status and a failure of this launch carry.
+func EnqueueGuildManagerLaunch(ctx context.Context, pusher protocol.ControlPusher, infraPublisher *infraevents.Publisher, spec *protocol.GuildSpec, orgID, createdBy string) (string, error) {
 	if spec == nil {
-		return fmt.Errorf("guild spec is required")
+		return "", fmt.Errorf("guild spec is required")
 	}
 	if spec.ID == "" {
-		return fmt.Errorf("guild spec id is required")
+		return "", fmt.Errorf("guild spec id is required")
 	}
 	if strings.TrimSpace(createdBy) == "" {
-		return fmt.Errorf("guild creator is required")
+		return "", fmt.Errorf("guild creator is required")
 	}
 	normalizeRuntimeSpecIDs(spec, spec.ID)
 
 	spawnReq, err := BuildGuildManagerSpawnRequest(spec, orgID, createdBy)
 	if err != nil {
-		return err
+		return "", err
 	}
 
 	_ = infraPublisher.Emit(ctx, infraevents.EmitParams{
@@ -129,7 +135,7 @@ func EnqueueGuildManagerSpawn(ctx context.Context, pusher protocol.ControlPusher
 				"error": err.Error(),
 			},
 		})
-		return err
+		return "", err
 	}
 
 	_ = infraPublisher.Emit(ctx, infraevents.EmitParams{
@@ -143,24 +149,28 @@ func EnqueueGuildManagerSpawn(ctx context.Context, pusher protocol.ControlPusher
 		Message:         "guild manager spawn enqueued",
 	})
 
-	return nil
+	return spawnReq.LaunchID, nil
 }
 
+// BuildGuildManagerSpawnRequest builds the spawn request of one launch of the guild's manager.
+// The manager carries no copy of the guild spec: it is part of its guild, so a copy would be fed
+// back into every agent's spec, and the manager reads the spec from the store. Each call mints a
+// new launch id and a request id of its own.
 func BuildGuildManagerSpawnRequest(spec *protocol.GuildSpec, orgID, createdBy string) (protocol.SpawnRequest, error) {
 	if spec == nil || spec.ID == "" {
 		return protocol.SpawnRequest{}, fmt.Errorf("guild spec with id is required")
 	}
 	managerID := spec.ID + "#manager_agent"
-	spec = withoutAgent(spec, managerID)
-	specBytes, _ := json.Marshal(spec)
 	managerAPIBaseURL := strings.TrimSpace(os.Getenv("FORGE_MANAGER_API_BASE_URL"))
 	if managerAPIBaseURL == "" {
 		managerAPIBaseURL = "http://127.0.0.1:9090"
 	}
 	managerAPIToken := strings.TrimSpace(os.Getenv("FORGE_MANAGER_API_TOKEN"))
+	launchID := launchevents.NewLaunchID()
 
 	return protocol.SpawnRequest{
-		RequestID: "bootstrap-" + spec.ID,
+		RequestID: "launch-" + spec.ID + "-" + launchID,
+		LaunchID:  launchID,
 		GuildID:   spec.ID,
 		AgentSpec: protocol.AgentSpec{
 			ID:          managerID,
@@ -171,10 +181,11 @@ func BuildGuildManagerSpawnRequest(spec *protocol.GuildSpec, orgID, createdBy st
 				"system_topic",
 				"heartbeat_topic",
 				"guild_status_topic",
+				// Runtimes publish every agent's launch events here; the manager records them.
+				launchevents.Topic,
 			},
 			ListenToDefaultTopic: boolPtr(false),
 			Properties: map[string]interface{}{
-				"guild_spec":           spec,
 				"manager_api_base_url": managerAPIBaseURL,
 				"organization_id":      orgID,
 				"created_by":           createdBy,
@@ -183,26 +194,11 @@ func BuildGuildManagerSpawnRequest(spec *protocol.GuildSpec, orgID, createdBy st
 		},
 		ClientType: "forge",
 		ClientProperties: protocol.JSONB{
-			"guild_spec":           string(specBytes),
 			"manager_api_base_url": managerAPIBaseURL,
 			"organization_id":      orgID,
 			"created_by":           createdBy,
 		},
 	}, nil
-}
-
-// withoutAgent returns spec without the agent with the given ID. A relaunch
-// rebuilds the guild spec from the stored rows, which include the manager's
-// own row; left in, each relaunch would nest the previous manager spec inside
-// the new one. The given spec is not changed.
-func withoutAgent(spec *protocol.GuildSpec, agentID string) *protocol.GuildSpec {
-	index := slices.IndexFunc(spec.Agents, func(agent protocol.AgentSpec) bool { return agent.ID == agentID })
-	if index < 0 {
-		return spec
-	}
-	trimmed := *spec
-	trimmed.Agents = slices.Delete(slices.Clone(spec.Agents), index, index+1)
-	return &trimmed
 }
 
 func normalizeRuntimeSpecIDs(spec *protocol.GuildSpec, guildID string) {
@@ -257,44 +253,7 @@ func applyDefaults(spec *protocol.GuildSpec) {
 
 	// Messaging default (env var overrides supported)
 	if spec.Properties["messaging"] == nil {
-		backendModule := os.Getenv("RUSTIC_AI_MESSAGING_MODULE")
-		if backendModule == "" {
-			backendModule = "rustic_ai.redis.messaging.backend"
-		}
-		backendClass := os.Getenv("RUSTIC_AI_MESSAGING_CLASS")
-		if backendClass == "" {
-			backendClass = "RedisMessagingBackend"
-		}
-		var backendConfig map[string]interface{}
-		if raw := os.Getenv("RUSTIC_AI_MESSAGING_BACKEND_CONFIG"); raw != "" {
-			_ = json.Unmarshal([]byte(raw), &backendConfig)
-		}
-		if backendConfig == nil {
-			if backendClass == "NATSMessagingBackend" {
-				backendConfig = map[string]interface{}{}
-			} else {
-				redisHost := os.Getenv("REDIS_HOST")
-				if redisHost == "" {
-					redisHost = "localhost"
-				}
-				redisPort := os.Getenv("REDIS_PORT")
-				if redisPort == "" {
-					redisPort = "6379"
-				}
-				backendConfig = map[string]interface{}{
-					"redis_client": map[string]interface{}{
-						"host": redisHost,
-						"port": redisPort,
-						"db":   0,
-					},
-				}
-			}
-		}
-		spec.Properties["messaging"] = map[string]interface{}{
-			"backend_module": backendModule,
-			"backend_class":  backendClass,
-			"backend_config": backendConfig,
-		}
+		spec.Properties["messaging"] = protocol.DefaultMessaging()
 	}
 
 	applyStateManagerDefault(spec)

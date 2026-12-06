@@ -1213,7 +1213,7 @@ func handleGetGuildsForUser(s store.Store) http.HandlerFunc {
 			ReplyError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
-		ReplyJSON(w, http.StatusOK, buildGuildListWithBlueprints(s, guilds))
+		ReplyJSON(w, http.StatusOK, buildGuildListWithBlueprints(s, guilds, userID))
 	}
 }
 
@@ -1230,7 +1230,7 @@ func handleGetGuildsForOrg(s store.Store) http.HandlerFunc {
 			ReplyError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
-		ReplyJSON(w, http.StatusOK, buildGuildListWithBlueprints(s, guilds))
+		ReplyJSON(w, http.StatusOK, buildGuildListWithBlueprints(s, guilds, ""))
 	}
 }
 
@@ -1403,16 +1403,21 @@ func parseStatuses(r *http.Request) ([]string, error) {
 }
 
 // buildGuildListWithBlueprints enriches a list of guild models with their
-// associated blueprint ID and icon.
-func buildGuildListWithBlueprints(s store.Store, guilds []store.GuildModel) []map[string]interface{} {
+// blueprint, the failure that put a guild in error (last_error) and, when
+// listing a user's guilds, the status of that user's own proxy agent
+// (user_agent_status), so a client can tell a guild that cannot start, or a
+// chat whose proxy cannot, from one still launching.
+func buildGuildListWithBlueprints(s store.Store, guilds []store.GuildModel, userID string) []map[string]interface{} {
 	resp := make([]map[string]interface{}, 0, len(guilds))
 	for _, g := range guilds {
 		entry := map[string]interface{}{
-			"id":         g.ID,
-			"name":       g.Name,
-			"icon":       nil,
-			"status":     g.Status,
-			"created_by": g.CreatedBy,
+			"id":                g.ID,
+			"name":              g.Name,
+			"icon":              nil,
+			"status":            g.Status,
+			"created_by":        g.CreatedBy,
+			"last_error":        nullableJSONValue(g.LastError),
+			"user_agent_status": nil,
 		}
 		if bp, err := s.GetBlueprintForGuild(g.ID); err == nil {
 			entry["blueprint_id"] = bp.ID
@@ -1420,9 +1425,28 @@ func buildGuildListWithBlueprints(s store.Store, guilds []store.GuildModel) []ma
 		} else {
 			entry["blueprint_id"] = nil
 		}
+		if userID != "" {
+			if proxy, err := s.GetAgent(g.ID, userProxyAgentID(userID)); err == nil {
+				entry["user_agent_status"] = proxy.Status
+			}
+		}
 		resp = append(resp, entry)
 	}
 	return resp
+}
+
+// userProxyAgentID is the id of a user's proxy agent in a guild
+// (UserProxyAgent.get_user_agent_id in rustic-ai core).
+func userProxyAgentID(userID string) string {
+	return "upa-" + userID
+}
+
+// nullableJSONValue returns a stored JSON value as raw JSON, or nil when unset.
+func nullableJSONValue(value store.NullableJSON) interface{} {
+	if len(value) == 0 || string(value) == "null" {
+		return nil
+	}
+	return json.RawMessage(value)
 }
 
 func convertBlueprintToInfo(bp *store.Blueprint) BlueprintInfoResponse {
