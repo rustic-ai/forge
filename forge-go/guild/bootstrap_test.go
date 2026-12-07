@@ -653,3 +653,43 @@ func TestBuildGuildManagerSpawnRequest_SubscribesToAgentLifecycleTopic(t *testin
 	require.Contains(t, req.AgentSpec.AdditionalTopics, "heartbeat_topic")
 	require.Contains(t, req.AgentSpec.AdditionalTopics, "guild_status_topic")
 }
+
+func TestApplyStateManagerDefaults_StoresNoConfigForNATSState(t *testing.T) {
+	t.Setenv("RUSTIC_AI_STATE_MANAGER", NATSStateManagerClass)
+	spec := &protocol.GuildSpec{ID: "guild-42"}
+
+	ApplyStateManagerDefaults(spec, "org-1")
+
+	// The server comes from RUSTIC_AI_STATE_MANAGER_CONFIG at each start: a
+	// stored config would name an embedded server's old port.
+	require.Equal(t, NATSStateManagerClass, spec.Properties["state_manager"])
+	require.Nil(t, spec.Properties["state_manager_config"])
+}
+
+func TestGuildManagerGetsTheNATSStateManagersPackage(t *testing.T) {
+	t.Setenv("RUSTIC_AI_STATE_MANAGER", "")
+	managerDeps := func(stateManager string) []string {
+		spec := &protocol.GuildSpec{ID: "guild-42", Name: "Guild", Properties: map[string]interface{}{}}
+		if stateManager != "" {
+			spec.Properties["state_manager"] = stateManager
+		}
+		req, err := BuildGuildManagerSpawnRequest(spec, "org-1", "user-1")
+		require.NoError(t, err)
+		return req.AgentSpec.ForgeExtraDeps
+	}
+
+	require.Equal(t, []string{NATSStateManagerPackage}, managerDeps(NATSStateManagerClass))
+	require.Empty(t, managerDeps(DiskCacheStateManagerClass))
+	require.Empty(t, managerDeps(""))
+
+	// A guild that names no state manager gets the host's, from the environment.
+	t.Setenv("RUSTIC_AI_STATE_MANAGER", NATSStateManagerClass)
+	require.Equal(t, []string{NATSStateManagerPackage}, managerDeps(""))
+	require.Empty(t, managerDeps(DiskCacheStateManagerClass))
+}
+
+func TestNATSStateManagerPackageIsOneRequirement(t *testing.T) {
+	// Forge splits package lists on commas, so a second specifier would
+	// become a requirement of its own.
+	require.NotContains(t, NATSStateManagerPackage, ",")
+}

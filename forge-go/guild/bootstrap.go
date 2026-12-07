@@ -185,6 +185,7 @@ func BuildGuildManagerSpawnRequest(spec *protocol.GuildSpec, orgID, createdBy st
 				launchevents.Topic,
 			},
 			ListenToDefaultTopic: boolPtr(false),
+			ForgeExtraDeps:       guildManagerExtraDeps(spec),
 			Properties: map[string]interface{}{
 				"manager_api_base_url": managerAPIBaseURL,
 				"organization_id":      orgID,
@@ -291,17 +292,35 @@ func BuildPersistedGuildManagerSpawnRequest(model *store.GuildModel) (protocol.S
 }
 
 func applyStateManagerConfig(spec *protocol.GuildSpec, orgID, guildID string) {
-	sm, _ := spec.Properties["state_manager"].(string)
-	if !strings.Contains(sm, "DiskCacheStateManager") {
+	if spec.Properties["state_manager_config"] != nil {
 		return
 	}
-	if spec.Properties["state_manager_config"] != nil {
+	// A NATS state manager gets no config here: Forge passes the server it
+	// runs through RUSTIC_AI_STATE_MANAGER_CONFIG at each start, and an
+	// embedded server's address changes between runs, so a config stored
+	// with the guild would name an old one.
+	sm, _ := spec.Properties["state_manager"].(string)
+	if !strings.Contains(sm, "DiskCacheStateManager") {
 		return
 	}
 	cacheDir := filepath.Join(forgepath.ForgeHome(), "state_stores", orgID, guildID)
 	spec.Properties["state_manager_config"] = map[string]interface{}{
 		"cache_dir": cacheDir,
 	}
+}
+
+// guildManagerExtraDeps returns the packages the guild manager needs beyond
+// rusticai-forge: the package of the guild's state manager, when Forge's
+// platform does not provide it.
+func guildManagerExtraDeps(spec *protocol.GuildSpec) []string {
+	sm, _ := spec.Properties["state_manager"].(string)
+	if sm == "" {
+		sm = os.Getenv("RUSTIC_AI_STATE_MANAGER")
+	}
+	if sm == NATSStateManagerClass {
+		return []string{NATSStateManagerPackage}
+	}
+	return []string{}
 }
 
 // AppRecordKey is the guild property that records the installed app version

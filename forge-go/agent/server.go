@@ -230,9 +230,27 @@ func StartServer(ctx context.Context, cfg *ServerConfig) error {
 		l.Info("Using Redis messaging + control plane")
 	}
 
-	if strings.EqualFold(strings.TrimSpace(cfg.StateStore), "diskcache") {
-		_ = os.Setenv("RUSTIC_AI_STATE_MANAGER",
-			"rustic_ai.core.state.manager.diskcache_state_manager.DiskCacheStateManager")
+	switch strings.ToLower(strings.TrimSpace(cfg.StateStore)) {
+	case "":
+	case "diskcache":
+		_ = os.Setenv("RUSTIC_AI_STATE_MANAGER", guild.DiskCacheStateManagerClass)
+	case "nats":
+		// Guild managers reach the server through NATS_URL, which only a NATS
+		// backend sets.
+		if backend != "nats" {
+			return fmt.Errorf(`--state-store nats needs --backend nats`)
+		}
+		_ = os.Setenv("RUSTIC_AI_STATE_MANAGER", guild.NATSStateManagerClass)
+		// The state manager connects to the servers its config names, not to
+		// NATS_URL. Guilds store no config of their own (an embedded server's
+		// port changes between runs), so they read this one, set at each start.
+		stateConfig, err := json.Marshal(map[string]interface{}{"servers": []string{natsURL}})
+		if err != nil {
+			return fmt.Errorf("encoding the NATS state manager config: %w", err)
+		}
+		_ = os.Setenv(guild.StateManagerConfigEnv, string(stateConfig))
+	default:
+		return fmt.Errorf(`unknown state store %q: want "diskcache" or "nats"`, cfg.StateStore)
 	}
 
 	var wg sync.WaitGroup

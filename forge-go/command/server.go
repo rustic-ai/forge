@@ -75,7 +75,7 @@ func init() {
 	ServerCmd.Flags().StringVar(&serverEmbeddedNATSAddr, "embedded-nats-addr", "", "Bind address for embedded NATS (default: ephemeral port)")
 	ServerCmd.Flags().StringVar(&serverUVPython, "uv-python", "", `Python interpreter to pin uv/uvx to when spawning Python agents (e.g. "3.13" or ">=3.13,<3.14"); defaults to 3.13, the version rusticai-forge supports`)
 	ServerCmd.Flags().StringVar(&serverClientDependencyPrewarm, "client-dependency-prewarm", "off", `Dependency preparation mode for the in-process client ("off" or "guild")`)
-	ServerCmd.Flags().StringVar(&serverStateStore, "state-store", "", `State store backend: "diskcache" (default: in-memory)`)
+	ServerCmd.Flags().StringVar(&serverStateStore, "state-store", "", `State store backend for guilds that name none: "diskcache" (files under the Forge home) or "nats" (the NATS server, with --backend nats; entries expire 60 days after their last write); default: in-memory`)
 	ServerCmd.Flags().BoolVar(&serverTelemetryEnabled, "otel-enabled", false, "Enable OpenTelemetry export from Forge server")
 	ServerCmd.Flags().StringVar(&serverTelemetryMode, "otel-mode", "desktop_sqlite", `Telemetry backend mode: "desktop_sqlite" or "external_otlp"`)
 	ServerCmd.Flags().StringVar(&serverTelemetryEndpoint, "otel-endpoint", "", "OTLP/HTTP endpoint URL for external telemetry backend")

@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"sort"
 	"strings"
@@ -290,6 +291,7 @@ func (s *Server) runLaunchPreparation(ctx context.Context, record *launchPrepara
 		seenNodes[agent.nodeID] = struct{}{}
 		cached, err := s.prepareOnNode(ctx, record, agent.nodeID, protocol.PrepareRuntimePython, protocol.AgentSpec{})
 		if err != nil {
+			slog.Warn("Launch preparation could not prepare Python", "preparation", record.response.ID, "node", agent.nodeID, "error", err)
 			s.failPreparation(record, preparationFailureCode(err, "python_download_failed"))
 			return
 		}
@@ -307,6 +309,8 @@ func (s *Server) runLaunchPreparation(ctx context.Context, record *launchPrepara
 		seenEnvironments[agent.key] = struct{}{}
 		cached, err := s.prepareOnNode(ctx, record, agent.nodeID, protocol.PrepareRuntimeAgentEnvironment, agent.spec)
 		if err != nil {
+			slog.Warn("Launch preparation could not prepare an agent environment",
+				"preparation", record.response.ID, "agent", agent.spec.ID, "class", agent.spec.ClassName, "error", err)
 			s.failPreparation(record, preparationFailureCode(err, "dependency_prepare_failed"))
 			return
 		}
