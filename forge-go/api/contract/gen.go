@@ -2302,9 +2302,12 @@ type LaunchPreflightRequest struct {
 
 // LaunchPreflightResponse defines model for LaunchPreflightResponse.
 type LaunchPreflightResponse struct {
-	ExpiresAt    time.Time                     `json:"expires_at"`
-	Fingerprint  string                        `json:"fingerprint"`
-	Id           string                        `json:"id"`
+	ExpiresAt   time.Time `json:"expires_at"`
+	Fingerprint string    `json:"fingerprint"`
+	Id          string    `json:"id"`
+
+	// Profiles The dependency profiles the launch binds its needs to: chosen at launch, bound for the app or the organization's defaults.
+	Profiles     []string                      `json:"profiles"`
 	Ready        bool                          `json:"ready"`
 	Requirements []LaunchRequirement           `json:"requirements"`
 	Status       LaunchPreflightResponseStatus `json:"status"`

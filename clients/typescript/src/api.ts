@@ -1508,6 +1508,10 @@ export interface LaunchPreflightResponse {
     'ready': boolean;
     'requirements': Array<LaunchRequirement>;
     'status': LaunchPreflightResponseStatusEnum;
+    /**
+     * The dependency profiles the launch binds its needs to: chosen at launch, bound for the app or the organization\'s defaults.
+     */
+    'profiles': Array<string>;
 }
 
 export const LaunchPreflightResponseStatusEnum = {

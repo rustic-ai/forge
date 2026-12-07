@@ -345,11 +345,15 @@ func TestPreflightReportsUnboundNeedsAsDependencyRequirements(t *testing.T) {
 	require.True(t, need.Dependency.Shared)
 	require.Equal(t, []string{"g#a", "g#b"}, need.Dependency.AgentIDs)
 	require.Equal(t, "bind_dependency", need.Action.Kind)
+	require.Empty(t, blocked.Profiles)
 
 	deptest.Bound(t, db, testOrgID, "search", testSearchType, "search.Resolver", nil)
 	ready, err := s.evaluateRequirements(spec, nil, testOrgID)
 	require.NoError(t, err)
 	require.True(t, ready.Ready, "%+v", ready.Requirements)
+	// The organization's default binds both agents' need: the profile is
+	// listed once, so a host can prepare what it runs on.
+	require.Equal(t, []string{"search"}, ready.Profiles)
 }
 
 func TestEnsureAgentPinsToTheAppAndBindsNeeds(t *testing.T) {

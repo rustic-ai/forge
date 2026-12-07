@@ -3979,9 +3979,14 @@
             "items": {"$ref": "#/components/schemas/LaunchRequirement"},
             "type": "array"
           },
-          "status": {"enum": ["ready", "blocked"], "type": "string"}
+          "status": {"enum": ["ready", "blocked"], "type": "string"},
+          "profiles": {
+            "description": "The dependency profiles the launch binds its needs to: chosen at launch, bound for the app or the organization's defaults.",
+            "items": {"type": "string"},
+            "type": "array"
+          }
         },
-        "required": ["id", "fingerprint", "status", "ready", "expires_at", "requirements"],
+        "required": ["id", "fingerprint", "status", "ready", "expires_at", "requirements", "profiles"],
         "type": "object"
       },
       "LaunchGuildReq": {

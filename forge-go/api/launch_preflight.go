@@ -79,6 +79,11 @@ type LaunchPreflightResponse struct {
 	Ready        bool                `json:"ready"`
 	ExpiresAt    time.Time           `json:"expires_at"`
 	Requirements []LaunchRequirement `json:"requirements"`
+	// Profiles are the dependency profiles the launch binds its needs to,
+	// whether chosen at launch, bound for the app or the organization's
+	// defaults, so a host can prepare what they run on (a local model's
+	// download, say) before the guild starts.
+	Profiles []string `json:"profiles"`
 }
 
 func opaqueRequirementID(kind, identity string) string {
@@ -129,7 +134,25 @@ func (s *Server) evaluateRequirements(spec *protocol.GuildSpec, dependencyProfil
 		return LaunchPreflightResponse{}, err
 	}
 	addDependencyRequirements(&response, plan, spec.App())
+	response.Profiles = boundProfiles(plan)
 	return response, nil
+}
+
+// boundProfiles lists, sorted and once each, the profiles a binding plan
+// binds any agent's needs to.
+func boundProfiles(plan *dependencies.Resolution) []string {
+	seen := map[string]bool{}
+	out := []string{}
+	for _, bound := range plan.ProfilesByAgent() {
+		for _, id := range bound {
+			if !seen[id] {
+				seen[id] = true
+				out = append(out, id)
+			}
+		}
+	}
+	sort.Strings(out)
+	return out
 }
 
 // replyRequirementsError answers a launch whose requirements couldn't be
@@ -244,7 +267,7 @@ func (s *Server) evaluateResolvedRequirements(resolved []resolvedAgentCredential
 		identities = append(identities, "oauth\x00"+provider)
 	}
 	sort.Strings(identities)
-	response := LaunchPreflightResponse{Ready: true, Status: "ready", Requirements: []LaunchRequirement{}}
+	response := LaunchPreflightResponse{Ready: true, Status: "ready", Requirements: []LaunchRequirement{}, Profiles: []string{}}
 	for _, identity := range identities {
 		parts := strings.SplitN(identity, "\x00", 2)
 		var requirement *LaunchRequirement
