@@ -826,6 +826,10 @@ export interface BasicGuildInfo {
      * The status of the caller\'s own user proxy agent in the guild (listing a user\'s guilds only); null when it has none.
      */
     'user_agent_status'?: string | null;
+    /**
+     * Whether the guild\'s manager is up or starting. A guild whose status is running but that is not live (after a restart of Forge) starts again when it is relaunched, as opening its chat does. Null when Forge cannot tell.
+     */
+    'is_live'?: boolean | null;
 }
 export interface BlueprintAgentsIconReqRes {
     'agent_icons': Array<AgentNameWithIcon>;

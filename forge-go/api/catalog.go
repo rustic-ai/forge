@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +15,7 @@ import (
 	"github.com/rustic-ai/forge/forge-go/guild/store"
 	"github.com/rustic-ai/forge/forge-go/protocol"
 	"github.com/rustic-ai/forge/forge-go/registry"
+	"github.com/rustic-ai/forge/forge-go/supervisor"
 	jsonschema "github.com/santhosh-tekuri/jsonschema/v6"
 )
 
@@ -67,8 +69,8 @@ func registerCatalogRoutes(mux *http.ServeMux, s store.Store, pusher protocol.Co
 	mux.HandleFunc("POST /catalog/guilds/{guild_id}/users/{user_id}", handleAddUserToGuild(s))
 	mux.HandleFunc("DELETE /catalog/guilds/{guild_id}/users/{user_id}", handleRemoveUserFromGuild(s))
 	mux.HandleFunc("GET /catalog/guilds/{guild_id}/users", handleGetUsersForGuild(s))
-	mux.HandleFunc("GET /catalog/users/{user_id}/guilds", handleGetGuildsForUser(s))
-	mux.HandleFunc("GET /catalog/organizations/{org_id}/guilds", handleGetGuildsForOrg(s))
+	mux.HandleFunc("GET /catalog/users/{user_id}/guilds", handleGetGuildsForUser(s, nil))
+	mux.HandleFunc("GET /catalog/organizations/{org_id}/guilds", handleGetGuildsForOrg(s, nil))
 
 	mux.HandleFunc("POST /catalog/blueprints/{blueprint_id}/guilds/preflight", authority.handlePreflightGuildFromBlueprint())
 	mux.HandleFunc("POST /catalog/blueprints/{id}/guilds", handleLaunchGuildFromBlueprint(authority))
@@ -1230,7 +1232,7 @@ func handleGetUsersForGuild(s store.Store) http.HandlerFunc {
 	}
 }
 
-func handleGetGuildsForUser(s store.Store) http.HandlerFunc {
+func handleGetGuildsForUser(s store.Store, statusStore supervisor.AgentStatusStore) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		userID := r.PathValue("user_id")
 		orgIDParam := r.URL.Query().Get("org_id")
@@ -1248,11 +1250,11 @@ func handleGetGuildsForUser(s store.Store) http.HandlerFunc {
 			ReplyError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
-		ReplyJSON(w, http.StatusOK, buildGuildListWithBlueprints(s, guilds, userID))
+		ReplyJSON(w, http.StatusOK, buildGuildListWithBlueprints(r.Context(), s, statusStore, guilds, userID))
 	}
 }
 
-func handleGetGuildsForOrg(s store.Store) http.HandlerFunc {
+func handleGetGuildsForOrg(s store.Store, statusStore supervisor.AgentStatusStore) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		orgID := r.PathValue("org_id")
 		statuses, err := parseStatuses(r)
@@ -1265,7 +1267,7 @@ func handleGetGuildsForOrg(s store.Store) http.HandlerFunc {
 			ReplyError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
-		ReplyJSON(w, http.StatusOK, buildGuildListWithBlueprints(s, guilds, ""))
+		ReplyJSON(w, http.StatusOK, buildGuildListWithBlueprints(r.Context(), s, statusStore, guilds, ""))
 	}
 }
 
@@ -1445,8 +1447,11 @@ func parseStatuses(r *http.Request) ([]string, error) {
 // blueprint, the failure that put a guild in error (last_error) and, when
 // listing a user's guilds, the status of that user's own proxy agent
 // (user_agent_status), so a client can tell a guild that cannot start, or a
-// chat whose proxy cannot, from one still launching.
-func buildGuildListWithBlueprints(s store.Store, guilds []store.GuildModel, userID string) []map[string]interface{} {
+// chat whose proxy cannot, from one still launching. With a status store it
+// also says whether the guild's manager is up or starting (is_live): a guild
+// whose status is running but whose workloads are gone, after a restart of
+// Forge, starts again when it is opened (relaunch), not before.
+func buildGuildListWithBlueprints(ctx context.Context, s store.Store, statusStore supervisor.AgentStatusStore, guilds []store.GuildModel, userID string) []map[string]interface{} {
 	resp := make([]map[string]interface{}, 0, len(guilds))
 	for _, g := range guilds {
 		entry := map[string]interface{}{
@@ -1457,6 +1462,12 @@ func buildGuildListWithBlueprints(s store.Store, guilds []store.GuildModel, user
 			"created_by":        g.CreatedBy,
 			"last_error":        nullableJSONValue(g.LastError),
 			"user_agent_status": nil,
+			"is_live":           nil,
+		}
+		if statusStore != nil {
+			if state, err := guildManagerState(ctx, statusStore, &g); err == nil {
+				entry["is_live"] = state != managerDown
+			}
 		}
 		if bp, err := s.GetBlueprintForGuild(g.ID); err == nil {
 			entry["blueprint_id"] = bp.ID

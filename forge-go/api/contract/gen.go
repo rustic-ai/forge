@@ -1614,6 +1614,9 @@ type BasicGuildInfo struct {
 	Icon        *string `json:"icon,omitempty"`
 	Id          string  `json:"id"`
 
+	// IsLive Whether the guild's manager is up or starting. A guild whose status is running but that is not live (after a restart of Forge) starts again when it is relaunched, as opening its chat does. Null when Forge cannot tell.
+	IsLive *bool `json:"is_live,omitempty"`
+
 	// LastError Why the guild's manager could not start; null unless the guild is in error.
 	LastError *AgentLaunchFailure `json:"last_error,omitempty"`
 	Name      string              `json:"name"`

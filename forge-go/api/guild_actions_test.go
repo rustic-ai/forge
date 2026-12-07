@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/alicebob/miniredis/v2"
 	"github.com/stretchr/testify/assert"
@@ -15,6 +16,7 @@ import (
 	"github.com/rustic-ai/forge/forge-go/guild/store"
 	"github.com/rustic-ai/forge/forge-go/launchevents"
 	"github.com/rustic-ai/forge/forge-go/protocol"
+	"github.com/rustic-ai/forge/forge-go/supervisor"
 )
 
 func setupGuildActionServer(t *testing.T) (*Server, *miniredis.Miniredis, store.Store, *http.ServeMux) {
@@ -267,8 +269,8 @@ func TestGuildListCarriesLastErrorAndTheCallersProxyStatus(t *testing.T) {
 	for _, id := range []string{"list-failed", "list-ok"} {
 		require.NoError(t, db.AddUserToGuild(id, "user-1"))
 	}
-	mux.HandleFunc("GET /catalog/users/{user_id}/guilds/", handleGetGuildsForUser(db))
-	mux.HandleFunc("GET /catalog/organizations/{org_id}/guilds/", handleGetGuildsForOrg(db))
+	mux.HandleFunc("GET /catalog/users/{user_id}/guilds/", handleGetGuildsForUser(db, nil))
+	mux.HandleFunc("GET /catalog/organizations/{org_id}/guilds/", handleGetGuildsForOrg(db, nil))
 
 	rows := func(path string) map[string]map[string]json.RawMessage {
 		req := httptest.NewRequest(http.MethodGet, path, nil)
@@ -463,4 +465,43 @@ func TestGuildActions_IdentityComesFromTheAuthenticatedCaller(t *testing.T) {
 	proxy, err := db.GetAgent(downID, "upa-user-1")
 	require.NoError(t, err)
 	assert.NotEmpty(t, proxy.LastError, "user-2 cannot retry user-1's proxy by naming user-1 in the body")
+}
+
+// A guild whose status is running but whose manager is gone (Forge restarted) is not live: it
+// starts again when relaunched. Without a status store Forge cannot tell.
+func TestGuildListSaysWhetherAGuildIsLive(t *testing.T) {
+	srv, _, db, mux := setupGuildActionServer(t)
+	createActionGuild(t, db, "live-guild")
+	createActionGuild(t, db, "idle-guild")
+	createActionGuild(t, db, "starting-guild")
+	for _, id := range []string{"live-guild", "idle-guild", "starting-guild"} {
+		require.NoError(t, db.AddUserToGuild(id, "user-1"))
+	}
+	ctx := context.Background()
+	require.NoError(t, srv.statusStore.WriteStatus(ctx, "live-guild", "live-guild#manager_agent",
+		&supervisor.AgentStatusJSON{State: "running", Timestamp: time.Now()}, time.Minute))
+	require.NoError(t, srv.statusStore.WriteStatus(ctx, "starting-guild", "starting-guild#manager_agent",
+		&supervisor.AgentStatusJSON{State: "starting", Timestamp: time.Now()}, time.Minute))
+	mux.HandleFunc("GET /catalog/organizations/{org_id}/guilds/", handleGetGuildsForOrg(db, srv.statusStore))
+	mux.HandleFunc("GET /catalog/users/{user_id}/guilds/", handleGetGuildsForUser(db, nil))
+
+	live := func(path string) map[string]string {
+		rr := httptest.NewRecorder()
+		mux.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, path, nil))
+		require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+		var list []map[string]json.RawMessage
+		require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &list))
+		out := map[string]string{}
+		for _, row := range list {
+			var id string
+			require.NoError(t, json.Unmarshal(row["id"], &id))
+			out[id] = string(row["is_live"])
+		}
+		return out
+	}
+
+	assert.Equal(t, map[string]string{"live-guild": "true", "starting-guild": "true", "idle-guild": "false"},
+		live("/catalog/organizations/org-1/guilds/"))
+	assert.Equal(t, map[string]string{"live-guild": "null", "starting-guild": "null", "idle-guild": "null"},
+		live("/catalog/users/user-1/guilds/"))
 }

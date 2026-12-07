@@ -302,7 +302,7 @@ func (s *Server) GetSharedBlueprintsByOrganizationId(c *gin.Context, organizatio
 }
 
 func (s *Server) GetGuildsForOrganization(c *gin.Context, organizationID string, _ contract.GetGuildsForOrganizationParams) {
-	s.dispatch(c, handleGetGuildsForOrg(s.store), map[string]string{"org_id": organizationID})
+	s.dispatch(c, handleGetGuildsForOrg(s.store, s.statusStore), map[string]string{"org_id": organizationID})
 }
 
 func (s *Server) ListTags(c *gin.Context, _ contract.ListTagsParams) {
@@ -322,7 +322,7 @@ func (s *Server) GetUserBlueprints(c *gin.Context, userID string, _ contract.Get
 }
 
 func (s *Server) GetGuildsForUser(c *gin.Context, userID string, _ contract.GetGuildsForUserParams) {
-	s.dispatch(c, handleGetGuildsForUser(s.store), map[string]string{"user_id": userID})
+	s.dispatch(c, handleGetGuildsForUser(s.store, s.statusStore), map[string]string{"user_id": userID})
 }
 
 // Secrets and OAuth are optional features: their routes are always part of the

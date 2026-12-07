@@ -277,3 +277,27 @@ func TestHandleRelaunchGuild_NoOpWhenManagerRunning(t *testing.T) {
 	require.NoError(t, err)
 	assert.Len(t, items, 0)
 }
+
+func TestFileRoutesOfAGuildWithoutAFilesystem(t *testing.T) {
+	_, _, dbStore, mux, cleanup := setupTestServer(t)
+	defer cleanup()
+
+	spec := &protocol.GuildSpec{ID: "no-fs-guild", Name: "No files", DependencyMap: map[string]protocol.DependencySpec{}}
+	require.NoError(t, dbStore.CreateGuild(store.FromGuildSpec(spec, "org-without-fs", "user-1")))
+
+	// It holds no files, so the listing is empty rather than an error.
+	rr := httptest.NewRecorder()
+	mux.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/api/guilds/no-fs-guild/files/", nil))
+	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+	require.JSONEq(t, `[]`, rr.Body.String())
+
+	// A file it cannot hold is still not found.
+	rr = httptest.NewRecorder()
+	mux.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/api/guilds/no-fs-guild/files/report.txt", nil))
+	require.Equal(t, http.StatusNotFound, rr.Code)
+
+	// An unknown guild is not found either.
+	rr = httptest.NewRecorder()
+	mux.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/api/guilds/missing/files/", nil))
+	require.Equal(t, http.StatusNotFound, rr.Code)
+}
