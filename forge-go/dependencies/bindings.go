@@ -161,6 +161,11 @@ func BuildProfile(row *store.DependencyProfile, impl *Implementation) (*Profile,
 		Properties:   map[string]interface{}{},
 		Needs:        append([]ImplementationNeed{}, impl.Needs...),
 	}
+	for i := range profile.Needs {
+		if name := profile.Needs[i].KeyFromProperty; name != "" {
+			profile.Needs[i].DefaultKey = impl.PropertyDefault(name)
+		}
+	}
 	if len(row.Capabilities) > 0 {
 		// A profile narrows what its implementation can do; it can't claim
 		// more than the implementation or one of its presets has.
@@ -486,8 +491,8 @@ func (r *resolver) bind(agent AgentInput, need registry.Need, profile *Profile, 
 
 // ResolvedNeeds is the profile's resolver needs with each key read from
 // its property where the implementation names one (key_from_property), so
-// two profiles compare by the keys their resolvers inject under. It fails
-// when such a property is empty.
+// two profiles compare by the keys their resolvers inject under. An unset
+// property takes the schema's default; it fails when there is none.
 func (p *Profile) ResolvedNeeds() ([]ImplementationNeed, error) {
 	out := make([]ImplementationNeed, 0, len(p.Needs))
 	for _, need := range p.Needs {
@@ -505,7 +510,13 @@ func (n ImplementationNeed) keyFor(profile *Profile) (string, error) {
 	if n.KeyFromProperty == "" {
 		return n.Key, nil
 	}
-	value, _ := profile.Properties[n.KeyFromProperty].(string)
+	raw, set := profile.Properties[n.KeyFromProperty]
+	value, _ := raw.(string)
+	if !set || raw == nil {
+		// The resolver falls back to its settings' default, which the
+		// schema states.
+		value = n.DefaultKey
+	}
 	if strings.TrimSpace(value) == "" {
 		return "", SpecErrorf("profile %q names its %s dependency in property %q, which is empty", profile.ID, n.Type, n.KeyFromProperty)
 	}

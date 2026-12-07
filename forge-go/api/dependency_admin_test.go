@@ -465,3 +465,29 @@ func TestProfileRefusesAnEmptyResolverKeyProperty(t *testing.T) {
 	rr = save(" ")
 	require.Equal(t, http.StatusUnprocessableEntity, rr.Code, rr.Body.String())
 }
+
+func TestProfileLeavingTheResolverKeyPropertyUnsetUsesTheSchemaDefault(t *testing.T) {
+	db := newFixtureStore(t)
+	deptest.Implementation(t, db, dependencies.Implementation{
+		ID: "com.example.store", ClassName: "store.Resolver", ProvidedType: "t.Store",
+		PropertiesSchema: map[string]interface{}{
+			"type": "object",
+			"properties": map[string]interface{}{
+				"helper_key": map[string]interface{}{"type": "string", "default": "helper"},
+			},
+		},
+		Needs: []dependencies.ImplementationNeed{{KeyFromProperty: "helper_key", Type: "t.Helper"}},
+	})
+	s := NewServer(db, nil, nil, nil, nil, ":0")
+	q := "?organization_id=" + testOrgID
+	rr := callHandler(t, s.handleSaveDependencyProfile(), http.MethodPut, "/catalog/dependency-profiles/store"+q,
+		SaveDependencyProfileRequest{ImplementationID: "com.example.store", Properties: map[string]interface{}{}},
+		map[string]string{"profile_id": "store"})
+	require.Equal(t, http.StatusCreated, rr.Code, rr.Body.String())
+
+	catalog, err := dependencies.LoadCatalog(db, testOrgID)
+	require.NoError(t, err)
+	needs, err := catalog.Profiles["store"].ResolvedNeeds()
+	require.NoError(t, err)
+	require.Equal(t, []dependencies.ImplementationNeed{{Key: "helper", Type: "t.Helper"}}, needs)
+}

@@ -67,7 +67,11 @@ func PlanRunBindings(spec *protocol.GuildSpec, reg *registry.Registry, impls []*
 			}
 			key := child.Key
 			if child.KeyFromProperty != "" {
-				key, _ = properties[child.KeyFromProperty].(string)
+				raw, set := properties[child.KeyFromProperty]
+				key, _ = raw.(string)
+				if !set || raw == nil {
+					key = choice.impl.PropertyDefault(child.KeyFromProperty)
+				}
 				if strings.TrimSpace(key) == "" {
 					problems = append(problems, fmt.Sprintf("implementation %s names its %s dependency in property %q, which its preset leaves empty",
 						choice.impl.ID, child.Type, child.KeyFromProperty))

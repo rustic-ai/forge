@@ -61,6 +61,19 @@ type ImplementationNeed struct {
 	// when another need of the agent or guild binds it, and works without
 	// it otherwise.
 	Optional bool `yaml:"optional,omitempty" json:"optional,omitempty"`
+	// DefaultKey is the default the implementation's properties schema
+	// gives KeyFromProperty: the key the resolver uses when a profile
+	// leaves the property unset. Filled in when a profile is built.
+	DefaultKey string `yaml:"-" json:"default_key,omitempty"`
+}
+
+// PropertyDefault is the string default the properties schema gives a
+// top-level property, or "" when it gives none.
+func (impl *Implementation) PropertyDefault(name string) string {
+	properties, _ := impl.PropertiesSchema["properties"].(map[string]interface{})
+	property, _ := properties[name].(map[string]interface{})
+	value, _ := property["default"].(string)
+	return strings.TrimSpace(value)
 }
 
 // Preset is a ready-made profile of an implementation.
