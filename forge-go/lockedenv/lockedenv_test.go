@@ -22,10 +22,13 @@ import (
 const testLock = "# locked\nhttpx==0.28.1 \\\n    --hash=sha256:aaaa\nanyio==4.9.0 \\\n    --hash=sha256:bbbb\n"
 
 type fakeUV struct {
-	mu       sync.Mutex
-	calls    [][]string
-	checkErr bool
-	failOn   string
+	mu    sync.Mutex
+	calls [][]string
+	// checkErr fails the first pip check; checkAlwaysErr fails every one.
+	checkErr       bool
+	checkAlwaysErr bool
+	checks         int
+	failOn         string
 	// failErr, when set, is the error of the call failOn matches.
 	failErr string
 	// block, when set, holds the venv step until it is closed.
@@ -53,8 +56,14 @@ func (f *fakeUV) run(_ context.Context, _ string, args, _ []string) ([]byte, err
 			<-f.block
 		}
 		return nil, os.MkdirAll(args[len(args)-1], 0o755)
-	case args[0] == "pip" && args[1] == "check" && f.checkErr:
-		return []byte("anyio 4.9.0 needs sniffio"), errors.New("exit status 1")
+	case args[0] == "pip" && args[1] == "check":
+		f.mu.Lock()
+		f.checks++
+		failed := f.checkAlwaysErr || (f.checkErr && f.checks == 1)
+		f.mu.Unlock()
+		if failed {
+			return []byte("anyio 4.9.0 needs sniffio"), errors.New("exit status 1")
+		}
 	case args[0] == "pip" && args[1] == "freeze":
 		if f.onFreeze != nil {
 			f.onFreeze()
@@ -745,5 +754,37 @@ func TestPlatformConstraintsPinThePlatformEnvironment(t *testing.T) {
 	}
 	if len(fake.joined()) != before {
 		t.Fatal("the platform environment was built again")
+	}
+}
+
+func TestEnsureRefusesAReResolveThatBreaksThePlatform(t *testing.T) {
+	lock, fake := setup(t, testLock)
+	fake.checkAlwaysErr = true
+	if _, err := Ensure(context.Background(), lock, []string{"example-chat"}); err == nil || !strings.Contains(err.Error(), "inconsistent") {
+		t.Fatalf("err = %v", err)
+	}
+	if Ready(lock) {
+		t.Fatal("an inconsistent environment is ready")
+	}
+}
+
+func TestEnsureOverriddenPinsWhatThePlatformNeeds(t *testing.T) {
+	lock, fake := setup(t, testLock)
+	fake.freeze = "rusticai-core==1.0.0\npydantic==2.10.0\n"
+	if _, err := EnsureOverridden(context.Background(), lock, []string{"example-chat==2"}); err != nil {
+		t.Fatal(err)
+	}
+	constraints, err := os.ReadFile(filepath.Join(OverriddenDir(lock, "example-chat==2"), installedConstraints))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(constraints), "pydantic==2.10.0") {
+		t.Fatalf("the platform's own dependencies aren't pinned:\n%s", constraints)
+	}
+
+	other, fake := setup(t, testLock)
+	fake.checkAlwaysErr = true
+	if _, err := EnsureOverridden(context.Background(), other, []string{"example-chat==2"}); err == nil || !strings.Contains(err.Error(), "inconsistent") {
+		t.Fatalf("an override that breaks the platform was built: %v", err)
 	}
 }

@@ -302,9 +302,13 @@ func (s *Server) handleDeleteAgentOverride() http.HandlerFunc {
 		}
 		q := r.URL.Query()
 		appID := strings.TrimSpace(q.Get("app_id"))
-		ownerOrg, ok := s.overrideScope(w, r, orgID, appID)
-		if !ok {
-			return
+		// An organization may always delete its own app override, even of
+		// an app it no longer has: deleting gives nothing new.
+		ownerOrg := orgID
+		if appID == "" {
+			if ownerOrg, ok = s.overrideScope(w, r, orgID, appID); !ok {
+				return
+			}
 		}
 		if err := s.store.DeleteAgentOverride(ownerOrg, appID, strings.TrimSpace(q.Get("class_name"))); err != nil {
 			if errors.Is(err, store.ErrNotFound) {

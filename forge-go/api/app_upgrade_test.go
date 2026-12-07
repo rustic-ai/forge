@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/rustic-ai/forge/forge-go/dependencies"
+	"github.com/rustic-ai/forge/forge-go/dependencies/deptest"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -170,6 +172,13 @@ func newUpgradeTestEnv(t *testing.T) *upgradeTestEnv {
 // route to the first.
 func buildUpgradeTestApp(t *testing.T, version string, agents []string, pkg, notes string) *app.Package {
 	t.Helper()
+	return buildUpgradeTestAppNeeding(t, version, agents, pkg, notes, "")
+}
+
+// buildUpgradeTestAppNeeding is buildUpgradeTestApp whose agent class has
+// needs, a registry "needs:" list in flow style.
+func buildUpgradeTestAppNeeding(t *testing.T, version string, agents []string, pkg, notes, needs string) *app.Package {
+	t.Helper()
 	specAgents := []interface{}{}
 	for _, name := range agents {
 		specAgents = append(specAgents, map[string]interface{}{
@@ -191,13 +200,20 @@ func buildUpgradeTestApp(t *testing.T, version string, agents []string, pkg, not
 	blueprint := app.BlueprintDoc{Name: "Helper", Description: "Helps", Version: version, Exposure: "private", Spec: spec}
 	extra := map[string][]byte{
 		app.RegistryFile: []byte("entries:\n  - id: EchoAgent\n    class_name: " + testAppAgentClass +
-			"\n    runtime: uvx\n    package: " + pkg + "\n    network:\n      - api.example.com\n"),
+			"\n    runtime: uvx\n    package: " + pkg + "\n    network:\n      - api.example.com\n" + needsLine(needs)),
 		app.AgentsFile: []byte(`{"` + testAppAgentClass + `": {"qualified_class_name": "` + testAppAgentClass +
 			`", "agent_name": "Agent ` + version + `", "agent_props_schema": {"type": "object"}, "message_handlers": {}, "agent_dependencies": []}}`),
 	}
 	pack, err := app.NewPackage(manifest, blueprint, extra)
 	require.NoError(t, err)
 	return pack
+}
+
+func needsLine(needs string) string {
+	if needs == "" {
+		return ""
+	}
+	return "    needs: " + needs + "\n"
 }
 
 func (env *upgradeTestEnv) install(t *testing.T, pkg *app.Package) string {
@@ -871,4 +887,31 @@ func TestFixableFieldsAsksForNewFieldsFirstThenProfiles(t *testing.T) {
 	require.Equal(t, []string{"assistant_llm", "reviewer_llm"}, fixableFields(properties, old, entered),
 		"with every field set, the profile choices are asked for again")
 	require.Equal(t, []string{}, fixableFields(map[string]interface{}{"prompt": map[string]interface{}{}}, map[string]interface{}{"prompt": "x"}, nil))
+}
+
+func TestGuildUpgradeChecksTheCredentialsOfDefaultBindings(t *testing.T) {
+	env := newUpgradeTestEnv(t)
+	v1 := env.install(t, buildUpgradeTestApp(t, "0.1.0", []string{"Assistant"}, "helper-1", ""))
+	model := env.launch(t, v1, "credential-guild")
+	// The new version needs a model, bound by the organization's default to
+	// a profile whose key isn't set.
+	deptest.Implementation(t, env.db, dependencies.Implementation{ID: "com.example.chat", ClassName: "com.example.ChatResolver", ProvidedType: "t.Chat"})
+	deptest.Profile(t, env.db, "org-1", "hosted-chat", "com.example.chat", nil, &protocol.CredentialRequirements{
+		Secrets: []protocol.SecretNeed{{Key: "EXAMPLE_API_KEY", Env: "EXAMPLE_API_KEY", Label: "Example API Key"}},
+	})
+	deptest.OrgDefault(t, env.db, "org-1", "model", "t.Chat", "hosted-chat")
+	env.install(t, buildUpgradeTestAppNeeding(t, "0.2.0", []string{"Assistant"}, "helper-2", "", "[{key: model, type: t.Chat, scopes: [agent]}]"))
+
+	plan := env.plan(t, model.ID)
+	require.Empty(t, plan.Errors)
+	require.False(t, plan.Ready, "the update was ready without the default profile's key")
+	found := false
+	for _, requirement := range plan.Requirements {
+		for _, source := range requirement.Sources {
+			if requirement.Kind == "secret" && source.ProfileKey == "hosted-chat" {
+				found = true
+			}
+		}
+	}
+	require.True(t, found, "requirements = %+v", plan.Requirements)
 }

@@ -48,6 +48,25 @@ func (p *Profile) Spec() protocol.DependencySpec {
 	return protocol.DependencySpec{ClassName: p.ClassName, ProvidedType: p.ProvidedType, Properties: properties}
 }
 
+// SpecError is a binding failure a guild's spec, its launch choices or an
+// organization's profiles cause, as opposed to one reading the store: the
+// API answers it 422, with its message, rather than 500.
+type SpecError struct{ Err error }
+
+func (e *SpecError) Error() string { return e.Err.Error() }
+func (e *SpecError) Unwrap() error { return e.Err }
+
+// SpecErrorf formats a SpecError.
+func SpecErrorf(format string, args ...interface{}) error {
+	return &SpecError{Err: fmt.Errorf(format, args...)}
+}
+
+// IsSpecError reports whether err, or an error it wraps, is a SpecError.
+func IsSpecError(err error) bool {
+	var spec *SpecError
+	return errors.As(err, &spec)
+}
+
 // Catalog is what an organization has configured: its profiles and
 // bindings. A profile that can't be used (its implementation is missing) is
 // left out of Profiles and listed in Problems with the reason.
@@ -391,7 +410,9 @@ func (r *resolver) walk(agent AgentInput, need registry.Need, via string, chain 
 	if _, ok := agent.Explicit[need.Key]; ok {
 		return nil
 	}
-	if _, ok := r.in.GuildExplicit[need.Key]; ok {
+	// The guild's own binding of the key serves the need, unless it is
+	// known to provide another type: the need is then bound for the agent.
+	if spec, ok := r.in.GuildExplicit[need.Key]; ok && (spec.ProvidedType == "" || need.Type == "" || spec.ProvidedType == need.Type) {
 		return nil
 	}
 	var reasons []string
@@ -422,11 +443,11 @@ func (r *resolver) walk(agent AgentInput, need registry.Need, via string, chain 
 // organization level), and the profile must fit it.
 func (r *resolver) bindLaunch(agent AgentInput, need registry.Need, profileID string, chain []string) error {
 	if need.Shared() {
-		return fmt.Errorf("need %q of agent %q is used at guild or organization scope; it is bound for the app or the organization, not chosen at launch", need.Key, agent.Name)
+		return SpecErrorf("need %q of agent %q is used at guild or organization scope; it is bound for the app or the organization, not chosen at launch", need.Key, agent.Name)
 	}
 	profile, problem := r.catalog.fit(profileID, need)
 	if problem != "" {
-		return fmt.Errorf("need %q of agent %q can't use the profile chosen at launch: %s", need.Key, agent.Name, problem)
+		return SpecErrorf("need %q of agent %q can't use the profile chosen at launch: %s", need.Key, agent.Name, problem)
 	}
 	return r.bind(agent, need, profile, LevelLaunch, "", chain)
 }
@@ -441,7 +462,7 @@ func (r *resolver) bind(agent AgentInput, need registry.Need, profile *Profile, 
 		return nil
 	}
 	if containsString(chain, profile.ImplementationID) {
-		return fmt.Errorf("dependency cycle: %s needs %s again", strings.Join(append(chain, profile.ImplementationID), " -> "), profile.ImplementationID)
+		return SpecErrorf("dependency cycle: %s needs %s again", strings.Join(append(chain, profile.ImplementationID), " -> "), profile.ImplementationID)
 	}
 	chain = append(append([]string(nil), chain...), profile.ImplementationID)
 	for _, child := range profile.Needs {
@@ -463,6 +484,22 @@ func (r *resolver) bind(agent AgentInput, need registry.Need, profile *Profile, 
 	return nil
 }
 
+// ResolvedNeeds is the profile's resolver needs with each key read from
+// its property where the implementation names one (key_from_property), so
+// two profiles compare by the keys their resolvers inject under. It fails
+// when such a property is empty.
+func (p *Profile) ResolvedNeeds() ([]ImplementationNeed, error) {
+	out := make([]ImplementationNeed, 0, len(p.Needs))
+	for _, need := range p.Needs {
+		key, err := need.keyFor(p)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, ImplementationNeed{Key: key, Type: need.Type, Optional: need.Optional})
+	}
+	return out, nil
+}
+
 // keyFor is the key a resolver's need is injected under for a profile.
 func (n ImplementationNeed) keyFor(profile *Profile) (string, error) {
 	if n.KeyFromProperty == "" {
@@ -470,7 +507,7 @@ func (n ImplementationNeed) keyFor(profile *Profile) (string, error) {
 	}
 	value, _ := profile.Properties[n.KeyFromProperty].(string)
 	if strings.TrimSpace(value) == "" {
-		return "", fmt.Errorf("profile %q names its %s dependency in property %q, which is empty", profile.ID, n.Type, n.KeyFromProperty)
+		return "", SpecErrorf("profile %q names its %s dependency in property %q, which is empty", profile.ID, n.Type, n.KeyFromProperty)
 	}
 	return value, nil
 }
@@ -606,17 +643,35 @@ func (r *Resolution) ApplyToAgent(agent *protocol.AgentSpec, guildMap map[string
 	if agent.DependencyMap == nil {
 		agent.DependencyMap = map[string]protocol.DependencySpec{}
 	}
+	// The agent's launch choices win: a resolver's need of the same key,
+	// bound from a default, reads the key from the agent's map too, so it
+	// gets the choice as well, as it does in Apply.
+	launch := map[string]bool{}
 	for _, bound := range r.Bound {
-		if bound.AgentID != agent.ID {
+		if bound.AgentID == agent.ID && bound.Level == LevelLaunch {
+			launch[bound.Need.Key] = true
+			agent.DependencyMap[bound.Need.Key] = bound.Spec
+		}
+	}
+	for _, bound := range r.Bound {
+		if bound.AgentID != agent.ID || bound.Level == LevelLaunch || launch[bound.Need.Key] {
 			continue
 		}
-		if bound.Level != LevelLaunch {
-			if existing, ok := guildMap[bound.Need.Key]; ok && reflect.DeepEqual(existing, bound.Spec) {
-				continue
-			}
+		if existing, ok := guildMap[bound.Need.Key]; ok && sameDependency(existing, bound.Spec) {
+			continue
 		}
 		agent.DependencyMap[bound.Need.Key] = bound.Spec
 	}
+}
+
+// sameDependency reports whether a stored guild entry is a binding's spec.
+// A stored entry may have lost its type, so the type counts only when both
+// carry one.
+func sameDependency(stored, bound protocol.DependencySpec) bool {
+	if stored.ProvidedType == "" || bound.ProvidedType == "" {
+		stored.ProvidedType, bound.ProvidedType = "", ""
+	}
+	return reflect.DeepEqual(stored, bound)
 }
 
 // AddResolverPackages adds each agent's resolver packages to its
@@ -668,7 +723,7 @@ func (r *Resolution) Error() error {
 		}
 		parts = append(parts, part)
 	}
-	return fmt.Errorf("no binding for: %s", strings.Join(parts, "; "))
+	return SpecErrorf("no binding for: %s", strings.Join(parts, "; "))
 }
 
 // joinScopes joins two lists of values, sorted and without repeats.

@@ -40,7 +40,7 @@ func TestDependencyAnnotationUsesCanonicalProfileKey(t *testing.T) {
 	}
 }
 
-func TestMaterializeLocalNomicEmbeddingSelection(t *testing.T) {
+func TestMaterializeAgentDependencySelection(t *testing.T) {
 	db, err := store.NewGormStore("sqlite", filepath.Join(t.TempDir(), "catalog.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -52,8 +52,8 @@ func TestMaterializeLocalNomicEmbeddingSelection(t *testing.T) {
 		AgentPropsSchema:   store.JSONB{"type": "object"},
 		MessageHandlers:    store.JSONB{},
 		AgentDependencies: store.JSONB{
-			"embeddings": map[string]interface{}{
-				"dependency_key": "embeddings", "required_type": embeddingsType,
+			"vectors": map[string]interface{}{
+				"dependency_key": "vectors", "required_type": vectorsType,
 			},
 		},
 	}); err != nil {
@@ -61,10 +61,10 @@ func TestMaterializeLocalNomicEmbeddingSelection(t *testing.T) {
 	}
 
 	annotation := map[string]interface{}{
-		"selection": "single", "required_type": embeddingsType,
-		"filters": map[string]interface{}{"capabilities": []interface{}{"embeddings"}},
+		"selection": "single", "required_type": vectorsType,
+		"filters": map[string]interface{}{"capabilities": []interface{}{"vectors"}},
 		"target": map[string]interface{}{
-			"kind": "agent_dependency", "agent_id": "embedder", "dependency_key": "embeddings",
+			"kind": "agent_dependency", "agent_id": "embedder", "dependency_key": "vectors",
 		},
 	}
 	bp := &store.Blueprint{Spec: store.JSONB{
@@ -77,7 +77,7 @@ func TestMaterializeLocalNomicEmbeddingSelection(t *testing.T) {
 				},
 			},
 		},
-		"configuration": map[string]interface{}{"embedding_profile": "embeddings_local_nomic"},
+		"configuration": map[string]interface{}{"embedding_profile": "vectors_local"},
 		"agents": []interface{}{map[string]interface{}{
 			"id": "embedder", "name": "Embedder", "description": "test", "class_name": "example.EmbeddingAgent",
 		}},
@@ -88,25 +88,25 @@ func TestMaterializeLocalNomicEmbeddingSelection(t *testing.T) {
 	if err := spec.UnmarshalJSON(data); err != nil {
 		t.Fatal(err)
 	}
-	configuration := map[string]interface{}{"embedding_profile": "embeddings_local_nomic"}
-	deptest.Presets(t, db, filepath.Join("..", "conf", "implementations"), testOrgID)
+	configuration := map[string]interface{}{"embedding_profile": "vectors_local"}
+	deptest.Presets(t, db, filepath.Join("testdata", "implementations"), testOrgID)
 	configPath := newProfileSource(db, testOrgID)
 	dependencyProfiles, err := materializeBlueprintDependencySelections(db, bp, &spec, configuration, configPath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(dependencyProfiles["embedder"], []string{"embeddings_local_nomic"}) {
+	if !reflect.DeepEqual(dependencyProfiles["embedder"], []string{"vectors_local"}) {
 		t.Fatalf("dependency profiles = %#v", dependencyProfiles)
 	}
 	if _, leaked := spec.Agents[0].Properties["_forge_dependency_profiles"]; leaked {
 		t.Fatalf("Forge scheduling metadata leaked into agent properties: %#v", spec.Agents[0].Properties)
 	}
 
-	resolved := spec.Agents[0].DependencyMap["embeddings"]
-	if resolved.ClassName != "rustic_ai.langchain.agent_ext.embeddings.openai.OpenAIEmbeddingsResolver" {
-		t.Fatalf("embedding resolver = %q", resolved.ClassName)
+	resolved := spec.Agents[0].DependencyMap["vectors"]
+	if resolved.ClassName != "com.example.resolvers.VectorsResolver" {
+		t.Fatalf("resolver = %q", resolved.ClassName)
 	}
-	if resolved.Properties["model_name"] != "rustic/nomic-embed-default" {
+	if resolved.Properties["model_name"] != "local-model" {
 		t.Fatalf("embedding properties = %#v", resolved.Properties)
 	}
 }

@@ -419,9 +419,10 @@ func create(ctx context.Context, lock *protocol.AgentLock, requirements []string
 	resolvers := normalizeRequirements(lock.Resolvers)
 	if overridden {
 		// The override replaces the lock, but neither it nor the resolvers
-		// may move the platform packages.
+		// may move the platform packages or their dependencies: only those
+		// are installed yet, so every installed package is a constraint.
 		if packages := append(append([]string(nil), requirements...), resolvers...); len(packages) > 0 {
-			if err := installConstrained(run, tmp, python, nil, isPlatformName, packages); err != nil {
+			if err := installConstrained(run, tmp, python, nil, nil, packages); err != nil {
 				return nil, fmt.Errorf("install the overriding packages %s: %w", strings.Join(packages, " "), err)
 			}
 		}
@@ -429,6 +430,9 @@ func create(ctx context.Context, lock *protocol.AgentLock, requirements []string
 			if _, err := run(append([]string{"pip", "install", "--quiet", "--python", python}, extras...)...); err != nil {
 				return nil, fmt.Errorf("install FORGE_EXTRA_DEPS: %w", err)
 			}
+		}
+		if err := pipCheck(run, python); err != nil {
+			return nil, fmt.Errorf("the overriding packages leave the environment inconsistent: %w", err)
 		}
 		return finish(run, lock, requirements, resolvers, dir, tmp, python, hostPython, platform, StatusOverridden, "", &published)
 	}
@@ -475,6 +479,11 @@ func create(ctx context.Context, lock *protocol.AgentLock, requirements []string
 		if err := installConstrained(run, tmp, python, nil, isPlatformName, append(append([]string(nil), requirements...), resolvers...)); err != nil {
 			return nil, fmt.Errorf("re-resolve %s: %w", strings.Join(requirements, " "), err)
 		}
+		// The platform packages are pinned, but not what they need: a
+		// re-resolved package may have moved one of those below them.
+		if err := pipCheck(run, python); err != nil {
+			return nil, fmt.Errorf("re-resolving %s for %s %s leaves the environment inconsistent: %w", strings.Join(requirements, " "), lock.App, lock.Version, err)
+		}
 		if pythonMismatched && len(resolvers) > 0 {
 			// The lock was never installed, so the resolver packages were
 			// resolved with the agent's requirements instead of checked
@@ -489,6 +498,15 @@ func create(ctx context.Context, lock *protocol.AgentLock, requirements []string
 		status = StatusReResolved
 	}
 	return finish(run, lock, requirements, resolvers, dir, tmp, python, hostPython, platform, status, problem, &published)
+}
+
+// pipCheck fails when an environment's installed packages don't satisfy
+// each other's requirements.
+func pipCheck(run func(args ...string) ([]byte, error), python string) error {
+	if out, err := run("pip", "check", "--python", python); err != nil {
+		return fmt.Errorf("%s", strings.TrimSpace(string(out)+" "+err.Error()))
+	}
+	return nil
 }
 
 // installConstrained installs packages into an environment without changing

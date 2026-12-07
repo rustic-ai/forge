@@ -12,6 +12,9 @@ import (
 // testOrgID is the organization test fixtures are stored for.
 const testOrgID = "org-1"
 
+// fileSystemType is the type of the guild filesystem Forge provides.
+const fileSystemType = "fsspec.implementations.dirfs.DirFileSystem"
+
 // testRegistryEntries are the agent classes api tests launch, added to the
 // repository's registry.
 var testRegistryEntries = func() string {

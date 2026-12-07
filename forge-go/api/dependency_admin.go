@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/rustic-ai/forge/forge-go/app"
@@ -131,7 +132,16 @@ func implementationResponse(row *store.DependencyImplementation) (DependencyImpl
 // identity mode it is refused with 403, since nothing vouches for the
 // organization it names.
 func (s *Server) dependencyOrg(w http.ResponseWriter, r *http.Request) (string, bool) {
+	return s.requestOrg(w, r, "")
+}
+
+// requestOrg is dependencyOrg for a request that may also name its
+// organization in its body (fromBody), as the app store routes do.
+func (s *Server) requestOrg(w http.ResponseWriter, r *http.Request, fromBody string) (string, bool) {
 	named := requestOrgID(r)
+	if named == "" {
+		named = strings.TrimSpace(fromBody)
+	}
 	if effective := strings.TrimSpace(r.Header.Get(effectiveOrgHeader)); effective != "" {
 		if named != "" && named != effective {
 			ReplyError(w, http.StatusForbidden, "the request names another organization")
@@ -140,7 +150,7 @@ func (s *Server) dependencyOrg(w http.ResponseWriter, r *http.Request) (string, 
 		return effective, true
 	}
 	if !s.localIdentityMode() {
-		ReplyError(w, http.StatusForbidden, "outside local identity mode a dependency request needs the X-Forge-Effective-Org header from the front end")
+		ReplyError(w, http.StatusForbidden, "outside local identity mode this request needs the X-Forge-Effective-Org header from the front end")
 		return "", false
 	}
 	if named == "" && s.localUI != nil && s.configurationError == nil {
@@ -258,6 +268,7 @@ func (s *Server) handleSaveDependencyProfile() http.HandlerFunc {
 		if !ok {
 			return
 		}
+		defer s.dependencyWrites.lock(orgID)()
 		profileID := strings.TrimSpace(r.PathValue("profile_id"))
 		if profileID == "" {
 			ReplyError(w, http.StatusUnprocessableEntity, "profile_id is required")
@@ -270,6 +281,10 @@ func (s *Server) handleSaveDependencyProfile() http.HandlerFunc {
 		row, profile, status, err := s.buildProfile(orgID, profileID, req)
 		if err != nil {
 			ReplyError(w, status, err.Error())
+			return
+		}
+		if _, err := profile.ResolvedNeeds(); err != nil {
+			ReplyError(w, http.StatusUnprocessableEntity, err.Error())
 			return
 		}
 		existing, err := s.store.GetDependencyProfile(orgID, profileID)
@@ -317,7 +332,18 @@ func (s *Server) checkProfileChange(w http.ResponseWriter, r *http.Request, exis
 		return false
 	}
 	current := catalog.Profiles[existing.ID]
-	sameNeeds := current != nil && sameImplementationNeeds(current.Needs, next.Needs)
+	// Needs compare by the keys they're injected under: a property naming
+	// one (key_from_property) moves the need as surely as a new version.
+	nextNeeds, err := next.ResolvedNeeds()
+	if err != nil {
+		ReplyError(w, http.StatusUnprocessableEntity, err.Error())
+		return false
+	}
+	sameNeeds := false
+	if current != nil {
+		currentNeeds, err := current.ResolvedNeeds()
+		sameNeeds = err == nil && sameImplementationNeeds(currentNeeds, nextNeeds)
+	}
 	capabilitiesChanged := current != nil && !sameCapabilities(current.Capabilities, next.Capabilities)
 	if current != nil && current.Package == next.Package && sameNeeds && !capabilitiesChanged {
 		return true
@@ -578,6 +604,7 @@ func (s *Server) handleDeleteDependencyProfile() http.HandlerFunc {
 		if !ok {
 			return
 		}
+		defer s.dependencyWrites.lock(orgID)()
 		profileID := strings.TrimSpace(r.PathValue("profile_id"))
 		rebindTo := strings.TrimSpace(r.URL.Query().Get("rebind_to"))
 		row, err := s.store.GetDependencyProfile(orgID, profileID)
@@ -717,6 +744,7 @@ func (s *Server) handleUpdateProfileImplementation() http.HandlerFunc {
 		if !ok {
 			return
 		}
+		defer s.dependencyWrites.lock(orgID)()
 		profileID := strings.TrimSpace(r.PathValue("profile_id"))
 		var req UpdateProfileImplementationRequest
 		if !decodeJSONBody(w, r, &req) {
@@ -728,8 +756,11 @@ func (s *Server) handleUpdateProfileImplementation() http.HandlerFunc {
 			return
 		}
 		nextRow, err := s.store.GetOrgDependencyImplementation(orgID, row.ImplementationID, strings.TrimSpace(req.Version))
-		if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
 			ReplyError(w, http.StatusUnprocessableEntity, fmt.Sprintf("no implementation %s %s is stored", row.ImplementationID, req.Version))
+			return
+		} else if err != nil {
+			ReplyError(w, http.StatusInternalServerError, "failed to read the dependency implementation")
 			return
 		}
 		if problem, err := s.implementationTypeProblem(row, nextRow.ProvidedType); err != nil || problem != "" {
@@ -781,7 +812,7 @@ func (s *Server) implementationTypeProblem(row *store.DependencyProfile, provide
 	switch {
 	case err == nil:
 		if current.ProvidedType != providedType {
-			return fmt.Sprintf("%s provides %s, not %s", row.ImplementationID, providedType, current.ProvidedType), nil
+			return fmt.Sprintf("profile %q provides %s, and the new implementation provides %s; a profile keeps its type", row.ID, current.ProvidedType, providedType), nil
 		}
 		return "", nil
 	case !errors.Is(err, store.ErrNotFound):
@@ -878,6 +909,7 @@ func (s *Server) handleSaveDependencyBinding() http.HandlerFunc {
 		if !ok {
 			return
 		}
+		defer s.dependencyWrites.lock(orgID)()
 		var req DependencyBindingRequest
 		if !decodeJSONBody(w, r, &req) {
 			return
@@ -919,6 +951,10 @@ func (s *Server) handleSaveDependencyBinding() http.HandlerFunc {
 			return
 		}
 		if err := s.store.SaveDependencyBinding(&row); err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				ReplyError(w, http.StatusConflict, fmt.Sprintf("profile %q was deleted; bind another profile", req.ProfileID))
+				return
+			}
 			ReplyError(w, http.StatusInternalServerError, "failed to save dependency binding")
 			return
 		}
@@ -944,6 +980,7 @@ func (s *Server) handleDeleteDependencyBinding() http.HandlerFunc {
 		if !ok {
 			return
 		}
+		defer s.dependencyWrites.lock(orgID)()
 		q := r.URL.Query()
 		err := s.store.DeleteDependencyBinding(orgID, q.Get("level"), q.Get("app_id"), q.Get("key"), q.Get("provided_type"))
 		if err != nil {
@@ -1048,4 +1085,15 @@ func (s *Server) fetchImplementation(r *http.Request, orgID string, req AddDepen
 	}
 	row.OrgID = orgID
 	return row, http.StatusOK, nil
+}
+
+// orgLocks holds one mutex per organization.
+type orgLocks struct{ locks sync.Map }
+
+// lock locks the organization's mutex and returns its unlock.
+func (l *orgLocks) lock(orgID string) func() {
+	value, _ := l.locks.LoadOrStore(orgID, &sync.Mutex{})
+	mu := value.(*sync.Mutex)
+	mu.Lock()
+	return mu.Unlock
 }

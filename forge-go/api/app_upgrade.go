@@ -88,7 +88,12 @@ type storedUpgradePlan struct {
 	Rows store.GuildAppRows `json:"rows"`
 	// Spec is the chat's new spec (the app's part), for preparing
 	// environments and checking requirements.
-	Spec               *protocol.GuildSpec `json:"spec"`
+	Spec *protocol.GuildSpec `json:"spec"`
+	// LaunchSpec is Spec before its needs were bound, for checking
+	// requirements: a bound spec holds the app and organization bindings
+	// in its dependency maps, and the check would take them for the
+	// spec's own and skip their profiles' credentials.
+	LaunchSpec         *protocol.GuildSpec `json:"launch_spec,omitempty"`
 	DependencyProfiles map[string][]string `json:"dependency_profiles"`
 	RemoveAgents       []string            `json:"remove_agents"`
 	RemoveRoutes       []string            `json:"remove_routes"`
@@ -423,6 +428,10 @@ func (s *Server) planGuildUpgrade(r *http.Request, model *store.GuildModel, user
 			delete(spec.Properties, key)
 		}
 	}
+	launchSpec, err := copyGuildSpec(spec)
+	if err != nil {
+		return nil, err
+	}
 	guildModel, agentModels, err := guild.BuildGuildModels(spec, s.store, model.OrganizationID, model.CreatedBy, launch.DependencyProfiles)
 	if err != nil {
 		resp.Errors = append(resp.Errors, err.Error())
@@ -454,7 +463,7 @@ func (s *Server) planGuildUpgrade(r *http.Request, model *store.GuildModel, user
 		resp.Warnings = append(resp.Warnings, "Agents whose software changes keep their memory; they must read what the old version stored.")
 	}
 
-	requirements, err := s.evaluateRequirements(spec, launch.DependencyProfiles, model.OrganizationID)
+	requirements, err := s.evaluateRequirements(launchSpec, launch.DependencyProfiles, model.OrganizationID)
 	if err != nil {
 		return nil, err
 	}
@@ -475,6 +484,7 @@ func (s *Server) planGuildUpgrade(r *http.Request, model *store.GuildModel, user
 			Agents: agentModels, Routes: guildModel.Routes, BlueprintID: blueprintID,
 		},
 		Spec:               spec,
+		LaunchSpec:         launchSpec,
 		DependencyProfiles: launch.DependencyProfiles,
 		RemoveAgents:       removeAgents,
 		RemoveRoutes:       append([]string{}, record.Routes...),
@@ -544,4 +554,27 @@ func planFingerprint(plan *upgradePlan) string {
 	data, _ := json.Marshal(inputs)
 	sum := sha256.Sum256(data)
 	return hex.EncodeToString(sum[:])
+}
+
+// requirementsSpec is the spec an update's requirements are checked on: the
+// one before binding, or the bound one for a plan stored before that was
+// kept.
+func (p *storedUpgradePlan) requirementsSpec() *protocol.GuildSpec {
+	if p.LaunchSpec != nil {
+		return p.LaunchSpec
+	}
+	return p.Spec
+}
+
+// copyGuildSpec is a deep copy of a spec.
+func copyGuildSpec(spec *protocol.GuildSpec) (*protocol.GuildSpec, error) {
+	data, err := json.Marshal(spec)
+	if err != nil {
+		return nil, fmt.Errorf("copy the chat's spec: %w", err)
+	}
+	var out protocol.GuildSpec
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("copy the chat's spec: %w", err)
+	}
+	return &out, nil
 }

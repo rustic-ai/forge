@@ -268,3 +268,28 @@ func TestLaunchFieldsAreCheckedAgainstPlatformNeeds(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+func TestResolverPackagesAreRefusedOnceNeedsAreRead(t *testing.T) {
+	registryYAML := `entries:
+  - id: Memory
+    class_name: com.example.MemoryAgent
+    runtime: uvx
+    package: example-memory
+    with_dependencies: [example-resolver==1.0.0]
+`
+	pkg := introspectTestPackage(t, registryYAML, map[string]interface{}{"name": "Memory", "class_name": "com.example.MemoryAgent"})
+	host := &Host{Resolvers: map[string][]HostResolver{"example-resolver": {{ID: "com.example.chat-resolver", ProvidedType: "a.LLM"}}}}
+	// Before its needs are read the source can't show the class needs a.LLM.
+	if problems, _, err := ResolverPackageProblems(pkg, host); err != nil || len(problems) != 0 {
+		t.Fatalf("problems before reading needs = %v %v", problems, err)
+	}
+	read := map[string]IntrospectedClass{"com.example.MemoryAgent": readClass(t, `{"entry": {}, "needs": {"llm": {"scopes": ["agent"], "type": "a.LLM"}}}`)}
+	out, err := pkg.WithIntrospection(read, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	problems, _, err := ResolverPackageProblems(out, host)
+	if err != nil || len(problems) != 1 || !strings.Contains(problems[0], "com.example.chat-resolver") {
+		t.Fatalf("problems after reading needs = %v %v", problems, err)
+	}
+}

@@ -66,7 +66,7 @@ func runGuildREPL(cmd *cobra.Command, args []string) error {
 		UserID:             guildUserID,
 		UserName:           guildUserName,
 		ForgeRoot:          forgeRepoRoot,
-		ImplementationsDir: filepath.Join(forgeRoot, "conf", "implementations"),
+		ImplementationsDir: guildImplementationsDir,
 		AgentRegistry:      filepath.Join(forgeRoot, "conf", "forge-agent-registry.yaml"),
 		ForgePythonPath:    filepath.Join(forgeRepoRoot, "forge-python"),
 		SupervisorType:     guildSupervisor,

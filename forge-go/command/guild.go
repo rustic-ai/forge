@@ -1,20 +1,25 @@
 package command
 
 import (
+	"os"
+
 	"github.com/spf13/cobra"
 )
 
 var (
-	guildBackend     string
-	guildOrgID       string
-	guildUserID      string
-	guildUserName    string
-	guildSupervisor  string
-	guildPython      string
-	guildUVPython    string
-	guildVerbose     bool
-	guildShowRouting bool
-	guildQuiet       bool
+	guildBackend    string
+	guildOrgID      string
+	guildUserID     string
+	guildUserName   string
+	guildSupervisor string
+	guildPython     string
+	guildUVPython   string
+	// guildImplementationsDir is the folder of dependency implementations a
+	// run binds its agents' needs from.
+	guildImplementationsDir string
+	guildVerbose            bool
+	guildShowRouting        bool
+	guildQuiet              bool
 )
 
 // GuildCmd is the parent command for guild-related operations
@@ -80,6 +85,7 @@ func init() {
 	guildRunCmd.Flags().StringVar(&guildUserID, "user-id", "test-user", "User ID")
 	guildRunCmd.Flags().StringVar(&guildUserName, "user-name", "Test User", "User name")
 	guildRunCmd.Flags().StringVar(&guildSupervisor, "supervisor", "process", "Supervisor type (process|docker|bubblewrap)")
+	guildRunCmd.Flags().StringVar(&guildImplementationsDir, "implementations-dir", os.Getenv("FORGE_IMPLEMENTATIONS_DIR"), "folder of dependency implementations (*.yaml) a run binds its agents' needs from")
 	guildRunCmd.Flags().StringVar(&guildPython, "python", "", "Python executable path (auto-detected if not specified)")
 	guildRunCmd.Flags().StringVar(&guildUVPython, "uv-python", "", `Python interpreter to pin uv/uvx to when spawning agents (e.g. "3.13" or ">=3.13,<3.14"); defaults to 3.13, the version rusticai-forge supports`)
 	guildRunCmd.Flags().BoolVarP(&guildVerbose, "verbose", "v", false, "Verbose output (show full message details)")

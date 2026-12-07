@@ -51,23 +51,16 @@ func Check(pkg *Package, host *Host) Report {
 	if err != nil {
 		report.Errors = append(report.Errors, err.Error())
 	}
-	needTypes := classNeedTypes(pkg)
 	for _, entry := range entries {
 		appEntries[entry.ClassName] = entry
 		if registry.IsPlatformClass(entry.ClassName) {
 			// The host owns platform classes; an app can't replace them.
 			report.Conflicts = append(report.Conflicts, Conflict{Kind: "agent", Name: entry.ClassName, With: "the platform"})
-			continue
 		}
-		for _, need := range entry.Needs {
-			if need.Type != "" {
-				needTypes[entry.ClassName] = append(needTypes[entry.ClassName], need.Type)
-			}
-		}
-		problems, notes := entryPackageProblems(entry, needTypes[entry.ClassName], host.Resolvers)
-		report.Errors = append(report.Errors, problems...)
-		report.Warnings = append(report.Warnings, notes...)
 	}
+	problems, notes := resolverPackageProblems(pkg, entries, host)
+	report.Errors = append(report.Errors, problems...)
+	report.Warnings = append(report.Warnings, notes...)
 
 	if len(pkg.File(ProfilesFile)) > 0 {
 		report.Errors = append(report.Errors, fmt.Sprintf("%s is no longer packaged: dependency profiles are set up in the host, and an app states what it needs (needs: and preferred_implementation in %s)", ProfilesFile, SourceManifestFile))
@@ -110,6 +103,41 @@ func Check(pkg *Package, host *Host) Report {
 
 	report.Requirements = builder.build()
 	return report
+}
+
+// ResolverPackageProblems refuses the app entries that ship a resolver for a
+// need of their class (see entryPackageProblems). Pack runs it again once it
+// has read the classes' needs: before that, a source folder's entries list
+// only the needs written by hand, and rustic-app.yaml's needs: only types
+// them, so the check can't see what a class needs.
+func ResolverPackageProblems(pkg *Package, host *Host) (problems, notes []string, err error) {
+	entries, err := pkg.RegistryEntries()
+	if err != nil {
+		return nil, nil, err
+	}
+	if host == nil {
+		host = &Host{}
+	}
+	problems, notes = resolverPackageProblems(pkg, entries, host)
+	return problems, notes, nil
+}
+
+func resolverPackageProblems(pkg *Package, entries []registry.AgentRegistryEntry, host *Host) (problems, notes []string) {
+	needTypes := classNeedTypes(pkg)
+	for _, entry := range entries {
+		if registry.IsPlatformClass(entry.ClassName) {
+			continue
+		}
+		for _, need := range entry.Needs {
+			if need.Type != "" {
+				needTypes[entry.ClassName] = append(needTypes[entry.ClassName], need.Type)
+			}
+		}
+		entryProblems, entryNotes := entryPackageProblems(entry, needTypes[entry.ClassName], host.Resolvers)
+		problems = append(problems, entryProblems...)
+		notes = append(notes, entryNotes...)
+	}
+	return problems, notes
 }
 
 // classNeedTypes lists, per agent class, the types of the plugin needs the

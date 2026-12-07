@@ -29,11 +29,14 @@ import (
 )
 
 type Server struct {
-	store          store.Store
-	statusStore    supervisor.AgentStatusStore
-	controlPusher  protocol.ControlPusher
-	msgClient      messaging.Backend
-	infraPublisher *infraevents.Publisher
+	// dependencyWrites runs an organization's dependency profile and
+	// binding changes one at a time: each checks the others' results.
+	dependencyWrites orgLocks
+	store            store.Store
+	statusStore      supervisor.AgentStatusStore
+	controlPusher    protocol.ControlPusher
+	msgClient        messaging.Backend
+	infraPublisher   *infraevents.Publisher
 	// launchPublisher sends the platform's typed protocol requests (retry, stop) to guild managers.
 	launchPublisher    *launchevents.Publisher
 	fileStore          *filesystem.LocalFileStore

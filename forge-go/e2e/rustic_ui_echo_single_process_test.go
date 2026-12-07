@@ -20,7 +20,6 @@ import (
 
 	"github.com/gorilla/websocket"
 	"github.com/redis/go-redis/v9"
-	"github.com/rustic-ai/forge/forge-go/forgepath"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -242,7 +241,6 @@ func startSingleProcessForgeServer(t *testing.T, binPath, forgeRoot string, nats
 	require.NoError(t, os.MkdirAll(dataDir, 0o755))
 
 	registryPath := filepath.Join(forgeRoot, "forge-go", "conf", "forge-agent-registry.yaml")
-	implementationsDir := filepath.Join(forgeRoot, "forge-go", forgepath.DefaultImplementationsDir)
 	forgePythonPath := filepath.Join(forgeRoot, "forge-python")
 
 	args := []string{
@@ -251,7 +249,6 @@ func startSingleProcessForgeServer(t *testing.T, binPath, forgeRoot string, nats
 		"--db", "sqlite:///" + dbPath,
 		"--embedded-redis-addr", embeddedRedisAddr,
 		"--data-dir", dataDir,
-		"--implementations-dir", implementationsDir,
 		"--with-client",
 		"--client-node-id", "rustic-ui-single-node",
 		"--client-metrics-addr", "127.0.0.1:0",

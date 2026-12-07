@@ -3,6 +3,8 @@ package api
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -296,6 +298,16 @@ func TestOutsideLocalIdentityModeRequestsNeedEffectiveHeaders(t *testing.T) {
 	ok := httptest.NewRecorder()
 	s.handleListDependencyBindings()(ok, req)
 	require.Equal(t, http.StatusOK, ok.Code, ok.Body.String())
+
+	// The app store routes follow the same rule: no header, or a header
+	// for another organization than the one named, is refused.
+	rr = callHandler(t, s.handleListStoreDependencies(), http.MethodGet, "/app-stores/dependencies?organization_id=org-b", nil, nil)
+	require.Equal(t, http.StatusForbidden, rr.Code, rr.Body.String())
+	req = httptest.NewRequest(http.MethodGet, "/app-stores/apps?organization_id=org-b", nil)
+	req.Header.Set("X-Forge-Effective-Org", testOrgID)
+	other := httptest.NewRecorder()
+	s.handleListStoreApps()(other, req)
+	require.Equal(t, http.StatusForbidden, other.Code, other.Body.String())
 }
 
 // useNeedsRegistry gives guild creation a test.Searcher, which needs a
@@ -420,4 +432,36 @@ func TestEnsureAgentPinsToTheAppAndBindsNeeds(t *testing.T) {
 	require.Equal(t, "y", chosen.AgentSpec.DependencyMap["search"].Properties["endpoint"])
 	notChosen := ensure("not-chosen", nil)
 	require.Equal(t, "x", notChosen.AgentSpec.DependencyMap["search"].Properties["endpoint"])
+}
+
+func TestRequirementsErrorsCausedByTheSpecAre422(t *testing.T) {
+	rr := httptest.NewRecorder()
+	replyRequirementsError(rr, fmt.Errorf("bind: %w", dependencies.SpecErrorf("dependency cycle: a -> b -> a")))
+	require.Equal(t, http.StatusUnprocessableEntity, rr.Code)
+	require.Contains(t, rr.Body.String(), "dependency cycle")
+	rr = httptest.NewRecorder()
+	replyRequirementsError(rr, errors.New("database is locked"))
+	require.Equal(t, http.StatusInternalServerError, rr.Code)
+}
+
+func TestProfileRefusesAnEmptyResolverKeyProperty(t *testing.T) {
+	db := newFixtureStore(t)
+	deptest.Implementation(t, db, dependencies.Implementation{
+		ID: "com.example.store", ClassName: "store.Resolver", ProvidedType: "t.Store",
+		Needs: []dependencies.ImplementationNeed{{KeyFromProperty: "helper_key", Type: "t.Helper"}},
+	})
+	s := NewServer(db, nil, nil, nil, nil, ":0")
+	q := "?organization_id=" + testOrgID
+	save := func(value string) *httptest.ResponseRecorder {
+		return callHandler(t, s.handleSaveDependencyProfile(), http.MethodPut, "/catalog/dependency-profiles/store"+q,
+			SaveDependencyProfileRequest{ImplementationID: "com.example.store", Properties: map[string]interface{}{"helper_key": value}},
+			map[string]string{"profile_id": "store"})
+	}
+	rr := save("")
+	require.Equal(t, http.StatusUnprocessableEntity, rr.Code, rr.Body.String())
+	rr = save("helper")
+	require.Equal(t, http.StatusCreated, rr.Code, rr.Body.String())
+	// Emptying the property later is refused too: every launch would fail.
+	rr = save(" ")
+	require.Equal(t, http.StatusUnprocessableEntity, rr.Code, rr.Body.String())
 }

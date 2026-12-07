@@ -7,10 +7,6 @@ import (
 )
 
 const (
-	// DefaultImplementationsDir holds the dependency implementations built
-	// in to a development host (--implementations-dir).
-	DefaultImplementationsDir = "conf/implementations"
-
 	LocalModelCatalogFile        = "local-model-catalog.yaml"
 	LocalModelCatalogEnv         = "FORGE_LOCAL_MODEL_CATALOG"
 	DefaultLocalModelCatalogPath = "conf/" + LocalModelCatalogFile

@@ -127,7 +127,7 @@ func TypeUntypedNeeds(catalog *dependencies.Catalog, input *dependencies.Input) 
 		}
 	}
 	if len(problems) > 0 {
-		return fmt.Errorf("%s; state the type in the app's rustic-app.yaml needs: and pack it again, or bind the key at launch", strings.Join(problems, "; "))
+		return dependencies.SpecErrorf("%s; state the type in the app's rustic-app.yaml needs: and pack it again, or bind the key at launch", strings.Join(problems, "; "))
 	}
 	return nil
 }
@@ -159,7 +159,7 @@ func AgentBindingPlan(agent *protocol.AgentSpec, guildSpec *protocol.GuildSpec, 
 		return nil, err
 	}
 	input := dependencies.Input{
-		App: app, Agents: []dependencies.AgentInput{agentInput}, GuildExplicit: guildSpec.DependencyMap, Preferred: appNeeds.Preferred,
+		App: app, Agents: []dependencies.AgentInput{agentInput}, GuildExplicit: typedGuildMap(guildSpec.DependencyMap, catalog), Preferred: appNeeds.Preferred,
 	}
 	if err := TypeUntypedNeeds(catalog, &input); err != nil {
 		return nil, err
@@ -167,15 +167,40 @@ func AgentBindingPlan(agent *protocol.AgentSpec, guildSpec *protocol.GuildSpec, 
 	return dependencies.Resolve(catalog, input)
 }
 
+// typedGuildMap is a running guild's dependency map with each entry's type
+// filled in from the profiles of its resolver class. A stored spec keeps no
+// types, and without one a guild binding of a key would serve an added
+// agent's need of the same key whatever its type. An entry whose class
+// several types share, or no profile has, stays untyped.
+func typedGuildMap(guildMap map[string]protocol.DependencySpec, catalog *dependencies.Catalog) map[string]protocol.DependencySpec {
+	types := map[string]map[string]bool{}
+	for _, profile := range catalog.Profiles {
+		if types[profile.ClassName] == nil {
+			types[profile.ClassName] = map[string]bool{}
+		}
+		types[profile.ClassName][profile.ProvidedType] = true
+	}
+	out := make(map[string]protocol.DependencySpec, len(guildMap))
+	for key, spec := range guildMap {
+		if spec.ProvidedType == "" && len(types[spec.ClassName]) == 1 {
+			for providedType := range types[spec.ClassName] {
+				spec.ProvidedType = providedType
+			}
+		}
+		out[key] = spec
+	}
+	return out
+}
+
 func bindingInput(reg *registry.Registry, catalog *dependencies.Catalog, agent *protocol.AgentSpec, appNeeds AppNeeds, launchProfiles []string) (dependencies.AgentInput, error) {
 	// As the organization's chat runs the class: with its overrides.
 	entry, err := reg.LookupFor(agent.ClassName, agent.AppFor(catalog.OrgID))
 	if err != nil {
-		return dependencies.AgentInput{}, fmt.Errorf("agent %q: %w", agentLabel(agent), err)
+		return dependencies.AgentInput{}, &dependencies.SpecError{Err: fmt.Errorf("agent %q: %w", agentLabel(agent), err)}
 	}
 	needs, err := AgentNeeds(entry, agent, appNeeds)
 	if err != nil {
-		return dependencies.AgentInput{}, fmt.Errorf("agent %q: %w", agentLabel(agent), err)
+		return dependencies.AgentInput{}, &dependencies.SpecError{Err: fmt.Errorf("agent %q: %w", agentLabel(agent), err)}
 	}
 	input := dependencies.AgentInput{
 		ID: agent.ID, Name: agentLabel(agent), ClassName: agent.ClassName, Needs: needs,
@@ -187,7 +212,7 @@ func bindingInput(reg *registry.Registry, catalog *dependencies.Catalog, agent *
 			continue
 		}
 		if !isProfileSpec(dep, catalog) {
-			return dependencies.AgentInput{}, fmt.Errorf("agent %q binds %q to %s itself; dependencies are bound in Forge (a launch choice, the app's binding or the organization's default), never by an agent's spec", agentLabel(agent), key, dep.ClassName)
+			return dependencies.AgentInput{}, dependencies.SpecErrorf("agent %q binds %q to %s itself; dependencies are bound in Forge (a launch choice, the app's binding or the organization's default), never by an agent's spec", agentLabel(agent), key, dep.ClassName)
 		}
 		// A binding Forge resolved earlier, kept in a stored spec.
 		input.Explicit[key] = dep

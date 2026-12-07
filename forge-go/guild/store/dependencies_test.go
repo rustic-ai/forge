@@ -42,10 +42,22 @@ func TestAddDependencyImplementationRefusesOtherContent(t *testing.T) {
 	require.Equal(t, "kv.Resolver", got.ClassName)
 }
 
+func TestBindingNeedsAStoredProfile(t *testing.T) {
+	db := newUpgradeTestStore(t)
+	binding := DependencyBinding{OrgID: "org-a", Level: BindingLevelOrg, Key: "llm", Type: "t.LLM", ProfileID: "gone"}
+	require.True(t, errors.Is(db.SaveDependencyBinding(&binding), ErrNotFound))
+	bindings, err := db.ListDependencyBindings("org-a")
+	require.NoError(t, err)
+	require.Empty(t, bindings)
+}
+
 func TestSavesReplaceRowsWithEmptyKeyParts(t *testing.T) {
 	db := newUpgradeTestStore(t)
 
 	// An organization default has no app id; changing it replaces the row.
+	for _, id := range []string{"first", "second"} {
+		require.NoError(t, db.SaveDependencyProfile(&DependencyProfile{OrgID: "org-a", ID: id, ImplementationID: "com.example.chat", ImplementationVersion: "1.0.0"}))
+	}
 	binding := DependencyBinding{OrgID: "org-a", Level: BindingLevelOrg, Key: "llm", Type: "t.LLM", ProfileID: "first"}
 	require.NoError(t, db.SaveDependencyBinding(&binding))
 	binding.ProfileID = "second"
@@ -134,4 +146,31 @@ func TestStartupRemovesAppClassesFromTheGlobalCatalog(t *testing.T) {
 	count, err = db.CountBlueprintsForAgent("rustic_ai.core.agents.Platform")
 	require.NoError(t, err)
 	require.Equal(t, int64(1), count)
+}
+
+func TestDeleteAppDependencySettingsKeepsOtherAppsAndOrgs(t *testing.T) {
+	db := newUpgradeTestStore(t)
+	for _, org := range []string{"org-a", "org-b"} {
+		require.NoError(t, db.SaveDependencyProfile(&DependencyProfile{OrgID: org, ID: "p", ImplementationID: "com.example.chat", ImplementationVersion: "1.0.0"}))
+		for _, app := range []string{"com.example.one", "com.example.two"} {
+			require.NoError(t, db.SaveDependencyBinding(&DependencyBinding{OrgID: org, Level: BindingLevelApp, AppID: app, Key: "llm", Type: "t.LLM", ProfileID: "p"}))
+			require.NoError(t, db.SaveAgentOverride(&AgentOverride{OrgID: org, AppID: app, ClassName: "x.Agent", Entry: RawJSON(`{}`)}))
+		}
+		require.NoError(t, db.SaveDependencyBinding(&DependencyBinding{OrgID: org, Level: BindingLevelOrg, Key: "llm", Type: "t.LLM", ProfileID: "p"}))
+	}
+
+	require.NoError(t, db.DeleteAppDependencySettings("org-a", "com.example.one"))
+
+	bindings, err := db.ListDependencyBindings("org-a")
+	require.NoError(t, err)
+	require.Len(t, bindings, 2, "the org default and the other app's binding stay")
+	for _, binding := range bindings {
+		require.NotEqual(t, "com.example.one", binding.AppID)
+	}
+	overrides, err := db.ListAllAgentOverrides()
+	require.NoError(t, err)
+	require.Len(t, overrides, 3)
+	bindings, err = db.ListDependencyBindings("org-b")
+	require.NoError(t, err)
+	require.Len(t, bindings, 3)
 }

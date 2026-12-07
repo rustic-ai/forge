@@ -141,7 +141,7 @@ func (s *Server) handleCreateLaunchPreparation() http.HandlerFunc {
 		}
 		current, err := s.evaluateRequirements(launch.Spec, launch.DependencyProfiles, req.OrgID)
 		if err != nil {
-			ReplyError(w, http.StatusInternalServerError, "failed to check launch requirements")
+			replyRequirementsError(w, err)
 			return
 		}
 		if !s.validateLaunchPreflight(req.PreflightID, req.Fingerprint, req.UserID, req.OrgID, blueprintID, current.Fingerprint, current.Ready) {

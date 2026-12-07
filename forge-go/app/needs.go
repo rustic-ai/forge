@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"maps"
+	"slices"
 	"sort"
 	"strings"
 
@@ -77,8 +79,8 @@ func (s NeedStatements) declared(owners ...string) (map[string]NeedStatement, bo
 func (s NeedStatements) validate() []string {
 	var problems []string
 	for _, owner := range sortedNeedOwners(s) {
-		for key, statement := range s[owner] {
-			need := statement.need(key, registry.ScopeAgent)
+		for _, key := range slices.Sorted(maps.Keys(s[owner])) {
+			need := s[owner][key].need(key, registry.ScopeAgent)
 			if err := need.Validate(); err != nil {
 				problems = append(problems, fmt.Sprintf("needs.%s: %v", owner, err))
 			}

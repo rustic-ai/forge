@@ -152,7 +152,7 @@ func TestResolveWalksResolverNeedsAndRefusesCycles(t *testing.T) {
 
 	loop := testProfile("loop", "ai.rustic.loop", "t.Loop", "", ImplementationNeed{Key: "again", Type: "t.Loop"})
 	cyclic := testCatalog([]*Profile{loop}, orgBinding("start", "t.Loop", "loop"), orgBinding("again", "t.Loop", "loop"))
-	if _, err := Resolve(cyclic, Input{Agents: []AgentInput{agentInput("a", registry.Need{Key: "start", Type: "t.Loop"})}}); err == nil || !strings.Contains(err.Error(), "dependency cycle") {
+	if _, err := Resolve(cyclic, Input{Agents: []AgentInput{agentInput("a", registry.Need{Key: "start", Type: "t.Loop"})}}); err == nil || !strings.Contains(err.Error(), "dependency cycle") || !IsSpecError(err) {
 		t.Fatalf("err = %v", err)
 	}
 }
@@ -354,5 +354,65 @@ func TestValidateAcceptsOptionalNeeds(t *testing.T) {
 		ProvidedType: "t.Primary", Needs: []ImplementationNeed{{Key: "extra", Type: "t.Extra", Optional: true}}}
 	if err := impl.Validate(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestApplyToAgentKeepsLaunchChoicesWhateverTheKeyOrder(t *testing.T) {
+	for _, storeKey := range []string{"a-store", "z-store"} {
+		chosen := testProfile("chat-launch", "com.example.chat", "t.Chat", "")
+		fallback := testProfile("chat-default", "com.example.chat", "t.Chat", "")
+		storeProfile := testProfile("store", "com.example.store", "t.Store", "", ImplementationNeed{Key: "m-chat", Type: "t.Chat"})
+		catalog := testCatalog([]*Profile{chosen, fallback, storeProfile},
+			orgBinding("m-chat", "t.Chat", "chat-default"), orgBinding(storeKey, "t.Store", "store"))
+		agent := agentInput("a",
+			registry.Need{Key: "m-chat", Type: "t.Chat", Scopes: []string{registry.ScopeAgent}},
+			registry.Need{Key: storeKey, Type: "t.Store", Scopes: []string{registry.ScopeAgent}})
+		agent.LaunchProfiles["m-chat"] = "chat-launch"
+		res, err := Resolve(catalog, Input{Agents: []AgentInput{agent}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		spec := &protocol.AgentSpec{ID: "a"}
+		res.ApplyToAgent(spec, map[string]protocol.DependencySpec{})
+		if name := spec.DependencyMap["m-chat"].Properties["name"]; name != "chat-launch" {
+			t.Fatalf("with key %s the agent's launch choice became %v", storeKey, name)
+		}
+	}
+}
+
+func TestResolveBindsANeedTheGuildBindsAsAnotherType(t *testing.T) {
+	vectors := testProfile("vectors", "com.example.vectors", "t.Vectors", "")
+	catalog := testCatalog([]*Profile{vectors}, orgBinding("model", "t.Vectors", "vectors"))
+	need := registry.Need{Key: "model", Type: "t.Vectors", Scopes: []string{registry.ScopeAgent}}
+
+	res, err := Resolve(catalog, Input{Agents: []AgentInput{agentInput("a", need)},
+		GuildExplicit: map[string]protocol.DependencySpec{"model": {ClassName: "com.example.chat.Resolver", ProvidedType: "t.Chat"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Bound) != 1 || res.Bound[0].ProfileID != "vectors" {
+		t.Fatalf("a guild binding of another type served the need: %+v", res.Bound)
+	}
+
+	res, err = Resolve(catalog, Input{Agents: []AgentInput{agentInput("a", need)},
+		GuildExplicit: map[string]protocol.DependencySpec{"model": {ClassName: "com.example.vectors.Resolver", ProvidedType: "t.Vectors"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Bound) != 0 {
+		t.Fatalf("the guild's binding of the type didn't serve the need: %+v", res.Bound)
+	}
+}
+
+func TestResolvedNeedsReadKeysFromProperties(t *testing.T) {
+	profile := testProfile("store", "com.example.store", "t.Store", "", ImplementationNeed{KeyFromProperty: "helper_key", Type: "t.Helper"})
+	profile.Properties["helper_key"] = "first"
+	first, err := profile.ResolvedNeeds()
+	if err != nil || len(first) != 1 || first[0].Key != "first" || first[0].KeyFromProperty != "" {
+		t.Fatalf("needs = %+v %v", first, err)
+	}
+	profile.Properties["helper_key"] = ""
+	if _, err := profile.ResolvedNeeds(); err == nil || !IsSpecError(err) {
+		t.Fatalf("an empty key property resolved: %v", err)
 	}
 }

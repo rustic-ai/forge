@@ -9,7 +9,9 @@ package app
 
 import (
 	"fmt"
+	"maps"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -205,14 +207,15 @@ func (m *Manifest) Validate() error {
 	if m.Schema != SchemaVersion {
 		problems = append(problems, fmt.Sprintf("schema must be %d (packages of schema 1 are no longer read; pack the app again)", SchemaVersion))
 	}
-	for key, id := range m.PreferredImplementation {
+	for _, key := range slices.Sorted(maps.Keys(m.PreferredImplementation)) {
+		id := m.PreferredImplementation[key]
 		if strings.TrimSpace(key) == "" || !appIDPattern.MatchString(id) {
 			problems = append(problems, fmt.Sprintf("preferred_implementation.%s must name an implementation id such as com.example.resolver", key))
 		}
 	}
 	problems = append(problems, m.Needs.validate()...)
-	for agent, needs := range m.AgentNeeds {
-		for _, need := range needs {
+	for _, agent := range slices.Sorted(maps.Keys(m.AgentNeeds)) {
+		for _, need := range m.AgentNeeds[agent] {
 			if err := need.Validate(); err != nil {
 				problems = append(problems, fmt.Sprintf("agent_needs.%s: %v", agent, err))
 			}

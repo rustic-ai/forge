@@ -256,6 +256,9 @@ type DependencyStore interface {
 	// registry's copy.
 	ListAllAgentOverrides() ([]AgentOverride, error)
 	DeleteAgentOverride(orgID, appID, className string) error
+	// DeleteAppDependencySettings deletes an organization's overrides and
+	// app-level bindings for an app, once it has no version of it.
+	DeleteAppDependencySettings(orgID, appID string) error
 }
 
 var _ DependencyStore = (*gormStore)(nil)
@@ -319,7 +322,20 @@ func (s *gormStore) AddDependencyImplementation(impl *DependencyImplementation) 
 				return nil
 			}
 		}
-		return tx.Create(impl).Error
+		// Another add of the same version may have stored it meanwhile: it
+		// is the same add when its content is the same.
+		if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(impl).Error; err != nil {
+			return err
+		}
+		var stored DependencyImplementation
+		if err := tx.Where("org_id = ? AND id = ? AND version = ?", impl.OrgID, impl.ID, impl.Version).First(&stored).Error; err != nil {
+			return err
+		}
+		if !stored.SameContent(impl) {
+			return fmt.Errorf("%w: %s %s is already stored with other content", ErrConflict, impl.ID, impl.Version)
+		}
+		*impl = stored
+		return nil
 	})
 }
 
@@ -394,7 +410,7 @@ var ErrProfileInUse = errors.New("the profile is used by a chat")
 func (s *gormStore) DeleteDependencyProfileRebinding(orgID, id, rebindTo string) error {
 	return s.db.Transaction(func(tx *gorm.DB) error {
 		var profile DependencyProfile
-		if err := tx.Where("org_id = ? AND id = ?", orgID, id).First(&profile).Error; err != nil {
+		if err := lockForUpdate(tx).Where("org_id = ? AND id = ?", orgID, id).First(&profile).Error; err != nil {
 			return notFound(err)
 		}
 		uses, err := listProfileUses(tx, orgID, id)
@@ -548,9 +564,28 @@ func containsValue(values []string, value string) bool {
 	return false
 }
 
+// SaveDependencyBinding stores a binding of a profile that exists: the
+// profile is read, locked where the database can, in the same transaction,
+// so a profile deleted meanwhile leaves no binding naming it (ErrNotFound).
 func (s *gormStore) SaveDependencyBinding(binding *DependencyBinding) error {
 	binding.UpdatedAt = time.Now().UTC()
-	return upsert(s.db, binding, "org_id", "level", "app_id", "need_key", "need_type")
+	return s.db.Transaction(func(tx *gorm.DB) error {
+		var profile DependencyProfile
+		if err := lockForUpdate(tx).Where("org_id = ? AND id = ?", binding.OrgID, binding.ProfileID).First(&profile).Error; err != nil {
+			return notFound(err)
+		}
+		return upsert(tx, binding, "org_id", "level", "app_id", "need_key", "need_type")
+	})
+}
+
+// lockForUpdate locks the rows a query reads until the transaction ends,
+// on databases that lock rows. SQLite has no row locks, and serializes
+// write transactions instead.
+func lockForUpdate(tx *gorm.DB) *gorm.DB {
+	if tx.Name() == DriverPostgres {
+		return tx.Clauses(clause.Locking{Strength: "UPDATE"})
+	}
+	return tx
 }
 
 func (s *gormStore) ListDependencyBindings(orgID string) ([]DependencyBinding, error) {
@@ -710,4 +745,13 @@ func (s *gormStore) ListAllAgentOverrides() ([]AgentOverride, error) {
 
 func (s *gormStore) DeleteAgentOverride(orgID, appID, className string) error {
 	return deleted(s.db.Where("org_id = ? AND app_id = ? AND class_name = ?", orgID, appID, className).Delete(&AgentOverride{}))
+}
+
+func (s *gormStore) DeleteAppDependencySettings(orgID, appID string) error {
+	return s.db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Where("org_id = ? AND app_id = ?", orgID, appID).Delete(&AgentOverride{}).Error; err != nil {
+			return err
+		}
+		return tx.Where("org_id = ? AND level = ? AND app_id = ?", orgID, BindingLevelApp, appID).Delete(&DependencyBinding{}).Error
+	})
 }

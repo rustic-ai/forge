@@ -15,31 +15,72 @@ import (
 type RunBinding struct {
 	Need           registry.Need
 	Implementation string
-	Profile        string
+	// Preset is the implementation's preset the profile is made from, if
+	// any; Profile is the profile's id.
+	Preset  string
+	Profile string
 }
 
+// BindingID names a binding by its key and type: an organization binds one
+// profile to each pair, so two agents may use one key for two types.
+func BindingID(key, providedType string) string { return key + "\x00" + providedType }
+
 // PlanRunBindings chooses, for each typed need of spec's agents that bound
-// doesn't already bind (by key), a built-in implementation of its type: the
-// preferred one when preferred names an implementation for the key, else
-// the only implementation that fits. It refuses a need several
-// implementations fit when none is preferred, and one none fits.
+// doesn't already bind (by key and type), a built-in implementation of its
+// type: the preferred one when preferred names an implementation for the
+// key, else the only implementation that fits. The needs of a chosen
+// implementation's resolver are bound the same way, unless optional. It
+// refuses a need several implementations fit when none is preferred, and
+// one none fits.
 func PlanRunBindings(spec *protocol.GuildSpec, reg *registry.Registry, impls []*dependencies.Implementation, preferred map[string]string, bound map[string]bool) ([]RunBinding, error) {
 	needs, err := specNeeds(spec, reg)
 	if err != nil {
 		return nil, err
 	}
+	seen := map[string]bool{}
+	for _, need := range needs {
+		seen[BindingID(need.Key, need.Type)] = true
+	}
 	var plan []RunBinding
 	var problems []string
-	for _, need := range needs {
-		if bound[need.Key] {
+	for i := 0; i < len(needs); i++ {
+		need := needs[i]
+		if bound[BindingID(need.Key, need.Type)] {
 			continue
 		}
-		impl, err := chooseImplementation(need, impls, preferred[need.Key])
+		choice, err := chooseImplementation(need, impls, preferred[need.Key])
 		if err != nil {
 			problems = append(problems, err.Error())
 			continue
 		}
-		plan = append(plan, RunBinding{Need: need, Implementation: impl.ID, Profile: runProfileID(impl)})
+		binding := RunBinding{Need: need, Implementation: choice.impl.ID, Profile: choice.impl.ID}
+		var properties map[string]interface{}
+		if choice.preset != nil {
+			binding.Preset = choice.preset.ProfileID(choice.impl.ID)
+			binding.Profile = binding.Preset
+			properties = choice.preset.Properties
+		}
+		plan = append(plan, binding)
+		for _, child := range choice.impl.Needs {
+			if child.Optional {
+				continue
+			}
+			key := child.Key
+			if child.KeyFromProperty != "" {
+				key, _ = properties[child.KeyFromProperty].(string)
+				if strings.TrimSpace(key) == "" {
+					problems = append(problems, fmt.Sprintf("implementation %s names its %s dependency in property %q, which its preset leaves empty",
+						choice.impl.ID, child.Type, child.KeyFromProperty))
+					continue
+				}
+			}
+			id := BindingID(key, child.Type)
+			if seen[id] {
+				continue
+			}
+			seen[id] = true
+			needs = append(needs, registry.Need{Key: key, Type: child.Type, Scopes: []string{registry.ScopeGuild}})
+		}
 	}
 	if len(problems) > 0 {
 		return nil, fmt.Errorf("%s", strings.Join(problems, "; "))
@@ -47,52 +88,89 @@ func PlanRunBindings(spec *protocol.GuildSpec, reg *registry.Registry, impls []*
 	return plan, nil
 }
 
-// specNeeds lists the typed needs of a spec's agents, merged by key.
+// specNeeds lists the typed needs of a spec's agents, one per key and type,
+// sorted. Agents using one key for two types each get their own need, as
+// the server binds them.
 func specNeeds(spec *protocol.GuildSpec, reg *registry.Registry) ([]registry.Need, error) {
-	var lists [][]registry.Need
+	byID := map[string][][]registry.Need{}
 	for i := range spec.Agents {
 		entry, err := reg.LookupAgent(&spec.Agents[i])
 		if err != nil {
 			return nil, fmt.Errorf("agent %s: %w", spec.Agents[i].Name, err)
 		}
-		lists = append(lists, entry.Needs)
-	}
-	return registry.MergeNeeds(lists...)
-}
-
-func chooseImplementation(need registry.Need, impls []*dependencies.Implementation, preferred string) (*dependencies.Implementation, error) {
-	var fits []*dependencies.Implementation
-	for _, impl := range impls {
-		if impl.ProvidedType == need.Type && registry.HasCapabilities(impl.Capabilities, need.Capabilities) {
-			fits = append(fits, impl)
+		for _, need := range entry.Needs {
+			id := BindingID(need.Key, need.Type)
+			byID[id] = append(byID[id], []registry.Need{need})
 		}
 	}
-	sort.Slice(fits, func(i, j int) bool { return fits[i].ID < fits[j].ID })
-	for _, impl := range fits {
-		if preferred != "" && impl.ID == preferred {
-			return impl, nil
+	out := make([]registry.Need, 0, len(byID))
+	for _, lists := range byID {
+		merged, err := registry.MergeNeeds(lists...)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, merged...)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Key != out[j].Key {
+			return out[i].Key < out[j].Key
+		}
+		return out[i].Type < out[j].Type
+	})
+	return out, nil
+}
+
+// runChoice is an implementation chosen for a need, and the preset its
+// profile is made from (nil when it has none).
+type runChoice struct {
+	impl   *dependencies.Implementation
+	preset *dependencies.Preset
+}
+
+// fit is the implementation's first preset whose profile would have the
+// need's capabilities (the implementation's and the preset's), or the
+// implementation alone when it has no presets.
+func fit(need registry.Need, impl *dependencies.Implementation) (runChoice, bool) {
+	if impl.ProvidedType != need.Type {
+		return runChoice{}, false
+	}
+	if len(impl.Presets) == 0 {
+		return runChoice{impl: impl}, registry.HasCapabilities(impl.Capabilities, need.Capabilities)
+	}
+	for i := range impl.Presets {
+		preset := &impl.Presets[i]
+		capabilities := append(append([]string(nil), impl.Capabilities...), preset.Capabilities...)
+		if registry.HasCapabilities(capabilities, need.Capabilities) {
+			return runChoice{impl: impl, preset: preset}, true
+		}
+	}
+	return runChoice{}, false
+}
+
+func chooseImplementation(need registry.Need, impls []*dependencies.Implementation, preferred string) (runChoice, error) {
+	var fits []runChoice
+	for _, impl := range impls {
+		if choice, ok := fit(need, impl); ok {
+			fits = append(fits, choice)
+		}
+	}
+	sort.Slice(fits, func(i, j int) bool { return fits[i].impl.ID < fits[j].impl.ID })
+	for _, choice := range fits {
+		if preferred != "" && choice.impl.ID == preferred {
+			return choice, nil
 		}
 	}
 	switch len(fits) {
 	case 0:
-		return nil, fmt.Errorf("no built-in implementation provides %s for need %q", need.Type, need.Key)
+		return runChoice{}, fmt.Errorf("no built-in implementation provides %s for need %q", need.Type, need.Key)
 	case 1:
 		return fits[0], nil
 	}
 	ids := make([]string, 0, len(fits))
-	for _, impl := range fits {
-		ids = append(ids, impl.ID)
+	for _, choice := range fits {
+		ids = append(ids, choice.impl.ID)
 	}
-	return nil, fmt.Errorf("need %q (%s) fits several implementations (%s) and none is preferred; bind it before the run", need.Key, need.Type, strings.Join(ids, ", "))
-}
-
-// runProfileID is the profile a run sets up from an implementation: its
-// first preset's, else one named after the implementation.
-func runProfileID(impl *dependencies.Implementation) string {
-	if len(impl.Presets) > 0 {
-		return impl.Presets[0].ProfileID(impl.ID)
-	}
-	return impl.ID
+	return runChoice{}, fmt.Errorf("need %q (%s) fits several implementations (%s) and none is preferred; bind it before the run", need.Key, need.Type, strings.Join(ids, ", "))
 }
 
 // bindNeedsForRun binds every need of spec that the run's organization
@@ -106,14 +184,18 @@ func (r *GuildRuntime) bindNeedsForRun(spec *protocol.GuildSpec, preferred map[s
 	if needs, err := specNeeds(spec, reg); err != nil || len(needs) == 0 {
 		return nil, err
 	}
+	if strings.TrimSpace(r.config.ImplementationsDir) == "" {
+		return nil, fmt.Errorf("the guild's agents have dependencies to bind: name a folder of dependency implementations with --implementations-dir or FORGE_IMPLEMENTATIONS_DIR")
+	}
 	impls, err := dependencies.LoadDir(r.config.ImplementationsDir)
 	if err != nil {
 		return nil, fmt.Errorf("read built-in implementations: %w", err)
 	}
 	org := "?organization_id=" + url.QueryEscape(r.config.OrgID)
 	var existing []struct {
-		Level string `json:"level"`
-		Key   string `json:"key"`
+		Level        string `json:"level"`
+		Key          string `json:"key"`
+		ProvidedType string `json:"provided_type"`
 	}
 	if err := r.doJSON("GET", r.rusticBase+"/catalog/dependency-bindings"+org, nil, &existing); err != nil {
 		return nil, fmt.Errorf("read the organization's bindings: %w", err)
@@ -121,7 +203,7 @@ func (r *GuildRuntime) bindNeedsForRun(spec *protocol.GuildSpec, preferred map[s
 	bound := map[string]bool{}
 	for _, binding := range existing {
 		if binding.Level == "org" {
-			bound[binding.Key] = true
+			bound[BindingID(binding.Key, binding.ProvidedType)] = true
 		}
 	}
 	plan, err := PlanRunBindings(spec, reg, impls, preferred, bound)
@@ -130,10 +212,8 @@ func (r *GuildRuntime) bindNeedsForRun(spec *protocol.GuildSpec, preferred map[s
 	}
 	for _, binding := range plan {
 		profile := map[string]any{"implementation_id": binding.Implementation, "display_name": binding.Profile}
-		for _, impl := range impls {
-			if impl.ID == binding.Implementation && len(impl.Presets) > 0 {
-				profile["preset"] = binding.Profile
-			}
+		if binding.Preset != "" {
+			profile["preset"] = binding.Preset
 		}
 		if err := r.doJSON("PUT", r.rusticBase+"/catalog/dependency-profiles/"+url.PathEscape(binding.Profile)+org, profile, nil); err != nil {
 			return nil, fmt.Errorf("set up profile %s: %w", binding.Profile, err)

@@ -1,0 +1,28 @@
+# A test implementation with two presets: one needing a secret, one not.
+id: com.example.vectors
+version: 1.0.0
+display_name: Example vectors
+class_name: com.example.resolvers.VectorsResolver
+provided_type: t.Vectors
+package: example-resolver==1.0.0
+capabilities:
+- vectors
+presets:
+- id: vectors
+  display_name: Hosted vectors
+  provider: hosted
+  capabilities:
+  - vectors
+  requirements:
+    secrets:
+    - key: EXAMPLE_API_KEY
+      env: EXAMPLE_API_KEY
+      label: Example API Key
+      optional: false
+- id: vectors_local
+  display_name: Local vectors
+  provider: local
+  capabilities:
+  - vectors
+  properties:
+    model_name: local-model

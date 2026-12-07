@@ -132,6 +132,18 @@ func (s *Server) evaluateRequirements(spec *protocol.GuildSpec, dependencyProfil
 	return response, nil
 }
 
+// replyRequirementsError answers a launch whose requirements couldn't be
+// checked: 422 with the reason when the spec, its launch choices or the
+// organization's profiles caused it (a dependency cycle, a launch choice
+// for a shared need, an untyped need), else 500.
+func replyRequirementsError(w http.ResponseWriter, err error) {
+	if dependencies.IsSpecError(err) {
+		ReplyError(w, http.StatusUnprocessableEntity, err.Error())
+		return
+	}
+	ReplyError(w, http.StatusInternalServerError, "failed to check launch requirements: "+err.Error())
+}
+
 // bindDependencyHref is where a "dependency" requirement's action binds the
 // need: the dependency bindings API.
 const bindDependencyHref = "/rustic/catalog/dependency-bindings"
@@ -353,7 +365,7 @@ func (s *Server) handlePreflightGuildFromBlueprint() http.HandlerFunc {
 		}
 		response, err := s.evaluateRequirements(launch.Spec, launch.DependencyProfiles, req.OrgID)
 		if err != nil {
-			ReplyError(w, http.StatusInternalServerError, "failed to check launch requirements: "+err.Error())
+			replyRequirementsError(w, err)
 			return
 		}
 		s.rememberLaunchPreflight(&response, req.UserID, req.OrgID, blueprintID)

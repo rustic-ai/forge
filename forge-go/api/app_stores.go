@@ -368,19 +368,6 @@ func (s *Server) orgStores(orgID string) ([]parsedStore, error) {
 	return stores, nil
 }
 
-// storeOrgID is the organization a store request is for: the query's (or
-// body's) organization_id, else the local identity's.
-func (s *Server) storeOrgID(r *http.Request, fromBody string) string {
-	orgID := strings.TrimSpace(r.URL.Query().Get("organization_id"))
-	if orgID == "" {
-		orgID = strings.TrimSpace(fromBody)
-	}
-	if orgID == "" && s.localUI != nil {
-		orgID = s.localUI.org.ID
-	}
-	return orgID
-}
-
 func (s *Server) storeUserID(r *http.Request, fromBody string) string {
 	userID := strings.TrimSpace(r.URL.Query().Get("user_id"))
 	if userID == "" {
@@ -405,9 +392,8 @@ func decodeOptionalJSON(r *http.Request, out interface{}) error {
 
 func (s *Server) handleListAppStores() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		orgID := s.storeOrgID(r, "")
-		if orgID == "" {
-			ReplyError(w, http.StatusUnprocessableEntity, "organization_id is required")
+		orgID, orgOK := s.requestOrg(w, r, "")
+		if !orgOK {
 			return
 		}
 		stores, err := s.orgStores(orgID)
@@ -430,9 +416,8 @@ func (s *Server) handleAddAppStore() http.HandlerFunc {
 			ReplyError(w, http.StatusUnprocessableEntity, "invalid json: "+err.Error())
 			return
 		}
-		orgID := s.storeOrgID(r, req.OrganizationID)
-		if orgID == "" {
-			ReplyError(w, http.StatusUnprocessableEntity, "organization_id is required")
+		orgID, orgOK := s.requestOrg(w, r, req.OrganizationID)
+		if !orgOK {
 			return
 		}
 		storeURL, err := appstore.NormalizeStoreURL(req.URL)
@@ -498,9 +483,8 @@ func (s *Server) handleAddAppStore() http.HandlerFunc {
 
 func (s *Server) handleRemoveAppStore() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		orgID := s.storeOrgID(r, "")
-		if orgID == "" {
-			ReplyError(w, http.StatusUnprocessableEntity, "organization_id is required")
+		orgID, orgOK := s.requestOrg(w, r, "")
+		if !orgOK {
 			return
 		}
 		if err := s.store.RemoveAppStoreSource(orgID, r.PathValue("store_id")); err != nil {
@@ -517,7 +501,10 @@ func (s *Server) handleRemoveAppStore() http.HandlerFunc {
 
 func (s *Server) handleRefreshAppStore() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		orgID := s.storeOrgID(r, "")
+		orgID, orgOK := s.requestOrg(w, r, "")
+		if !orgOK {
+			return
+		}
 		source, ok := s.requestStore(w, r, orgID)
 		if !ok {
 			return
@@ -615,9 +602,8 @@ func yankedReason(stores []parsedStore, appID, appVersion, storeID string) *stri
 
 func (s *Server) handleListStoreApps() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		orgID := s.storeOrgID(r, "")
-		if orgID == "" {
-			ReplyError(w, http.StatusUnprocessableEntity, "organization_id is required")
+		orgID, orgOK := s.requestOrg(w, r, "")
+		if !orgOK {
 			return
 		}
 		stores, err := s.orgStores(orgID)
@@ -703,9 +689,8 @@ type StoreDependency struct {
 
 func (s *Server) handleListStoreDependencies() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		orgID := s.storeOrgID(r, "")
-		if orgID == "" {
-			ReplyError(w, http.StatusUnprocessableEntity, "organization_id is required")
+		orgID, orgOK := s.requestOrg(w, r, "")
+		if !orgOK {
 			return
 		}
 		stores, err := s.orgStores(orgID)
@@ -747,7 +732,10 @@ func iconCacheDir() string {
 
 func (s *Server) handleStoreAppIcon() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		orgID := s.storeOrgID(r, "")
+		orgID, orgOK := s.requestOrg(w, r, "")
+		if !orgOK {
+			return
+		}
 		source, ok := s.requestStore(w, r, orgID)
 		if !ok {
 			return
@@ -867,7 +855,10 @@ func (s *Server) handleInspectStoreApp() http.HandlerFunc {
 			ReplyError(w, http.StatusUnprocessableEntity, "invalid json: "+err.Error())
 			return
 		}
-		orgID := s.storeOrgID(r, req.OrganizationID)
+		orgID, orgOK := s.requestOrg(w, r, req.OrganizationID)
+		if !orgOK {
+			return
+		}
 		pkg, _, entry, ok := s.storePackage(w, r, orgID)
 		if !ok {
 			return
@@ -892,7 +883,10 @@ func (s *Server) handleInstallStoreApp() http.HandlerFunc {
 			ReplyError(w, http.StatusUnprocessableEntity, "invalid json: "+err.Error())
 			return
 		}
-		orgID := s.storeOrgID(r, req.OrganizationID)
+		orgID, orgOK := s.requestOrg(w, r, req.OrganizationID)
+		if !orgOK {
+			return
+		}
 		pkg, source, entry, ok := s.storePackage(w, r, orgID)
 		if !ok {
 			return

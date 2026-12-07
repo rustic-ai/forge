@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/rustic-ai/forge/forge-go/dependencies"
 	"net/http"
 	"strconv"
 	"strings"
@@ -1319,7 +1320,7 @@ func handleLaunchGuildFromBlueprint(server *Server) http.HandlerFunc {
 		}
 		current, err := server.evaluateRequirements(launch.Spec, launch.DependencyProfiles, req.OrgID)
 		if err != nil {
-			ReplyError(w, http.StatusInternalServerError, "failed to check launch requirements: "+err.Error())
+			replyRequirementsError(w, err)
 			return
 		}
 		if !server.validateLaunchPreflight(req.PreflightID, req.Fingerprint, req.UserID, req.OrgID, blueprintID, current.Fingerprint, current.Ready) {
@@ -1340,6 +1341,10 @@ func handleLaunchGuildFromBlueprint(server *Server) http.HandlerFunc {
 				req.OrgID, req.UserID, launch.DependencyProfiles,
 			)
 			if err != nil {
+				if dependencies.IsSpecError(err) {
+					ReplyError(w, http.StatusUnprocessableEntity, "failed to create guild: "+err.Error())
+					return
+				}
 				ReplyError(w, http.StatusInternalServerError, "failed to create guild: "+err.Error())
 				return
 			}

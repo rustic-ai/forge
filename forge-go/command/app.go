@@ -119,6 +119,18 @@ var appPackCmd = &cobra.Command{
 			return fmt.Errorf("read agent classes: %w", err)
 		}
 		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Read needs and catalog entries from %d agent class(es).\n", len(result.Read))
+		// With the classes' needs read, check again that no entry ships a
+		// resolver for one of them.
+		problems, _, err := app.ResolverPackageProblems(pkg, host)
+		if err != nil {
+			return err
+		}
+		if len(problems) > 0 {
+			for _, problem := range problems {
+				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  error: %s\n", problem)
+			}
+			return fmt.Errorf("not packed: fix the problems above")
+		}
 		data, err := pkg.Pack()
 		if err != nil {
 			return err

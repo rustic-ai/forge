@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/rustic-ai/forge/forge-go/dependencies"
 	"io"
 	"log/slog"
 	"net/http"
@@ -58,6 +59,10 @@ func (s *Server) HandleCreateGuild(w http.ResponseWriter, r *http.Request) {
 
 	model, err := guild.Bootstrap(r.Context(), s.store, s.controlPusher, s.infraPublisher, req.Spec, req.OrganizationID, req.UserID)
 	if err != nil {
+		if dependencies.IsSpecError(err) {
+			ReplyError(w, http.StatusUnprocessableEntity, "failed to bootstrap guild: "+err.Error())
+			return
+		}
 		ReplyError(w, http.StatusInternalServerError, "failed to bootstrap guild: "+err.Error())
 		return
 	}

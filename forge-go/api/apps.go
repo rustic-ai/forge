@@ -1243,6 +1243,46 @@ func removalError(status int, format string, args ...interface{}) *appRemovalErr
 // It refuses while guilds use the blueprint or an update in flight refers to
 // the version. The caller holds appInstallMu.
 func (s *Server) removeAppVersionForOrg(appID, appVersion, orgID string) *appRemovalError {
+	owner := orgID
+	if owner == "" {
+		if install, err := s.store.GetAppInstall(appID, appVersion); err == nil {
+			owner = install.OrgID
+		}
+	}
+	if failure := s.removeAppVersion(appID, appVersion, orgID); failure != nil {
+		return failure
+	}
+	s.forgetAppSettings(owner, appID)
+	return nil
+}
+
+// forgetAppSettings deletes an organization's agent overrides and app
+// bindings for an app once it has no version of the app left, so a later
+// install starts from the organization's defaults and its approval instead
+// of settings no one can see or remove.
+func (s *Server) forgetAppSettings(orgID, appID string) {
+	if orgID == "" {
+		return
+	}
+	installs, err := s.store.ListOrgAppInstalls(orgID, appID)
+	if err != nil {
+		slog.Warn("app uninstall: read the organization's installs", "app", appID, "org", orgID, "error", err)
+		return
+	}
+	if len(installs) > 0 {
+		return
+	}
+	if err := s.store.DeleteAppDependencySettings(orgID, appID); err != nil {
+		slog.Warn("app uninstall: delete the app's overrides and bindings", "app", appID, "org", orgID, "error", err)
+		return
+	}
+	if err := s.applyAgentOverrides(); err != nil {
+		slog.Warn("app uninstall: update the registry's overrides", "app", appID, "org", orgID, "error", err)
+	}
+}
+
+// removeAppVersion does removeAppVersionForOrg's removal.
+func (s *Server) removeAppVersion(appID, appVersion, orgID string) *appRemovalError {
 	install, err := s.store.GetAppInstall(appID, appVersion)
 	if errors.Is(err, store.ErrNotFound) {
 		return removalError(http.StatusNotFound, "%s %s is not installed", appID, appVersion)

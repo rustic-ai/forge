@@ -36,7 +36,11 @@ func (s *Server) handleListLocalModelFits() http.HandlerFunc {
 			limit = parsed
 		}
 
-		stored, err := newProfileSource(s.store, s.storeOrgID(r, "")).load()
+		orgID, ok := s.requestOrg(w, r, "")
+		if !ok {
+			return
+		}
+		stored, err := newProfileSource(s.store, orgID).load()
 		if err != nil {
 			ReplyError(w, http.StatusInternalServerError, err.Error())
 			return

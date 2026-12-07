@@ -116,7 +116,51 @@ func TestPlanRunBindingsChoosesBuiltinImplementations(t *testing.T) {
 		plan[1].Implementation != "ai.rustic.a-llm" || plan[1].Profile != "a-default" {
 		t.Fatalf("plan = %+v", plan)
 	}
-	if plan, err = PlanRunBindings(spec, reg, impls, nil, map[string]bool{"llm": true}); err != nil || len(plan) != 1 {
+	if plan, err = PlanRunBindings(spec, reg, impls, nil, map[string]bool{BindingID("llm", "t.LLM"): true}); err != nil || len(plan) != 1 {
 		t.Fatalf("a bound need is left alone: %+v %v", plan, err)
+	}
+	// A binding of the key for another type leaves the need unbound.
+	if _, err = PlanRunBindings(spec, reg, impls, nil, map[string]bool{BindingID("llm", "t.Other"): true}); err == nil {
+		t.Fatal("a binding of another type bound the need")
+	}
+}
+
+func TestPlanRunBindingsBindsPerTypeResolverNeedsAndPresetCapabilities(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "registry.yaml")
+	registryYAML := "entries:\n" +
+		"  - id: A\n    class_name: rustic_ai.core.agents.testutils.a.A\n    runtime: uvx\n" +
+		"    needs:\n      - {key: model, type: t.Chat, scopes: [agent], capabilities: [tools]}\n" +
+		"  - id: B\n    class_name: rustic_ai.core.agents.testutils.b.B\n    runtime: uvx\n" +
+		"    needs:\n      - {key: model, type: t.Vectors, scopes: [agent]}\n"
+	if err := os.WriteFile(path, []byte(registryYAML), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FORGE_APPS_DIR", filepath.Join(dir, "apps"))
+	t.Setenv(registry.OverridesEnv, filepath.Join(dir, "overrides.yaml"))
+	reg, err := registry.Load(path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec := &protocol.GuildSpec{Agents: []protocol.AgentSpec{{Name: "A", ClassName: "rustic_ai.core.agents.testutils.a.A"}, {Name: "B", ClassName: "rustic_ai.core.agents.testutils.b.B"}}}
+	impls := []*dependencies.Implementation{
+		// Tool calling comes from the second preset only.
+		{ID: "com.example.chat", ProvidedType: "t.Chat", Presets: []dependencies.Preset{
+			{ID: "plain"}, {ID: "with-tools", Capabilities: []string{"tools"}}}},
+		{ID: "com.example.vectors", ProvidedType: "t.Vectors",
+			Needs:   []dependencies.ImplementationNeed{{KeyFromProperty: "helper_key", Type: "t.Helper"}, {Key: "extra", Type: "t.Extra", Optional: true}},
+			Presets: []dependencies.Preset{{ID: "vectors", Properties: map[string]interface{}{"helper_key": "helper"}}}},
+		{ID: "com.example.helper", ProvidedType: "t.Helper"},
+	}
+	plan, err := PlanRunBindings(spec, reg, impls, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := []string{}
+	for _, binding := range plan {
+		got = append(got, binding.Need.Key+"/"+binding.Need.Type+"="+binding.Profile)
+	}
+	if strings.Join(got, ",") != "model/t.Chat=with-tools,model/t.Vectors=vectors,helper/t.Helper=com.example.helper" {
+		t.Fatalf("plan = %v", got)
 	}
 }
