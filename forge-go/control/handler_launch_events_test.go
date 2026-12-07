@@ -135,7 +135,7 @@ func (f *launchEventFixture) errorResponse(t *testing.T, requestID string) strin
 
 const binaryRegistry = `entries:
   - id: TestAgent
-    class_name: "test.Agent"
+    class_name: "rustic_ai.core.test.Agent"
     runtime: binary
     executable: "/bin/echo"
 `
@@ -181,7 +181,7 @@ func TestHandleSpawn_FailureBranchesReportTypedFailures(t *testing.T) {
 		h := f.handler(nil)
 		h.handleSpawn(context.Background(), &protocol.SpawnRequest{
 			RequestID: "r2", LaunchID: "L-nosup", GuildID: "g1",
-			AgentSpec: protocol.AgentSpec{ID: "a1", ClassName: "test.Agent"},
+			AgentSpec: protocol.AgentSpec{ID: "a1", ClassName: "rustic_ai.core.test.Agent"},
 		})
 		assert.Contains(t, f.errorResponse(t, "r2"), "no supervisor available")
 		assertFailed(t, f, "g1", "a1", "L-nosup", launchevents.ReasonSandboxUnavailable)
@@ -190,7 +190,7 @@ func TestHandleSpawn_FailureBranchesReportTypedFailures(t *testing.T) {
 	t.Run("dependency preparation", func(t *testing.T) {
 		f := newLaunchEventFixture(t, `entries:
   - id: TestAgent
-    class_name: "test.Agent"
+    class_name: "rustic_ai.core.test.Agent"
     runtime: uvx
     package: test-package
 `)
@@ -211,7 +211,7 @@ func TestHandleSpawn_FailureBranchesReportTypedFailures(t *testing.T) {
 		h := f.handler(sup, WithDependencyPrewarmer(prewarmer))
 		h.handleSpawn(ctx, &protocol.SpawnRequest{
 			RequestID: "r3", LaunchID: "L-deps", GuildID: "g1",
-			AgentSpec: protocol.AgentSpec{ID: "a1", ClassName: "test.Agent"},
+			AgentSpec: protocol.AgentSpec{ID: "a1", ClassName: "rustic_ai.core.test.Agent"},
 		})
 		assert.Contains(t, f.errorResponse(t, "r3"), "dependency_preparation_failed")
 		assert.Empty(t, sup.launches)
@@ -224,7 +224,7 @@ func TestHandleSpawn_FailureBranchesReportTypedFailures(t *testing.T) {
 		h := f.handler(sup)
 		h.handleSpawn(context.Background(), &protocol.SpawnRequest{
 			RequestID: "r4", LaunchID: "L-cred", GuildID: "g1",
-			AgentSpec:    protocol.AgentSpec{ID: "a1", ClassName: "test.Agent"},
+			AgentSpec:    protocol.AgentSpec{ID: "a1", ClassName: "rustic_ai.core.test.Agent"},
 			Requirements: protocol.CredentialRequirements{Secrets: []protocol.SecretNeed{{Key: "FORGE_TEST_UNSET_SECRET_XYZ", Env: "FORGE_TEST_UNSET_SECRET_XYZ"}}},
 		})
 		assert.Contains(t, f.errorResponse(t, "r4"), "FORGE_TEST_UNSET_SECRET_XYZ")
@@ -238,7 +238,7 @@ func TestHandleSpawn_FailureBranchesReportTypedFailures(t *testing.T) {
 		h := f.handler(sup)
 		h.handleSpawn(context.Background(), &protocol.SpawnRequest{
 			RequestID: "r4b", LaunchID: "L-creds", GuildID: "g1",
-			AgentSpec: protocol.AgentSpec{ID: "a1", ClassName: "test.Agent"},
+			AgentSpec: protocol.AgentSpec{ID: "a1", ClassName: "rustic_ai.core.test.Agent"},
 			Requirements: protocol.CredentialRequirements{Secrets: []protocol.SecretNeed{
 				{Key: "FORGE_TEST_UNSET_SECRET_B", Env: "FORGE_TEST_UNSET_SECRET_B", Label: "Second key"},
 				{Key: "FORGE_TEST_UNSET_SECRET_A", Env: "FORGE_TEST_UNSET_SECRET_A", Label: "First key"},
@@ -266,7 +266,7 @@ func TestHandleSpawn_FailureBranchesReportTypedFailures(t *testing.T) {
 		}})
 		h.handleSpawn(context.Background(), &protocol.SpawnRequest{
 			RequestID: "r5", LaunchID: "L-big", GuildID: "g1",
-			AgentSpec: protocol.AgentSpec{ID: "a1", ClassName: "test.Agent"},
+			AgentSpec: protocol.AgentSpec{ID: "a1", ClassName: "rustic_ai.core.test.Agent"},
 		})
 		assert.Contains(t, f.errorResponse(t, "r5"), "BIG is 204811 bytes")
 		assertFailed(t, f, "g1", "a1", "L-big", launchevents.ReasonLaunchConfigTooLarge)
@@ -279,7 +279,7 @@ func TestHandleSpawn_FailureBranchesReportTypedFailures(t *testing.T) {
 		h := f.handler(&scriptedSupervisor{err: errors.New("fork/exec /bin/echo: permission denied")})
 		h.handleSpawn(context.Background(), &protocol.SpawnRequest{
 			RequestID: "r6", LaunchID: "L-exec", GuildID: "g1",
-			AgentSpec: protocol.AgentSpec{ID: "a1", ClassName: "test.Agent"},
+			AgentSpec: protocol.AgentSpec{ID: "a1", ClassName: "rustic_ai.core.test.Agent"},
 		})
 		f.errorResponse(t, "r6")
 		assertFailed(t, f, "g1", "a1", "L-exec", launchevents.ReasonExecFailed)
@@ -292,7 +292,7 @@ func TestHandleSpawn_MintsLaunchIDAndReportsStarted(t *testing.T) {
 	h := f.handler(sup)
 	req := &protocol.SpawnRequest{
 		RequestID: "r-ok", GuildID: "g1",
-		AgentSpec: protocol.AgentSpec{ID: "a1", ClassName: "test.Agent"},
+		AgentSpec: protocol.AgentSpec{ID: "a1", ClassName: "rustic_ai.core.test.Agent"},
 	}
 	h.handleSpawn(context.Background(), req)
 
@@ -321,12 +321,12 @@ func TestHandleSpawn_AlreadyManaged(t *testing.T) {
 	ctx := context.Background()
 	h.handleSpawn(ctx, &protocol.SpawnRequest{
 		RequestID: "first", LaunchID: "L-first", GuildID: "g1",
-		AgentSpec: protocol.AgentSpec{ID: "a1", ClassName: "test.Agent"},
+		AgentSpec: protocol.AgentSpec{ID: "a1", ClassName: "rustic_ai.core.test.Agent"},
 	})
 
 	h.handleSpawn(ctx, &protocol.SpawnRequest{
 		RequestID: "same", LaunchID: "L-first", GuildID: "g1",
-		AgentSpec: protocol.AgentSpec{ID: "a1", ClassName: "test.Agent"},
+		AgentSpec: protocol.AgentSpec{ID: "a1", ClassName: "rustic_ai.core.test.Agent"},
 	})
 	res, err := f.rdb.BRPop(ctx, 2*time.Second, "forge:control:response:same").Result()
 	require.NoError(t, err)
@@ -336,7 +336,7 @@ func TestHandleSpawn_AlreadyManaged(t *testing.T) {
 
 	h.handleSpawn(ctx, &protocol.SpawnRequest{
 		RequestID: "other", LaunchID: "L-second", GuildID: "g1",
-		AgentSpec: protocol.AgentSpec{ID: "a1", ClassName: "test.Agent"},
+		AgentSpec: protocol.AgentSpec{ID: "a1", ClassName: "rustic_ai.core.test.Agent"},
 	})
 	assert.Contains(t, f.errorResponse(t, "other"), "already managed")
 
@@ -368,7 +368,7 @@ func TestHandleSpawn_PreparingLeaseDuringSlowLaunch(t *testing.T) {
 
 	h.handleSpawn(context.Background(), &protocol.SpawnRequest{
 		RequestID: "r-slow", LaunchID: "L-slow", GuildID: "g1",
-		AgentSpec: protocol.AgentSpec{ID: "a1", ClassName: "test.Agent"},
+		AgentSpec: protocol.AgentSpec{ID: "a1", ClassName: "rustic_ai.core.test.Agent"},
 	})
 
 	states := f.store.states()
@@ -417,7 +417,7 @@ func TestHandleSpawn_AlreadyManagedLeavesLiveStatusUntouched(t *testing.T) {
 	ctx := context.Background()
 	h.handleSpawn(ctx, &protocol.SpawnRequest{
 		RequestID: "first", LaunchID: "L-first", GuildID: "g1", ResponseMode: protocol.SpawnResponseModeNone,
-		AgentSpec: protocol.AgentSpec{ID: "a1", ClassName: "test.Agent"},
+		AgentSpec: protocol.AgentSpec{ID: "a1", ClassName: "rustic_ai.core.test.Agent"},
 	})
 	running := &supervisor.AgentStatusJSON{State: "running", NodeID: "test-node", PID: 42, LaunchID: "L-first", Timestamp: time.Now()}
 	require.NoError(t, f.store.WriteStatus(ctx, "g1", "a1", running, time.Minute))
@@ -426,7 +426,7 @@ func TestHandleSpawn_AlreadyManagedLeavesLiveStatusUntouched(t *testing.T) {
 	for _, launchID := range []string{"L-first", "L-second"} {
 		h.handleSpawn(ctx, &protocol.SpawnRequest{
 			RequestID: "dup-" + launchID, LaunchID: launchID, GuildID: "g1", ResponseMode: protocol.SpawnResponseModeNone,
-			AgentSpec: protocol.AgentSpec{ID: "a1", ClassName: "test.Agent"},
+			AgentSpec: protocol.AgentSpec{ID: "a1", ClassName: "rustic_ai.core.test.Agent"},
 		})
 	}
 
@@ -449,7 +449,7 @@ func TestHandleSpawn_AlreadyManagedRaceRestoresPreviousStatus(t *testing.T) {
 
 	h.handleSpawn(ctx, &protocol.SpawnRequest{
 		RequestID: "other", LaunchID: "L-second", GuildID: "g1", ResponseMode: protocol.SpawnResponseModeNone,
-		AgentSpec: protocol.AgentSpec{ID: "a1", ClassName: "test.Agent"},
+		AgentSpec: protocol.AgentSpec{ID: "a1", ClassName: "rustic_ai.core.test.Agent"},
 	})
 
 	status, err := f.store.GetStatus(ctx, "g1", "a1")
@@ -468,7 +468,7 @@ func TestHandleSpawn_LaunchStoppedBeforeStartIsNotAFailure(t *testing.T) {
 	h := f.handler(sup)
 	h.handleSpawn(context.Background(), &protocol.SpawnRequest{
 		RequestID: "r-stopped", LaunchID: "L-stopped", GuildID: "g1",
-		AgentSpec: protocol.AgentSpec{ID: "a1", ClassName: "test.Agent"},
+		AgentSpec: protocol.AgentSpec{ID: "a1", ClassName: "rustic_ai.core.test.Agent"},
 	})
 
 	assert.Contains(t, f.errorResponse(t, "r-stopped"), "stopped before it started")
@@ -489,7 +489,7 @@ func TestHandleSpawn_StatusesCarryTheAttempt(t *testing.T) {
 	h := f.handler(sup)
 	h.handleSpawn(context.Background(), &protocol.SpawnRequest{
 		RequestID: "r-attempt", LaunchID: "L-attempt", Attempt: 3, GuildID: "g1",
-		AgentSpec: protocol.AgentSpec{ID: "a1", ClassName: "test.Agent"},
+		AgentSpec: protocol.AgentSpec{ID: "a1", ClassName: "rustic_ai.core.test.Agent"},
 	})
 	f.errorResponse(t, "r-attempt")
 

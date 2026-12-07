@@ -35,8 +35,12 @@ func listOrgAppVersions(s store.Store) ([]orgAppVersion, error) {
 			return nil, err
 		}
 		for _, row := range rows {
+			// What this organization approved, not the installing one; a
+			// row recorded before approvals were falls back to the package.
+			orgInstall := install
+			orgInstall.ApprovedAccess = row.ApprovedAccess
 			versions = append(versions, orgAppVersion{
-				AppID: row.AppID, Version: row.Version, OrgID: row.OrgID, BlueprintID: row.BlueprintID, Install: install,
+				AppID: row.AppID, Version: row.Version, OrgID: row.OrgID, BlueprintID: row.BlueprintID, Install: orgInstall,
 			})
 		}
 	}

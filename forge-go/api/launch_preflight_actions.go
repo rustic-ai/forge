@@ -57,12 +57,10 @@ func (s *Server) rememberLaunchPreflight(response *LaunchPreflightResponse, user
 	requirements := make(map[string]LaunchRequirement, len(response.Requirements))
 	for index := range response.Requirements {
 		requirement := &response.Requirements[index]
-		if requirement.Action != nil {
-			suffix := "secret"
-			if requirement.Kind == "oauth" {
-				suffix = "oauth"
-			}
-			requirement.Action.Href = "/rustic/catalog/launch-preflights/" + response.ID + "/requirements/" + requirement.ID + "/" + suffix
+		// Secret and OAuth actions go through this preflight, so they act
+		// for its principal; a dependency's action keeps its own endpoint.
+		if requirement.Action != nil && (requirement.Kind == "secret" || requirement.Kind == "oauth") {
+			requirement.Action.Href = "/rustic/catalog/launch-preflights/" + response.ID + "/requirements/" + requirement.ID + "/" + requirement.Kind
 		}
 		requirements[requirement.ID] = *requirement
 	}

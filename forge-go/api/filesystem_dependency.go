@@ -1,6 +1,7 @@
 package api
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 
@@ -8,6 +9,10 @@ import (
 	"github.com/rustic-ai/forge/forge-go/guild/store"
 	"github.com/rustic-ai/forge/forge-go/protocol"
 )
+
+// errNoGuildFilesystem: the guild has no filesystem dependency, so it holds
+// no files. Listing answers an empty list; the other file routes answer 404.
+var errNoGuildFilesystem = errors.New("no filesystem dependency")
 
 func (s *Server) resolveFilesystemDependency(guildID string) (string, filesystem.DependencyConfig, int, error) {
 	guildModel, err := s.store.GetGuild(guildID)
@@ -19,7 +24,7 @@ func (s *Server) resolveFilesystemDependency(guildID string) (string, filesystem
 
 	depSpec, ok := spec.DependencyMap["filesystem"]
 	if !ok {
-		return "", filesystem.DependencyConfig{}, 404, fmt.Errorf("dependency for filesystem not configured for guild %s", guildID)
+		return "", filesystem.DependencyConfig{}, 404, fmt.Errorf("dependency for filesystem not configured for guild %s: %w", guildID, errNoGuildFilesystem)
 	}
 
 	cfg := filesystemConfigFromDependency(depSpec)

@@ -184,7 +184,7 @@ Forge keeps two planes distinct even though they can share a transport:
 Attachment points across both planes:
 
 - **Telemetry** is OpenTelemetry-first, configured on the server (`--otel-enabled`, `--otel-mode desktop_sqlite|external_otlp`, `--otel-endpoint`, `--otel-service-name`, `--otel-sqlite-*`). Spans cover queue publish/consume, scheduler placement duration, and placement errors; trace context propagates through `SpawnRequest.TraceContext`.
-- **Storage** is the metastore (`--db`, default `sqlite://<forge-home>/data/forge.db`, any DSN) plus a data directory (`--data-dir`) for file storage, with an optional `--state-store diskcache` in front of the default in-memory state.
+- **Storage** is the metastore (`--db`, default `sqlite://<forge-home>/data/forge.db`, any DSN) plus a data directory (`--data-dir`) for file storage, with an optional `--state-store` (`diskcache`, or `nats` with a NATS backend) in place of the default in-memory state.
 - **Secrets** attach at the agent-registry level: each `AgentRegistryEntry` declares required `Secrets`/`OAuth` scopes, and the server exposes `--oauth-token-store memory|keychain` for where OAuth tokens live.
 
 For the reasoning behind best-fit scoring, reconciliation timeouts, and idempotency guarantees, see [Scheduler & Placement](placement-reconciliation/). For how agent processes are launched and supervised on a node, see [Process Supervisors](../features/supervision-recovery/). To get a cluster running locally, start with the [Quickstart](../getting-started/quickstart/).

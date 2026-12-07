@@ -39,7 +39,7 @@ func TestHandler_SpawnFallbackGuildSpecIsCoreValid(t *testing.T) {
 	reg := loadTestRegistry(t, `
 entries:
   - id: TestAgent
-    class_name: "test.Agent"
+    class_name: "rustic_ai.core.test.Agent"
     runtime: binary
     executable: "/bin/echo"
 `)
@@ -67,7 +67,7 @@ entries:
 			handler.handleSpawn(ctx, &protocol.SpawnRequest{
 				RequestID: reqID,
 				GuildID:   tc.guildID,
-				AgentSpec: protocol.AgentSpec{ID: agentID, ClassName: "test.Agent"},
+				AgentSpec: protocol.AgentSpec{ID: agentID, ClassName: "rustic_ai.core.test.Agent"},
 			})
 
 			res, err := rdb.BRPop(ctx, 2*time.Second, "forge:control:response:"+reqID).Result()

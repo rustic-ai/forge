@@ -658,3 +658,18 @@ func TestBuildAgentEnv_ExpiredOAuthConnection(t *testing.T) {
 		t.Fatalf("the refresh failure stays reachable: %v", err)
 	}
 }
+
+func TestStateManagerEnvIsForwardedToAgents(t *testing.T) {
+	t.Setenv("RUSTIC_AI_STATE_MANAGER", "rustic_ai.nats.state.manager.NATSStateManager")
+	t.Setenv("RUSTIC_AI_STATE_MANAGER_CONFIG", `{"servers":["nats://127.0.0.1:4999"]}`)
+
+	envMap := map[string]string{}
+	putRuntimeEnv(envMap)
+
+	if envMap["RUSTIC_AI_STATE_MANAGER"] != "rustic_ai.nats.state.manager.NATSStateManager" {
+		t.Errorf("state manager not forwarded: %q", envMap["RUSTIC_AI_STATE_MANAGER"])
+	}
+	if envMap["RUSTIC_AI_STATE_MANAGER_CONFIG"] != `{"servers":["nats://127.0.0.1:4999"]}` {
+		t.Errorf("state manager config not forwarded: %q", envMap["RUSTIC_AI_STATE_MANAGER_CONFIG"])
+	}
+}

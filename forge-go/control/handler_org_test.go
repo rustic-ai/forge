@@ -116,7 +116,7 @@ func TestHandler_OrganizationScopedSupervisors(t *testing.T) {
 	regYaml := `
 entries:
   - id: TestAgent
-    class_name: "test.Agent"
+    class_name: "rustic_ai.core.test.Agent"
     runtime: binary
     executable: "/bin/echo"
 `
@@ -151,7 +151,7 @@ entries:
 		GuildID:        "same-guild",
 		AgentSpec: protocol.AgentSpec{
 			ID:        "same-agent",
-			ClassName: "test.Agent",
+			ClassName: "rustic_ai.core.test.Agent",
 		},
 	}
 	reqB := &protocol.SpawnRequest{
@@ -160,7 +160,7 @@ entries:
 		GuildID:        "same-guild",
 		AgentSpec: protocol.AgentSpec{
 			ID:        "same-agent",
-			ClassName: "test.Agent",
+			ClassName: "rustic_ai.core.test.Agent",
 		},
 	}
 
@@ -198,7 +198,7 @@ func TestHandler_StopUsesRecordedOrganization(t *testing.T) {
 	regYaml := `
 entries:
   - id: TestAgent
-    class_name: "test.Agent"
+    class_name: "rustic_ai.core.test.Agent"
     runtime: binary
     executable: "/bin/echo"
 `
@@ -233,7 +233,7 @@ entries:
 		GuildID:        "guild-stop",
 		AgentSpec: protocol.AgentSpec{
 			ID:        "agent-stop",
-			ClassName: "test.Agent",
+			ClassName: "rustic_ai.core.test.Agent",
 		},
 	}
 	handler.handleSpawn(ctx, spawnReq)
@@ -271,7 +271,7 @@ func TestHandler_OrganizationResolutionPrecedence(t *testing.T) {
 	reg := loadTestRegistry(t, `
 entries:
   - id: TestAgent
-    class_name: "test.Agent"
+    class_name: "rustic_ai.core.test.Agent"
     runtime: binary
     executable: "/bin/echo"
 `)
@@ -313,7 +313,7 @@ entries:
 		GuildID:        "guild-precedence-1",
 		AgentSpec: protocol.AgentSpec{
 			ID:        "agent-precedence-1",
-			ClassName: "test.Agent",
+			ClassName: "rustic_ai.core.test.Agent",
 			Properties: map[string]interface{}{
 				"organization_id": "org-agent",
 			},
@@ -327,7 +327,7 @@ entries:
 		GuildID:   "guild-precedence-2",
 		AgentSpec: protocol.AgentSpec{
 			ID:        "agent-precedence-2",
-			ClassName: "test.Agent",
+			ClassName: "rustic_ai.core.test.Agent",
 			Properties: map[string]interface{}{
 				"organization_id": "org-agent",
 			},
@@ -341,7 +341,7 @@ entries:
 		GuildID:   "guild-precedence-3",
 		AgentSpec: protocol.AgentSpec{
 			ID:        "agent-precedence-3",
-			ClassName: "test.Agent",
+			ClassName: "rustic_ai.core.test.Agent",
 			Properties: map[string]interface{}{
 				"organization_id": "org-agent",
 			},
@@ -354,7 +354,7 @@ entries:
 		GuildID:   "guild-store",
 		AgentSpec: protocol.AgentSpec{
 			ID:        "agent-precedence-4",
-			ClassName: "test.Agent",
+			ClassName: "rustic_ai.core.test.Agent",
 		},
 	})
 
@@ -364,7 +364,7 @@ entries:
 		GuildID:   "guild-precedence-5",
 		AgentSpec: protocol.AgentSpec{
 			ID:        "agent-precedence-5",
-			ClassName: "test.Agent",
+			ClassName: "rustic_ai.core.test.Agent",
 		},
 	})
 
@@ -407,7 +407,7 @@ func TestHandler_Integration_ProcessSupervisorsScopedByOrganization(t *testing.T
 	reg := loadTestRegistry(t, `
 entries:
   - id: TestAgent
-    class_name: "test.Agent"
+    class_name: "rustic_ai.core.test.Agent"
     runtime: binary
     executable: "/bin/sleep"
     args: ["5"]
@@ -439,7 +439,7 @@ entries:
 		GuildID:        "guild-int",
 		AgentSpec: protocol.AgentSpec{
 			ID:        "same-agent",
-			ClassName: "test.Agent",
+			ClassName: "rustic_ai.core.test.Agent",
 		},
 	}
 	spawnB := &protocol.SpawnRequest{
@@ -448,7 +448,7 @@ entries:
 		GuildID:        "guild-int",
 		AgentSpec: protocol.AgentSpec{
 			ID:        "same-agent",
-			ClassName: "test.Agent",
+			ClassName: "rustic_ai.core.test.Agent",
 		},
 	}
 

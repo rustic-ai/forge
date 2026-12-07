@@ -23,7 +23,7 @@ func TestLaunchPreflightIsMandatoryOpaqueAndRemediable(t *testing.T) {
 	registryPath := filepath.Join(dir, "registry.yaml")
 	require.NoError(t, os.WriteFile(registryPath, []byte(`entries:
   - id: SERPAgent
-    class_name: test.SERPAgent
+    class_name: rustic_ai.core.test.SERPAgent
     runtime: uvx
     requirements:
       secrets:
@@ -32,9 +32,6 @@ func TestLaunchPreflightIsMandatoryOpaqueAndRemediable(t *testing.T) {
           label: SERP API Key
 `), 0o600))
 	t.Setenv("FORGE_AGENT_REGISTRY", registryPath)
-	dependencyPath := filepath.Join(dir, "dependencies.yaml")
-	require.NoError(t, os.WriteFile(dependencyPath, []byte("{}\n"), 0o600))
-	t.Setenv("FORGE_DEPENDENCY_CONFIG", dependencyPath)
 	reg, err := registry.Load(registryPath, nil)
 	require.NoError(t, err)
 
@@ -42,7 +39,7 @@ func TestLaunchPreflightIsMandatoryOpaqueAndRemediable(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = db.Close() })
 	require.NoError(t, db.RegisterAgent(&store.CatalogAgentEntry{
-		QualifiedClassName: "test.SERPAgent", AgentName: "SERPAgent",
+		QualifiedClassName: "rustic_ai.core.test.SERPAgent", AgentName: "SERPAgent",
 		AgentPropsSchema: store.JSONB{"type": "object"}, MessageHandlers: store.JSONB{},
 	}))
 	blueprint, err := db.CreateBlueprint(&store.Blueprint{
@@ -50,7 +47,7 @@ func TestLaunchPreflightIsMandatoryOpaqueAndRemediable(t *testing.T) {
 		Spec: store.JSONB{
 			"name": "Research", "description": "test", "properties": map[string]interface{}{},
 			"agents": []interface{}{map[string]interface{}{
-				"id": "search", "name": "Search", "description": "search", "class_name": "test.SERPAgent",
+				"id": "search", "name": "Search", "description": "search", "class_name": "rustic_ai.core.test.SERPAgent",
 			}},
 		},
 	})
@@ -155,6 +152,17 @@ func TestLaunchPreflightCacheIsBounded(t *testing.T) {
 	require.Len(t, server.launchPreflights.records, maxLaunchPreflightRecords)
 }
 
+func TestRememberedPreflightKeepsADependencyRequirementsAction(t *testing.T) {
+	server := &Server{launchPreflights: newLaunchPreflightCache()}
+	response := LaunchPreflightResponse{Fingerprint: "fingerprint", Requirements: []LaunchRequirement{
+		{ID: "secret-1", Kind: "secret", Action: &LaunchRequirementAction{Kind: "provide_secret", Method: http.MethodPut, Href: "/rustic/secrets/x"}},
+		{ID: "dep-1", Kind: "dependency", Action: &LaunchRequirementAction{Kind: "bind_dependency", Method: http.MethodPut, Href: bindDependencyHref}},
+	}}
+	server.rememberLaunchPreflight(&response, "user", "org", "blueprint")
+	require.Equal(t, "/rustic/catalog/launch-preflights/"+response.ID+"/requirements/secret-1/secret", response.Requirements[0].Action.Href)
+	require.Equal(t, bindDependencyHref, response.Requirements[1].Action.Href)
+}
+
 func performPreflightRequest(t *testing.T, server *Server, blueprintID string, request LaunchGuildFromBlueprintRequest) LaunchPreflightResponse {
 	t.Helper()
 	body, _ := json.Marshal(request)
@@ -174,26 +182,23 @@ func newSecretlessPreflightFixture(t *testing.T) (*Server, *store.Blueprint, Lau
 	registryPath := filepath.Join(dir, "registry.yaml")
 	require.NoError(t, os.WriteFile(registryPath, []byte(`entries:
   - id: Agent
-    class_name: test.Agent
+    class_name: rustic_ai.core.test.Agent
     runtime: binary
     executable: test-agent
 `), 0o600))
-	dependencyPath := filepath.Join(dir, "dependencies.yaml")
-	require.NoError(t, os.WriteFile(dependencyPath, []byte("{}\n"), 0o600))
 	t.Setenv("FORGE_AGENT_REGISTRY", registryPath)
-	t.Setenv("FORGE_DEPENDENCY_CONFIG", dependencyPath)
 	reg, err := registry.Load(registryPath, nil)
 	require.NoError(t, err)
 	db, err := store.NewGormStore("sqlite", filepath.Join(dir, "forge.db"))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = db.Close() })
 	require.NoError(t, db.RegisterAgent(&store.CatalogAgentEntry{
-		QualifiedClassName: "test.Agent", AgentName: "Agent", AgentPropsSchema: store.JSONB{"type": "object"}, MessageHandlers: store.JSONB{},
+		QualifiedClassName: "rustic_ai.core.test.Agent", AgentName: "Agent", AgentPropsSchema: store.JSONB{"type": "object"}, MessageHandlers: store.JSONB{},
 	}))
 	blueprint, err := db.CreateBlueprint(&store.Blueprint{
 		Name: "Blueprint", Description: "test", Exposure: store.ExposurePublic, AuthorID: "author",
 		Spec: store.JSONB{"name": "Blueprint", "description": "test", "agents": []interface{}{map[string]interface{}{
-			"id": "agent", "name": "Agent", "description": "test", "class_name": "test.Agent",
+			"id": "agent", "name": "Agent", "description": "test", "class_name": "rustic_ai.core.test.Agent",
 		}}},
 	})
 	require.NoError(t, err)

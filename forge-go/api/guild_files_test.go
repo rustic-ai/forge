@@ -29,7 +29,7 @@ func TestHandleFileUploadAndDownload(t *testing.T) {
 			ID:          "test-guild-abc",
 			Name:        "File API Test Guild",
 			Description: "guild for file tests",
-			Agents:      []protocol.AgentSpec{},
+			Agents:      []protocol.AgentSpec{{ID: "files-agent", Name: "Files", ClassName: "rustic_ai.core.test.FileAgent"}},
 			Properties:  map[string]any{},
 		},
 		OrganizationID: "org-1",
@@ -196,7 +196,7 @@ func createGuildWithFilesystemDependency(t *testing.T, mux *http.ServeMux, guild
 				{
 					ID:        agentID,
 					Name:      "Path Test Agent",
-					ClassName: "test.Agent",
+					ClassName: "rustic_ai.core.test.Agent",
 				},
 			},
 			Properties: map[string]any{},

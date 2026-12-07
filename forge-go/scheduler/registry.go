@@ -120,9 +120,16 @@ func normalizedProfileKeys(profiles []string) []string {
 	return result
 }
 
+// AllDependencyProfiles in a node's ReadyDependencyProfiles says it can run
+// any profile. Profiles live in the server's store, so nodes report this.
+const AllDependencyProfiles = "*"
+
 func nodeReadyFor(state *NodeState, required []string) bool {
 	ready := make(map[string]struct{}, len(state.ReadyDependencyProfiles))
 	for _, key := range state.ReadyDependencyProfiles {
+		if key == AllDependencyProfiles {
+			return true
+		}
 		ready[key] = struct{}{}
 	}
 	for _, key := range required {

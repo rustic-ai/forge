@@ -67,6 +67,7 @@ func lockedTestSetup(t *testing.T, checkFails bool) (*protocol.AgentLock, *[]str
 
 	var mu sync.Mutex
 	calls := &[]string{}
+	checks := 0
 	previous := lockedenv.Run
 	lockedenv.Run = func(_ context.Context, _ string, args, _ []string) ([]byte, error) {
 		mu.Lock()
@@ -75,8 +76,15 @@ func lockedTestSetup(t *testing.T, checkFails bool) (*protocol.AgentLock, *[]str
 		switch {
 		case args[0] == "venv":
 			return nil, os.MkdirAll(args[len(args)-1], 0o755)
-		case args[0] == "pip" && args[1] == "check" && checkFails:
-			return []byte("httpx needs h11"), assert.AnError
+		case args[0] == "pip" && args[1] == "check":
+			// The lock doesn't fit; re-resolving fixes it.
+			mu.Lock()
+			checks++
+			first := checks == 1
+			mu.Unlock()
+			if checkFails && first {
+				return []byte("httpx needs h11"), assert.AnError
+			}
 		case args[0] == "pip" && args[1] == "freeze":
 			return []byte("httpx==0.28.1\n"), nil
 		}
@@ -95,7 +103,7 @@ func newLockedTestHandler(t *testing.T, ctx context.Context, sup supervisor.Agen
 	t.Cleanup(func() { _ = rdb.Close() })
 	reg := loadTestRegistry(t, `entries:
   - id: TestAgent
-    class_name: "test.Agent"
+    class_name: "rustic_ai.core.test.Agent"
     runtime: uvx
     package: test-package
 `)
@@ -126,7 +134,7 @@ func TestHandleSpawnRecordsReResolvedLockedEnvironment(t *testing.T) {
 
 	handler.handleSpawn(ctx, &protocol.SpawnRequest{
 		RequestID: "req-locked", GuildID: "g1",
-		AgentSpec: protocol.AgentSpec{ID: "a1", ClassName: "test.Agent", ForgeLock: lock},
+		AgentSpec: protocol.AgentSpec{ID: "a1", ClassName: "rustic_ai.core.test.Agent", ForgeLock: lock},
 	})
 
 	sup.mu.Lock()
@@ -169,7 +177,7 @@ func TestHandleSpawnSkipsHostEnvironmentForContainerAgents(t *testing.T) {
 
 	handler.handleSpawn(ctx, &protocol.SpawnRequest{
 		RequestID: "req-docker", GuildID: "g1",
-		AgentSpec: protocol.AgentSpec{ID: "a1", ClassName: "test.Agent", ForgeLock: lock},
+		AgentSpec: protocol.AgentSpec{ID: "a1", ClassName: "rustic_ai.core.test.Agent", ForgeLock: lock},
 	})
 
 	docker.mu.Lock()

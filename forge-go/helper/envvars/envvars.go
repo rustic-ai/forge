@@ -253,7 +253,7 @@ func putRuntimeEnv(envMap map[string]string) {
 	}
 
 	// Forward state manager and FORGE_HOME env vars so spawned agents inherit state store config.
-	for _, key := range []string{"RUSTIC_AI_STATE_MANAGER", "FORGE_HOME"} {
+	for _, key := range []string{"RUSTIC_AI_STATE_MANAGER", "RUSTIC_AI_STATE_MANAGER_CONFIG", "FORGE_HOME"} {
 		if val := os.Getenv(key); val != "" {
 			envMap[key] = val
 		}

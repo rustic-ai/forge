@@ -24,7 +24,7 @@ var (
 	serverManagerAPIBase          string
 	serverDataDir                 string
 	serverMaxFileUploadBytes      int64
-	serverDependencyConfig        string
+	serverImplementationsDir      string
 	serverSecretProviders         string
 	serverWithClient              bool
 	serverClientNodeID            string
@@ -59,7 +59,7 @@ func init() {
 	ServerCmd.Flags().StringVar(&serverManagerAPIBase, "manager-api-base-url", "", "Externally reachable Forge manager API base URL (e.g. http://forge.example.com:9090)")
 	ServerCmd.Flags().StringVar(&serverDataDir, "data-dir", "", "Base path for central file storage (default: <forge-home>/data)")
 	ServerCmd.Flags().Int64Var(&serverMaxFileUploadBytes, "max-file-upload-bytes", filesystem.DefaultMaxFileUploadBytes, "Maximum bytes per Guild or agent file upload")
-	ServerCmd.Flags().StringVar(&serverDependencyConfig, "dependency-config", forgepath.DefaultDependencyConfigPath, "Path to dependency map config")
+	ServerCmd.Flags().StringVar(&serverImplementationsDir, "implementations-dir", os.Getenv("FORGE_IMPLEMENTATIONS_DIR"), "folder of built-in dependency implementations (*.yaml) to store at start")
 	ServerCmd.Flags().StringVar(&serverSecretProviders, "secret-providers", "keychain", "Ordered runtime secret provider chain (keychain,env,dotenv,file); non-keychain providers are unsafe")
 	ServerCmd.Flags().BoolVar(&serverWithClient, "with-client", false, "Start an in-process Forge client/node")
 	ServerCmd.Flags().StringVar(&serverClientNodeID, "client-node-id", "", "Node ID for in-process client (default: hostname)")
@@ -75,7 +75,7 @@ func init() {
 	ServerCmd.Flags().StringVar(&serverEmbeddedNATSAddr, "embedded-nats-addr", "", "Bind address for embedded NATS (default: ephemeral port)")
 	ServerCmd.Flags().StringVar(&serverUVPython, "uv-python", "", `Python interpreter to pin uv/uvx to when spawning Python agents (e.g. "3.13" or ">=3.13,<3.14"); defaults to 3.13, the version rusticai-forge supports`)
 	ServerCmd.Flags().StringVar(&serverClientDependencyPrewarm, "client-dependency-prewarm", "off", `Dependency preparation mode for the in-process client ("off" or "guild")`)
-	ServerCmd.Flags().StringVar(&serverStateStore, "state-store", "", `State store backend: "diskcache" (default: in-memory)`)
+	ServerCmd.Flags().StringVar(&serverStateStore, "state-store", "", `State store backend for guilds that name none: "diskcache" (files under the Forge home) or "nats" (the NATS server, with --backend nats; entries expire 60 days after their last write); default: in-memory`)
 	ServerCmd.Flags().BoolVar(&serverTelemetryEnabled, "otel-enabled", false, "Enable OpenTelemetry export from Forge server")
 	ServerCmd.Flags().StringVar(&serverTelemetryMode, "otel-mode", "desktop_sqlite", `Telemetry backend mode: "desktop_sqlite" or "external_otlp"`)
 	ServerCmd.Flags().StringVar(&serverTelemetryEndpoint, "otel-endpoint", "", "OTLP/HTTP endpoint URL for external telemetry backend")
@@ -133,7 +133,7 @@ var ServerCmd = &cobra.Command{
 			ManagerAPIBaseURL:           serverManagerAPIBase,
 			DataDir:                     dataDir,
 			MaxFileUploadBytes:          serverMaxFileUploadBytes,
-			DependencyConfig:            serverDependencyConfig,
+			ImplementationsDir:          serverImplementationsDir,
 			SecretProviders:             serverSecretProviders,
 			WithClient:                  serverWithClient,
 			ClientNodeID:                serverClientNodeID,

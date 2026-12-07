@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/rustic-ai/forge/forge-go/control"
+	"github.com/rustic-ai/forge/forge-go/dependencies/deptest"
 	"github.com/rustic-ai/forge/forge-go/filesystem"
 	"github.com/rustic-ai/forge/forge-go/guild/store"
 	"github.com/rustic-ai/forge/forge-go/messaging"
@@ -48,7 +49,7 @@ func setupNATSTestServer(t *testing.T) (*Server, control.ControlPlane, superviso
 	dbStore, err := store.NewGormStore(store.DriverSQLite, dbPath)
 	require.NoError(t, err)
 	require.NoError(t, dbStore.RegisterAgent(&store.CatalogAgentEntry{
-		QualifiedClassName: "test.Agent",
+		QualifiedClassName: "rustic_ai.core.test.Agent",
 		AgentName:          "Test Agent",
 	}))
 
@@ -56,16 +57,16 @@ func setupNATSTestServer(t *testing.T) (*Server, control.ControlPlane, superviso
 	resolver := filesystem.NewFileSystemResolver(fsPath)
 	fileStore := filesystem.NewLocalFileStore(resolver)
 
-	require.NoError(t, os.MkdirAll("conf", 0755))
-	require.NoError(t, os.WriteFile("conf/agent-dependencies.yaml", []byte(fmt.Sprintf(`
+	deptest.Legacy(t, dbStore, fmt.Sprintf(`
 filesystem:
   class_name: rustic_ai.core.guild.agent_ext.depends.filesystem.filesystem.FileSystemResolver
+  provided_type: fsspec.implementations.dirfs.DirFileSystem
   properties:
     path_base: %s
     protocol: file
     storage_options:
       auto_mkdir: true
-`, fsPath)), 0644))
+`, fsPath), "org-1", "org-123", "org-nats-123")
 
 	srv := NewServer(dbStore, statusStore, controlPlane, msgBackend, fileStore, ":0")
 
@@ -94,7 +95,7 @@ func TestHandleCreateGuild_NATS(t *testing.T) {
 				{
 					ID:        "agent-1",
 					Name:      "Agent 1",
-					ClassName: "test.Agent",
+					ClassName: "rustic_ai.core.test.FileAgent",
 				},
 			},
 		},

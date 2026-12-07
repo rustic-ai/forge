@@ -12,6 +12,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/rustic-ai/forge/forge-go/app"
 	"github.com/rustic-ai/forge/forge-go/app/signing"
 )
 
@@ -215,5 +216,42 @@ func TestIdentityTokenFromStdin(t *testing.T) {
 	cmd, _ = testCommand("")
 	if _, err := sigstoreIDToken(cmd); err == nil {
 		t.Fatal("empty stdin accepted")
+	}
+}
+
+func TestPackStillReadsClassesWithoutLicences(t *testing.T) {
+	for _, flags := range [][2]bool{{false, false}, {true, false}, {false, true}, {true, true}} {
+		opts := packLockOptions(flags[0], flags[1])
+		if !opts.Introspect {
+			t.Fatalf("--no-licenses=%v --no-lock=%v skips reading the classes", flags[0], flags[1])
+		}
+		if want := !flags[0] && !flags[1]; opts.Licenses != want {
+			t.Fatalf("--no-licenses=%v --no-lock=%v: licences = %v", flags[0], flags[1], opts.Licenses)
+		}
+	}
+}
+
+func TestSchemaOneSourcesAndPackagesAreRefused(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "old")
+	if err := app.Init(dir, app.InitOptions{ID: "com.example.old", Name: "Old", Publisher: "Example"}); err != nil {
+		t.Fatal(err)
+	}
+	source := filepath.Join(dir, app.SourceManifestFile)
+	data, err := os.ReadFile(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), "schema: 2\n") {
+		t.Fatal("the template no longer says schema: 2")
+	}
+	if err := os.WriteFile(source, []byte(strings.Replace(string(data), "schema: 2\n", "schema: 1\n", 1)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FORGE_AGENT_REGISTRY", "")
+	for name, command := range map[string]*cobra.Command{"validate": appValidateCmd, "pack": appPackCmd} {
+		cmd, _ := testCommand("")
+		if err := command.RunE(cmd, []string{dir}); err == nil || !strings.Contains(err.Error(), "schema 1") {
+			t.Fatalf("%s: err = %v", name, err)
+		}
 	}
 }

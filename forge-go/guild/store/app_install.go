@@ -22,14 +22,6 @@ type AppInstall struct {
 	Source      string    `json:"source"`
 	InstalledAt time.Time `gorm:"autoCreateTime" json:"installed_at"`
 
-	// CreatedAgentClasses lists the catalog agent rows this install added, so
-	// uninstall removes only those.
-	CreatedAgentClasses JSONBStringList `gorm:"type:jsonb" json:"created_agent_classes"`
-	// ReplacedAgentEntries keeps the catalog agent rows this install
-	// replaced (an earlier version of the same app created them), so
-	// uninstalling it or rolling its install back puts them back.
-	ReplacedAgentEntries RawJSON `gorm:"type:jsonb" json:"-"`
-
 	// SignerType and SignerIdentity pin who signed this install; later
 	// versions of the app id are compared against them. Empty when unsigned.
 	SignerType     string `json:"signer_type,omitempty"`
@@ -45,6 +37,10 @@ type AppInstall struct {
 	StoreID       string `json:"store_id,omitempty"`
 	StoreURL      string `json:"store_url,omitempty"`
 	PackageSHA256 string `json:"package_sha256,omitempty"`
+
+	// ApprovedAccess records the agent access (runtime, packages, network
+	// and filesystem per class) approved when this version was installed.
+	ApprovedAccess RawJSON `gorm:"type:jsonb" json:"approved_access,omitempty"`
 }
 
 func (AppInstall) TableName() string {
@@ -63,6 +59,11 @@ type AppOrgBlueprint struct {
 	// the version from, when it came from one.
 	StoreID  string `json:"store_id,omitempty"`
 	StoreURL string `json:"store_url,omitempty"`
+	// ApprovedAccess records the agent access this organization approved
+	// when it installed the version, as AppInstall.ApprovedAccess does for
+	// the installing organization. An upgrade for this organization is
+	// compared with it.
+	ApprovedAccess RawJSON `gorm:"type:jsonb" json:"approved_access,omitempty"`
 }
 
 func (AppOrgBlueprint) TableName() string {
@@ -92,9 +93,10 @@ type AppStore interface {
 	GetAppInstall(appID, version string) (*AppInstall, error)
 	GetAppInstallForBlueprint(blueprintID string) (*AppInstall, error)
 	DeleteAppInstall(appID, version string) error
-	// UpdateAppInstallOwner moves an install's primary blueprint to another
-	// organization's (used when the owning organization uninstalls).
-	UpdateAppInstallOwner(appID, version, orgID, blueprintID string) error
+	// UpdateAppInstallOwner hands an install to another organization's
+	// blueprint, and the access it approved (used when the owning
+	// organization uninstalls).
+	UpdateAppInstallOwner(owner AppOrgBlueprint) error
 
 	CreateAppOrgBlueprint(row *AppOrgBlueprint) error
 	ListAppOrgBlueprints(appID, version string) ([]AppOrgBlueprint, error)
@@ -160,9 +162,9 @@ func (s *gormStore) GetAppInstallForBlueprint(blueprintID string) (*AppInstall, 
 	return s.GetAppInstall(row.AppID, row.Version)
 }
 
-func (s *gormStore) UpdateAppInstallOwner(appID, version, orgID, blueprintID string) error {
-	result := s.db.Model(&AppInstall{}).Where("app_id = ? AND version = ?", appID, version).
-		Updates(map[string]interface{}{"org_id": orgID, "blueprint_id": blueprintID})
+func (s *gormStore) UpdateAppInstallOwner(owner AppOrgBlueprint) error {
+	result := s.db.Model(&AppInstall{}).Where("app_id = ? AND version = ?", owner.AppID, owner.Version).
+		Updates(map[string]interface{}{"org_id": owner.OrgID, "blueprint_id": owner.BlueprintID, "approved_access": owner.ApprovedAccess})
 	if result.Error != nil {
 		return result.Error
 	}

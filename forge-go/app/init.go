@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"time"
 )
 
 //go:embed all:templates
@@ -70,7 +71,8 @@ func Init(dir string, opts InitOptions) error {
 	if !appIDPattern.MatchString(opts.ID) {
 		return fmt.Errorf("id %q must be reverse-DNS, such as com.example.my-app", opts.ID)
 	}
-	replacer := strings.NewReplacer("__APP_ID__", opts.ID, "__APP_NAME__", opts.Name, "__PUBLISHER__", opts.Publisher)
+	replacer := strings.NewReplacer("__APP_ID__", opts.ID, "__APP_NAME__", opts.Name, "__PUBLISHER__", opts.Publisher,
+		"__CREATED__", time.Now().UTC().Format(DateLayout))
 	return fs.WalkDir(templates, base, func(name string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err

@@ -190,6 +190,8 @@ func (h *ControlQueueHandler) handlePrepareRuntime(ctx context.Context, req *pro
 		cached = h.dependencyPrewarmer.PythonPrepared()
 		err = h.dependencyPrewarmer.PreparePython(ctx)
 	case protocol.PrepareRuntimeAgentEnvironment:
+		// The organization's overrides for its app apply, no other's.
+		req.AgentSpec.SetAppOrg(req.OrganizationID)
 		entry, lookupErr := h.registry.LookupFor(req.AgentSpec.ClassName, req.AgentSpec.App())
 		if lookupErr != nil {
 			err = lookupErr
@@ -368,34 +370,7 @@ func (h *ControlQueueHandler) handleSpawn(ctx context.Context, req *protocol.Spa
 	// into an empty list (among other defaulting) so core validation accepts it.
 	guildSpec.Normalize()
 
-	// AgentSpec.ForgeExtraDeps is a Forge extension that rustic-ai core's AgentSpec does not
-	// model, so it is stripped when the Python guild manager re-serializes the spec to build
-	// this spawn request. The guild store is the authoritative copy; re-attach from there.
-	if len(req.AgentSpec.ForgeExtraDeps) == 0 || req.AgentSpec.ForgeLock == nil || req.AgentSpec.ForgeApp == nil {
-		for i := range guildSpec.Agents {
-			if guildSpec.Agents[i].ID != req.AgentSpec.ID {
-				continue
-			}
-			if deps := guildSpec.Agents[i].ForgeExtraDeps; len(deps) > 0 && len(req.AgentSpec.ForgeExtraDeps) == 0 {
-				req.AgentSpec.ForgeExtraDeps = deps
-				slog.Debug("handleSpawn: restored forge_extra_deps from guild spec",
-					"agent_id", req.AgentSpec.ID, "guild", req.GuildID, "deps", deps)
-			}
-			// ForgeLock is a Forge extension too, stripped the same way.
-			if lock := guildSpec.Agents[i].ForgeLock; lock != nil && req.AgentSpec.ForgeLock == nil {
-				copied := *lock
-				req.AgentSpec.ForgeLock = &copied
-				slog.Debug("handleSpawn: restored forge_lock from guild spec",
-					"agent_id", req.AgentSpec.ID, "guild", req.GuildID, "lock", lock.File)
-			}
-			// ForgeApp pins the agent to its app version; stripped the same way.
-			if ref := guildSpec.Agents[i].ForgeApp; ref != nil && req.AgentSpec.ForgeApp == nil {
-				copied := *ref
-				req.AgentSpec.ForgeApp = &copied
-			}
-			break
-		}
-	}
+	restoreForgeFields(&req.AgentSpec, guildSpec, req.GuildID)
 
 	if req.MessagingConfig != nil {
 		if guildSpec.Properties == nil {
@@ -409,6 +384,14 @@ func (h *ControlQueueHandler) handleSpawn(ctx context.Context, req *protocol.Spa
 	}
 
 	orgID := h.resolveOrganizationForSpawn(req, guildOrgID)
+	// Every lookup of the agent's class from here (this handler's and the
+	// supervisor's) sees the overrides of the organization whose chat runs
+	// it: the stored guild's, else the spawn's.
+	appOrg := guildOrgID
+	if appOrg == "" {
+		appOrg = orgID
+	}
+	req.AgentSpec.SetAppOrg(appOrg)
 	sup := h.supervisorForOrganization(orgID)
 	if sup == nil {
 		h.reportLaunchFailure(ctx, req, launchevents.ReasonSandboxUnavailable, nil, "spawn rejected because no supervisor is available", "no_supervisor_available",
@@ -462,7 +445,7 @@ func (h *ControlQueueHandler) handleSpawn(ctx context.Context, req *protocol.Spa
 		prepareErr := h.dependencyPrewarmer.PreparePython(ctx)
 		if prepareErr == nil {
 			if req.AgentSpec.ID == req.GuildID+"#manager_agent" {
-				prepareErr = h.dependencyPrewarmer.PrepareGuild(ctx, metadata, entry, req.AgentSpec.ForgeExtraDeps, h.withoutContainerLockedAgents(sup, guildSpec))
+				prepareErr = h.dependencyPrewarmer.PrepareGuild(ctx, metadata, entry, req.AgentSpec.ForgeExtraDeps, h.withoutContainerLockedAgents(sup, guildSpec, appOrg))
 			} else {
 				prepareErr = h.dependencyPrewarmer.PrepareLocked(ctx, metadata, entry, &req.AgentSpec)
 			}
@@ -737,7 +720,7 @@ func extractGuildSpec(props map[string]interface{}) *protocol.GuildSpec {
 // withoutContainerLockedAgents returns spec without the locked agents that
 // run in a container under sup, so guild preparation doesn't build host
 // environments for them.
-func (h *ControlQueueHandler) withoutContainerLockedAgents(sup supervisor.AgentSupervisor, spec *protocol.GuildSpec) *protocol.GuildSpec {
+func (h *ControlQueueHandler) withoutContainerLockedAgents(sup supervisor.AgentSupervisor, spec *protocol.GuildSpec, orgID string) *protocol.GuildSpec {
 	if sup == nil || spec == nil {
 		return spec
 	}
@@ -745,7 +728,7 @@ func (h *ControlQueueHandler) withoutContainerLockedAgents(sup supervisor.AgentS
 	filtered.Agents = make([]protocol.AgentSpec, 0, len(spec.Agents))
 	for _, agent := range spec.Agents {
 		if agent.ForgeLock != nil {
-			if entry, err := h.registry.LookupFor(agent.ClassName, agent.App()); err == nil && supervisor.RunsInContainer(sup, entry) {
+			if entry, err := h.registry.LookupFor(agent.ClassName, agent.AppFor(orgID)); err == nil && supervisor.RunsInContainer(sup, entry) {
 				continue
 			}
 		}
@@ -773,5 +756,40 @@ func (h *ControlQueueHandler) recordLockedEnvironment(ctx context.Context, req *
 	}
 	if err := records.WriteEnvironment(ctx, req.GuildID, req.AgentSpec.ID, record); err != nil {
 		slog.Warn("handleSpawn: failed to record locked environment", "agent_id", req.AgentSpec.ID, "error", err)
+	}
+}
+
+// restoreForgeFields gives a spawned agent what Forge stored for it: its app
+// version, its lock and its dependency bindings. rustic-ai core's AgentSpec
+// doesn't model Forge's extensions, so the Python guild manager drops them
+// when it re-serializes the spec, and the bindings Forge resolved for an
+// agent are Forge's, not the caller's. Extra dependencies are restored only
+// when the spawn carries none. guildSpec is the stored guild; an agent it
+// doesn't hold is left as it is.
+func restoreForgeFields(agent *protocol.AgentSpec, guildSpec *protocol.GuildSpec, guildID string) {
+	for i := range guildSpec.Agents {
+		stored := &guildSpec.Agents[i]
+		if stored.ID != agent.ID {
+			continue
+		}
+		if len(agent.ForgeExtraDeps) == 0 && len(stored.ForgeExtraDeps) > 0 {
+			agent.ForgeExtraDeps = append([]string(nil), stored.ForgeExtraDeps...)
+		}
+		if stored.ForgeLock != nil {
+			copied := *stored.ForgeLock
+			agent.ForgeLock = &copied
+		}
+		if stored.ForgeApp != nil {
+			copied := *stored.ForgeApp
+			agent.ForgeApp = &copied
+		}
+		if len(stored.DependencyMap) > 0 {
+			agent.DependencyMap = make(map[string]protocol.DependencySpec, len(stored.DependencyMap))
+			for key, dep := range stored.DependencyMap {
+				agent.DependencyMap[key] = dep
+			}
+		}
+		slog.Debug("handleSpawn: restored Forge's fields from the stored agent", "agent_id", agent.ID, "guild", guildID)
+		return
 	}
 }

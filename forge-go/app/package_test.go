@@ -3,10 +3,13 @@ package app
 import (
 	"archive/zip"
 	"bytes"
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/rustic-ai/forge/forge-go/registry"
 )
@@ -33,6 +36,8 @@ func buildTemplate(t *testing.T, dir string) *Package {
 }
 
 func TestTemplateBuildsAndPacksDeterministically(t *testing.T) {
+	// The update time is the build's; SOURCE_DATE_EPOCH fixes it.
+	t.Setenv(SourceDateEpoch, "1900000000")
 	dir := initTemplate(t)
 	first, err := buildTemplate(t, dir).Pack()
 	if err != nil {
@@ -52,6 +57,12 @@ func TestTemplateBuildsAndPacksDeterministically(t *testing.T) {
 	}
 	if pkg.Manifest.ID != "com.example.starter" || pkg.Manifest.Listing.Name != "Starter" {
 		t.Fatalf("unexpected manifest: %+v", pkg.Manifest)
+	}
+	if pkg.Manifest.UpdatedAt == nil || pkg.Manifest.UpdatedAt.Unix() != 1900000000 {
+		t.Fatalf("updated_at = %v, want SOURCE_DATE_EPOCH", pkg.Manifest.UpdatedAt)
+	}
+	if pkg.Manifest.Created == nil || pkg.Manifest.Created.String() != time.Now().UTC().Format(DateLayout) {
+		t.Fatalf("created = %v, want the day the template was made", pkg.Manifest.Created)
 	}
 	if !strings.HasPrefix(pkg.Blueprint.Icon, "data:image/svg+xml;base64,") {
 		t.Fatalf("icon is not a data URI: %.40s", pkg.Blueprint.Icon)
@@ -198,26 +209,84 @@ func TestReadDirMatchesPackage(t *testing.T) {
 	}
 }
 
-func TestCheckFindsConflictsAndLiteralSecrets(t *testing.T) {
+func TestCheckAppliesSchemaTwoRules(t *testing.T) {
 	manifest := Manifest{Schema: SchemaVersion, ID: "com.example.check", Version: "1.0.0", Listing: Listing{Name: "Check"}}
 	blueprint := BlueprintDoc{Name: "Check", Spec: map[string]interface{}{
-		"agents": []interface{}{map[string]interface{}{"class_name": "x.Agent"}},
+		"dependency_map": map[string]interface{}{"llm": map[string]interface{}{"class_name": "r.Resolver"}},
+		"agents": []interface{}{
+			map[string]interface{}{"name": "Mine", "class_name": "x.Agent"},
+			map[string]interface{}{"name": "Missing", "class_name": "x.Missing"},
+			map[string]interface{}{"name": "Proxy", "class_name": "rustic_ai.core.agents.utils.user_proxy_agent.UserProxyAgent"},
+		},
 	}}
 	pkg, err := NewPackage(manifest, blueprint, map[string][]byte{
-		RegistryFile: []byte("entries:\n  - id: A\n    class_name: x.Agent\n    runtime: uvx\n    package: mine\n"),
-		ProfilesFile: []byte("llm_x:\n  class_name: r.Resolver\n  provided_type: r.LLM\n  properties:\n    api_key: sk-abcdefghijklmnopqrstuvwxyz\n"),
+		RegistryFile: []byte(`entries:
+  - id: A
+    class_name: x.Agent
+    runtime: uvx
+    package: mine
+    with_dependencies: [example-resolver==1.0.0, rusticai-core]
+    needs:
+      - {key: llm, type: r.LLM, scopes: [agent]}
+  - id: P
+    class_name: rustic_ai.forge.agents.Replaced
+    runtime: uvx
+    package: theirs
+  - id: S
+    class_name: x.Search
+    runtime: uvx
+    package: example-resolver==1.0.0
+`),
+		ProfilesFile: []byte("llm_x:\n  class_name: r.Resolver\n  provided_type: r.LLM\n"),
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	host, _ := LoadHost("")
-	host.Registry = map[string]registry.AgentRegistryEntry{"x.Agent": {ID: "A", ClassName: "x.Agent", Runtime: "uvx", Package: "theirs"}}
-	report := Check(pkg, host)
-	if len(report.Conflicts) != 1 || report.Conflicts[0].Name != "x.Agent" {
-		t.Fatalf("expected an agent conflict: %+v", report.Conflicts)
+	host := &Host{
+		Registry: map[string]registry.AgentRegistryEntry{
+			"x.Agent": {ID: "A", ClassName: "x.Agent", Runtime: "uvx", Package: "theirs"},
+			"rustic_ai.core.agents.utils.user_proxy_agent.UserProxyAgent": {ID: "U", ClassName: "rustic_ai.core.agents.utils.user_proxy_agent.UserProxyAgent", Runtime: "uvx", Package: "rusticai-core"},
+		},
+		Resolvers: map[string][]HostResolver{"example-resolver": {{ID: "com.example.chat-resolver", ProvidedType: "r.LLM"}}},
 	}
-	if len(report.Errors) == 0 || !strings.Contains(strings.Join(report.Errors, " "), "api_key") {
-		t.Fatalf("expected a literal secret error: %+v", report.Errors)
+	report := Check(pkg, host)
+	// An app's own class may differ from a host entry; a platform class may not be replaced.
+	if len(report.Conflicts) != 1 || report.Conflicts[0].Name != "rustic_ai.forge.agents.Replaced" {
+		t.Fatalf("conflicts = %+v", report.Conflicts)
+	}
+	errors := strings.Join(report.Errors, "\n")
+	for _, want := range []string{
+		"rusticai-core, a platform package",
+		"profiles.yaml is no longer packaged",
+		"the blueprint binds dependencies",
+		"agent class x.Missing has no entry",
+		"x.Agent lists example-resolver in with_dependencies, the package of dependency implementation com.example.chat-resolver, which provides r.LLM that it needs",
+	} {
+		if !strings.Contains(errors, want) {
+			t.Errorf("errors miss %q:\n%s", want, errors)
+		}
+	}
+	if strings.Contains(errors, "x.Search") {
+		t.Errorf("an agent whose own package holds a resolver is fine:\n%s", errors)
+	}
+	if strings.Contains(errors, "UserProxyAgent") {
+		t.Errorf("a platform class from the host registry is fine:\n%s", errors)
+	}
+}
+
+func TestResolverPackageIsRefusedOnlyForANeedItProvides(t *testing.T) {
+	resolvers := map[string][]HostResolver{"example-analyst": {{ID: "com.example.analyst", ProvidedType: "p.DataAnalyzer"}}}
+	entry := registry.AgentRegistryEntry{ClassName: "x.ReAct", Package: "x-react", WithDependencies: []string{"example-analyst==1.0.0"}}
+
+	// Its plugins import the package; it needs no data analyzer.
+	problems, notes := entryPackageProblems(entry, []string{"r.LLM"}, resolvers)
+	if len(problems) != 0 || len(notes) != 1 || !strings.Contains(notes[0], "com.example.analyst") {
+		t.Fatalf("problems = %v, notes = %v", problems, notes)
+	}
+	// Needing the type it provides, the app would bring its own resolver.
+	problems, _ = entryPackageProblems(entry, []string{"r.LLM", "p.DataAnalyzer"}, resolvers)
+	if len(problems) != 1 || !strings.Contains(problems[0], "provides p.DataAnalyzer") {
+		t.Fatalf("problems = %v", problems)
 	}
 }
 
@@ -231,5 +300,87 @@ func TestVersionsAndRanges(t *testing.T) {
 	}
 	if CompareVersions("1.0.0-alpha", "1.0.0") >= 0 || CompareVersions("1.10.0", "1.9.0") <= 0 {
 		t.Error("CompareVersions orders wrongly")
+	}
+}
+
+func TestSchemaOnePackagesAreRefused(t *testing.T) {
+	data, err := buildTemplate(t, initTemplate(t)).Pack()
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := rezip(t, data, func(name string, content []byte) (string, []byte) {
+		if name == ManifestFile {
+			return name, bytes.Replace(content, []byte(`"schema": 2`), []byte(`"schema": 1`), 1)
+		}
+		return name, content
+	})
+	if bytes.Equal(old, data) {
+		t.Fatal("the manifest wasn't rewritten")
+	}
+	// Reading a package, as inspect, install and store export do.
+	if _, err := Read(old); err == nil || !strings.Contains(err.Error(), "schema 1") {
+		t.Fatalf("Read: err = %v", err)
+	}
+	// Reading an unpacked one, as the checks of an installed app do.
+	dir := t.TempDir()
+	reader, err := zip.NewReader(bytes.NewReader(old), int64(len(old)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range reader.File {
+		rc, _ := file.Open()
+		var content bytes.Buffer
+		_, _ = content.ReadFrom(rc)
+		_ = rc.Close()
+		target := filepath.Join(dir, filepath.FromSlash(file.Name))
+		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(target, content.Bytes(), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := ReadDir(dir); err == nil || !strings.Contains(err.Error(), "schema 1") {
+		t.Fatalf("ReadDir: err = %v", err)
+	}
+}
+
+func TestCreatedReadsADateAndRefusesTimesOfDay(t *testing.T) {
+	for _, raw := range []string{`"2026-03-10"`, `"2026-03-10T00:00:00Z"`} {
+		var d Date
+		if err := json.Unmarshal([]byte(raw), &d); err != nil || d.String() != "2026-03-10" {
+			t.Fatalf("%s: %v, %v", raw, d, err)
+		}
+		out, _ := json.Marshal(d)
+		if string(out) != `"2026-03-10"` {
+			t.Fatalf("%s written as %s", raw, out)
+		}
+	}
+	for _, raw := range []string{`"2026-03-10T09:30:00Z"`, `"March 10"`, `20260310`} {
+		var d Date
+		if err := json.Unmarshal([]byte(raw), &d); err == nil {
+			t.Fatalf("%s was read as %v", raw, d)
+		}
+	}
+}
+
+func TestBuildRefusesACreationDateAfterTheBuild(t *testing.T) {
+	t.Setenv(SourceDateEpoch, "1767225600") // 2026-01-01
+	dir := initTemplate(t)
+	path := filepath.Join(dir, SourceManifestFile)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	created := regexp.MustCompile(`(?m)^created: .*$`)
+	if err := os.WriteFile(path, created.ReplaceAll(data, []byte("created: 2026-03-10")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := Build(dir, nil); err == nil || !strings.Contains(err.Error(), "is after the time of this build") {
+		t.Fatalf("err = %v", err)
+	}
+	t.Setenv(SourceDateEpoch, "not a number")
+	if _, _, err := Build(dir, nil); err == nil || !strings.Contains(err.Error(), SourceDateEpoch) {
+		t.Fatalf("err = %v", err)
 	}
 }

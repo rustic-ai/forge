@@ -44,7 +44,7 @@ func TestStartClient_ConsumesNodeQueueAndLaunches(t *testing.T) {
 	regYaml := `
 entries:
   - id: TestAgent
-    class_name: "test.Agent"
+    class_name: "rustic_ai.core.test.Agent"
     runtime: binary
     executable: "/bin/echo"
 `
@@ -79,7 +79,7 @@ entries:
 		GuildID:   "guild-client-test",
 		AgentSpec: protocol.AgentSpec{
 			ID:        "agent-client-test",
-			ClassName: "test.Agent",
+			ClassName: "rustic_ai.core.test.Agent",
 		},
 	}
 	wrapper := map[string]interface{}{
@@ -167,7 +167,7 @@ func TestStartClient_ReRegistersWhenHeartbeatNodeMissing(t *testing.T) {
 	regYaml := `
 entries:
   - id: TestAgent
-    class_name: "test.Agent"
+    class_name: "rustic_ai.core.test.Agent"
     runtime: binary
     executable: "/bin/echo"
 `
@@ -231,7 +231,7 @@ func TestStartClient_DeregistersNodeOnShutdown(t *testing.T) {
 	regYaml := `
 entries:
   - id: TestAgent
-    class_name: "test.Agent"
+    class_name: "rustic_ai.core.test.Agent"
     runtime: binary
     executable: "/bin/echo"
 `

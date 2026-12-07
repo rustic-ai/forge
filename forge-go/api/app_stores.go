@@ -69,9 +69,11 @@ type AppStoreRef struct {
 
 // StoreAppVersion is one version of an app in a store.
 type StoreAppVersion struct {
-	Version      string                    `json:"version"`
-	Size         int64                     `json:"size"`
-	ReleasedAt   *time.Time                `json:"released_at,omitempty"`
+	Version    string     `json:"version"`
+	Size       int64      `json:"size"`
+	ReleasedAt *time.Time `json:"released_at,omitempty"`
+	// UpdatedAt is when the version was packed.
+	UpdatedAt    *time.Time                `json:"updated_at,omitempty"`
 	ReleaseNotes string                    `json:"release_notes,omitempty"`
 	Requires     *appstore.CatalogRequires `json:"requires,omitempty"`
 	SignedBy     []appstore.CatalogSigner  `json:"signed_by"`
@@ -85,8 +87,12 @@ type StoreAppListing struct {
 	Store     AppStoreRef `json:"store"`
 	Publisher string      `json:"publisher,omitempty"`
 	// Page is the app's page on the store's website.
-	Page     string            `json:"page,omitempty"`
-	Versions []StoreAppVersion `json:"versions"`
+	Page string `json:"page,omitempty"`
+	// Created is the day the app was first made (2026-03-10); UpdatedAt is
+	// when the store's newest version was packed.
+	Created   string            `json:"created,omitempty"`
+	UpdatedAt *time.Time        `json:"updated_at,omitempty"`
+	Versions  []StoreAppVersion `json:"versions"`
 	// Newest is the newest version this Forge can install, if any.
 	Newest string `json:"newest,omitempty"`
 }
@@ -97,7 +103,10 @@ type StoreApp struct {
 	// Listing comes from the store with the newest version. Icon is a Forge
 	// URL that proxies the store's icon.
 	Listing appstore.CatalogListing `json:"listing"`
-	Stores  []StoreAppListing       `json:"stores"`
+	// Created and UpdatedAt come from the same store as Listing.
+	Created   string            `json:"created,omitempty"`
+	UpdatedAt *time.Time        `json:"updated_at,omitempty"`
+	Stores    []StoreAppListing `json:"stores"`
 	// Newest is the newest installable version across stores and the store
 	// that offers it.
 	Newest      string `json:"newest,omitempty"`
@@ -118,6 +127,9 @@ type addAppStoreRequest struct {
 type storeInstallRequest struct {
 	UserID         string `json:"user_id"`
 	OrganizationID string `json:"organization_id"`
+	// ApproveAccess approves the agent access an upgrade asks for beyond
+	// what was approved for the installed version.
+	ApproveAccess bool `json:"approve_access,omitempty"`
 }
 
 // appStoreService holds what store routes share: the fetch client and
@@ -288,8 +300,14 @@ func storeHost(raw string) string {
 	return raw
 }
 
+// firstFetchWait is how long the request that adds an organization's
+// default stores waits for their first fetch. Without it the first listing
+// is empty: Studio's first run shows "no apps" and never asks again.
+const firstFetchWait = 10 * time.Second
+
 // ensureDefaultStores adds the default stores an organization has no row
-// for (removed rows count) and fetches them in the background.
+// for (removed rows count) and fetches them, waiting up to firstFetchWait
+// for those it added; a slower fetch finishes in the background.
 func (s *Server) ensureDefaultStores(orgID string) {
 	defaults := s.appStores().defaults
 	if len(defaults) == 0 {
@@ -304,6 +322,15 @@ func (s *Server) ensureDefaultStores(orgID string) {
 	for _, row := range rows {
 		have[row.URL] = true
 	}
+	var fetches sync.WaitGroup
+	defer func() {
+		done := make(chan struct{})
+		go func() { fetches.Wait(); close(done) }()
+		select {
+		case <-done:
+		case <-time.After(firstFetchWait):
+		}
+	}()
 	for _, storeURL := range defaults {
 		if have[storeURL] {
 			continue
@@ -315,7 +342,9 @@ func (s *Server) ensureDefaultStores(orgID string) {
 			}
 			continue
 		}
+		fetches.Add(1)
 		go func(source store.AppStoreSource) {
+			defer fetches.Done()
 			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 			defer cancel()
 			if err := s.fetchAppStore(ctx, source); err != nil {
@@ -337,19 +366,6 @@ func (s *Server) orgStores(orgID string) ([]parsedStore, error) {
 		stores = append(stores, parseStore(row))
 	}
 	return stores, nil
-}
-
-// storeOrgID is the organization a store request is for: the query's (or
-// body's) organization_id, else the local identity's.
-func (s *Server) storeOrgID(r *http.Request, fromBody string) string {
-	orgID := strings.TrimSpace(r.URL.Query().Get("organization_id"))
-	if orgID == "" {
-		orgID = strings.TrimSpace(fromBody)
-	}
-	if orgID == "" && s.localUI != nil {
-		orgID = s.localUI.org.ID
-	}
-	return orgID
 }
 
 func (s *Server) storeUserID(r *http.Request, fromBody string) string {
@@ -376,9 +392,8 @@ func decodeOptionalJSON(r *http.Request, out interface{}) error {
 
 func (s *Server) handleListAppStores() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		orgID := s.storeOrgID(r, "")
-		if orgID == "" {
-			ReplyError(w, http.StatusUnprocessableEntity, "organization_id is required")
+		orgID, orgOK := s.requestOrg(w, r, "")
+		if !orgOK {
 			return
 		}
 		stores, err := s.orgStores(orgID)
@@ -401,9 +416,8 @@ func (s *Server) handleAddAppStore() http.HandlerFunc {
 			ReplyError(w, http.StatusUnprocessableEntity, "invalid json: "+err.Error())
 			return
 		}
-		orgID := s.storeOrgID(r, req.OrganizationID)
-		if orgID == "" {
-			ReplyError(w, http.StatusUnprocessableEntity, "organization_id is required")
+		orgID, orgOK := s.requestOrg(w, r, req.OrganizationID)
+		if !orgOK {
 			return
 		}
 		storeURL, err := appstore.NormalizeStoreURL(req.URL)
@@ -469,9 +483,8 @@ func (s *Server) handleAddAppStore() http.HandlerFunc {
 
 func (s *Server) handleRemoveAppStore() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		orgID := s.storeOrgID(r, "")
-		if orgID == "" {
-			ReplyError(w, http.StatusUnprocessableEntity, "organization_id is required")
+		orgID, orgOK := s.requestOrg(w, r, "")
+		if !orgOK {
 			return
 		}
 		if err := s.store.RemoveAppStoreSource(orgID, r.PathValue("store_id")); err != nil {
@@ -488,7 +501,10 @@ func (s *Server) handleRemoveAppStore() http.HandlerFunc {
 
 func (s *Server) handleRefreshAppStore() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		orgID := s.storeOrgID(r, "")
+		orgID, orgOK := s.requestOrg(w, r, "")
+		if !orgOK {
+			return
+		}
 		source, ok := s.requestStore(w, r, orgID)
 		if !ok {
 			return
@@ -533,7 +549,7 @@ func storeVersions(entry appstore.CatalogApp) []StoreAppVersion {
 			signedBy = []appstore.CatalogSigner{}
 		}
 		versions = append(versions, StoreAppVersion{
-			Version: v.Version, Size: v.Size, ReleasedAt: v.ReleasedAt, ReleaseNotes: v.ReleaseNotes,
+			Version: v.Version, Size: v.Size, ReleasedAt: v.ReleasedAt, UpdatedAt: v.UpdatedAt, ReleaseNotes: v.ReleaseNotes,
 			Requires: v.Requires, SignedBy: signedBy, Yanked: v.Yanked, Compatible: err == nil && compatible,
 		})
 	}
@@ -586,9 +602,8 @@ func yankedReason(stores []parsedStore, appID, appVersion, storeID string) *stri
 
 func (s *Server) handleListStoreApps() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		orgID := s.storeOrgID(r, "")
-		if orgID == "" {
-			ReplyError(w, http.StatusUnprocessableEntity, "organization_id is required")
+		orgID, orgOK := s.requestOrg(w, r, "")
+		if !orgOK {
 			return
 		}
 		stores, err := s.orgStores(orgID)
@@ -614,7 +629,8 @@ func (s *Server) handleListStoreApps() http.HandlerFunc {
 					apps[entry.ID] = item
 					order = append(order, entry.ID)
 				}
-				listing := StoreAppListing{Store: parsed.ref(), Publisher: entry.Publisher, Page: entry.Page, Versions: storeVersions(entry)}
+				listing := StoreAppListing{Store: parsed.ref(), Publisher: entry.Publisher, Page: entry.Page,
+					Created: entry.Created, UpdatedAt: entry.UpdatedAt, Versions: storeVersions(entry)}
 				newest := entry.Newest(version.Version)
 				if newest != nil {
 					listing.Newest = newest.Version
@@ -623,6 +639,7 @@ func (s *Server) handleListStoreApps() http.HandlerFunc {
 				// version (the first store when none is installable).
 				if item.Listing.Name == "" || (newest != nil && (item.Newest == "" || app.CompareVersions(newest.Version, item.Newest) > 0)) {
 					item.Listing = entry.Listing
+					item.Created, item.UpdatedAt = entry.Created, entry.UpdatedAt
 					if entry.Listing.Icon != "" {
 						item.Listing.Icon = storeIconPath(parsed.source.ID, entry.ID)
 					}
@@ -656,13 +673,69 @@ func (s *Server) handleListStoreApps() http.HandlerFunc {
 	}
 }
 
+// StoreDependency is a dependency implementation version a store offers.
+type StoreDependency struct {
+	Store        AppStoreRef              `json:"store"`
+	ID           string                   `json:"id"`
+	Version      string                   `json:"version"`
+	ProvidedType string                   `json:"provided_type"`
+	DisplayName  string                   `json:"display_name,omitempty"`
+	Description  string                   `json:"description,omitempty"`
+	Publisher    string                   `json:"publisher,omitempty"`
+	SignedBy     []appstore.CatalogSigner `json:"signed_by"`
+	// Added is true when this version is already stored.
+	Added bool `json:"added"`
+}
+
+func (s *Server) handleListStoreDependencies() http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		orgID, orgOK := s.requestOrg(w, r, "")
+		if !orgOK {
+			return
+		}
+		stores, err := s.orgStores(orgID)
+		if err != nil {
+			ReplyError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		resp := []StoreDependency{}
+		for _, parsed := range stores {
+			if parsed.catalog == nil {
+				continue
+			}
+			for _, dep := range parsed.catalog.DependencyReleases() {
+				signedBy := dep.SignedBy
+				if signedBy == nil {
+					signedBy = []appstore.CatalogSigner{}
+				}
+				_, err := s.store.GetOrgDependencyImplementation(orgID, dep.ID, dep.Version)
+				resp = append(resp, StoreDependency{
+					Store: parsed.ref(), ID: dep.ID, Version: dep.Version, ProvidedType: dep.ProvidedType,
+					DisplayName: dep.DisplayName, Description: dep.Description, Publisher: dep.Publisher,
+					SignedBy: signedBy, Added: err == nil,
+				})
+			}
+		}
+		sort.SliceStable(resp, func(i, j int) bool {
+			if resp[i].ID != resp[j].ID {
+				return resp[i].ID < resp[j].ID
+			}
+			return app.CompareVersions(resp[i].Version, resp[j].Version) > 0
+		})
+		ReplyJSON(w, http.StatusOK, resp)
+	}
+}
+
 func iconCacheDir() string {
 	return forgepath.Resolve(filepath.Join("app-store-cache", "icons"))
 }
 
 func (s *Server) handleStoreAppIcon() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		orgID := s.storeOrgID(r, "")
+		orgID, orgOK := s.requestOrg(w, r, "")
+		if !orgOK {
+			return
+		}
 		source, ok := s.requestStore(w, r, orgID)
 		if !ok {
 			return
@@ -782,7 +855,10 @@ func (s *Server) handleInspectStoreApp() http.HandlerFunc {
 			ReplyError(w, http.StatusUnprocessableEntity, "invalid json: "+err.Error())
 			return
 		}
-		orgID := s.storeOrgID(r, req.OrganizationID)
+		orgID, orgOK := s.requestOrg(w, r, req.OrganizationID)
+		if !orgOK {
+			return
+		}
 		pkg, _, entry, ok := s.storePackage(w, r, orgID)
 		if !ok {
 			return
@@ -807,7 +883,10 @@ func (s *Server) handleInstallStoreApp() http.HandlerFunc {
 			ReplyError(w, http.StatusUnprocessableEntity, "invalid json: "+err.Error())
 			return
 		}
-		orgID := s.storeOrgID(r, req.OrganizationID)
+		orgID, orgOK := s.requestOrg(w, r, req.OrganizationID)
+		if !orgOK {
+			return
+		}
 		pkg, source, entry, ok := s.storePackage(w, r, orgID)
 		if !ok {
 			return
@@ -817,7 +896,7 @@ func (s *Server) handleInstallStoreApp() http.HandlerFunc {
 			return
 		}
 		status, body := s.installPackage(r.Context(), pkg, installRequest{
-			userID: s.storeUserID(r, req.UserID), orgID: orgID, source: appSourceStore,
+			userID: s.storeUserID(r, req.UserID), orgID: orgID, source: appSourceStore, approveAccess: req.ApproveAccess,
 			origin: &storeOrigin{StoreID: source.ID, StoreURL: source.URL, SHA256: entry.SHA256},
 		})
 		ReplyJSON(w, status, body)
@@ -828,6 +907,7 @@ func (s *Server) registerAppStoreRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /catalog/app-stores", s.handleListAppStores())
 	mux.HandleFunc("POST /catalog/app-stores", sameSiteOnly(s.handleAddAppStore()))
 	mux.HandleFunc("GET /catalog/app-stores/apps", s.handleListStoreApps())
+	mux.HandleFunc("GET /catalog/app-stores/dependencies", s.handleListStoreDependencies())
 	mux.HandleFunc("DELETE /catalog/app-stores/{store_id}", sameSiteOnly(s.handleRemoveAppStore()))
 	mux.HandleFunc("POST /catalog/app-stores/{store_id}/refresh", sameSiteOnly(s.handleRefreshAppStore()))
 	mux.HandleFunc("GET /catalog/app-stores/{store_id}/apps/{app_id}/icon", s.handleStoreAppIcon())

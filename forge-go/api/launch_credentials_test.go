@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/rustic-ai/forge/forge-go/dependencies/deptest"
 	"github.com/rustic-ai/forge/forge-go/guild/store"
 	"github.com/rustic-ai/forge/forge-go/launchevents"
 	"github.com/rustic-ai/forge/forge-go/protocol"
@@ -45,7 +46,7 @@ func newCredentialFixture(t *testing.T) *credentialFixture {
 	registryPath := filepath.Join(dir, "registry.yaml")
 	require.NoError(t, os.WriteFile(registryPath, []byte(`entries:
   - id: SERPAgent
-    class_name: test.SERPAgent
+    class_name: rustic_ai.core.test.SERPAgent
     runtime: binary
     executable: serp-agent
     requirements:
@@ -54,13 +55,12 @@ func newCredentialFixture(t *testing.T) *credentialFixture {
           env: SERP_API_KEY
           label: SERP API Key
   - id: Plain
-    class_name: test.Plain
+    class_name: rustic_ai.core.test.Plain
     runtime: binary
     executable: plain-agent
 `), 0o600))
 	reg, err := registry.Load(registryPath, nil)
 	require.NoError(t, err)
-	dependencyPath := filepath.Join(dir, "dependencies.yaml")
 	profile := func(key, name, requirements string) string {
 		return key + `:
   class_name: example.LLMResolver
@@ -85,8 +85,7 @@ func newCredentialFixture(t *testing.T) *credentialFixture {
         label: Hosted API Key
         optional: true
 `) + profile("local", "Local Model", "")
-	require.NoError(t, os.WriteFile(dependencyPath, []byte(config), 0o600))
-	t.Setenv("FORGE_DEPENDENCY_CONFIG", dependencyPath)
+	deptest.Legacy(t, db, config, "org-1")
 
 	secretStore := secrets.NewInMemorySecretStore()
 	srv.credentialRegistry = reg
@@ -107,7 +106,7 @@ func (f *credentialFixture) createCredentialGuild(t *testing.T, guildID string, 
 		ID: guildID, Name: "Credential Guild", Description: "test", OrganizationID: "org-1", CreatedBy: "user-1",
 		BackendConfig: store.JSONB{}, DependencyMap: store.JSONB{}, Properties: properties, Status: store.GuildStatusRunning,
 	}))
-	for id, class := range map[string]string{guildID + "#search": "test.SERPAgent", guildID + "#plain": "test.Plain", "upa-user-1": "test.Plain"} {
+	for id, class := range map[string]string{guildID + "#search": "rustic_ai.core.test.SERPAgent", guildID + "#plain": "rustic_ai.core.test.Plain", "upa-user-1": "rustic_ai.core.test.Plain"} {
 		require.NoError(t, f.db.CreateAgent(&store.AgentModel{
 			ID: id, GuildID: &guildID, Name: id, ClassName: class, Status: store.AgentStatusRunning,
 		}))
@@ -137,7 +136,7 @@ func TestPreflight_ModelsToAddLaterNeedTheirKeys(t *testing.T) {
 	f := newCredentialFixture(t)
 	spec := &protocol.GuildSpec{
 		ID: "catalog-guild", Name: "Catalog",
-		Agents: []protocol.AgentSpec{{ID: "catalog-guild#plain", Name: "Plain", ClassName: "test.Plain"}},
+		Agents: []protocol.AgentSpec{{ID: "catalog-guild#plain", Name: "Plain", ClassName: "rustic_ai.core.test.Plain"}},
 		Properties: map[string]interface{}{"dependency_selections": map[string]interface{}{
 			// "retired" is no longer configured: it can't be added, so it needs nothing.
 			"later_models": catalogOf("cloud", "hosted", "local", "retired"),
@@ -233,7 +232,7 @@ func TestEnsureAgent_NamesTheCredentialsTheAgentWouldLackOnEveryPath(t *testing.
 	f := newCredentialFixture(t)
 	const guildID = "ensure-creds"
 	f.createCredentialGuild(t, guildID, nil)
-	added := protocol.AgentSpec{ID: guildID + "#added", Name: "Researcher", Description: "d", ClassName: "test.SERPAgent"}
+	added := protocol.AgentSpec{ID: guildID + "#added", Name: "Researcher", Description: "d", ClassName: "rustic_ai.core.test.SERPAgent"}
 	ensure := func() (int, EnsureAgentResponse) {
 		rr := postAction(t, f.mux, "/manager/guilds/"+guildID+"/agents/ensure", EnsureAgentRequest{Version: "1", AgentSpec: &added, DependencyProfiles: []string{"cloud"}})
 		var response EnsureAgentResponse

@@ -2,9 +2,7 @@ package guild
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"github.com/rustic-ai/forge/forge-go/applayers"
 	"os"
 	"path/filepath"
 	"strings"
@@ -17,19 +15,20 @@ import (
 	"github.com/rustic-ai/forge/forge-go/infraevents"
 	"github.com/rustic-ai/forge/forge-go/launchevents"
 	"github.com/rustic-ai/forge/forge-go/protocol"
-	"gopkg.in/yaml.v3"
 )
 
-func Bootstrap(ctx context.Context, db store.Store, pusher protocol.ControlPusher, infraPublisher *infraevents.Publisher, spec *protocol.GuildSpec, orgID, createdBy, dependencyConfigPath string) (*store.GuildModel, error) {
-	return bootstrap(ctx, db, pusher, infraPublisher, spec, orgID, createdBy, dependencyConfigPath, nil)
+func Bootstrap(ctx context.Context, db store.Store, pusher protocol.ControlPusher, infraPublisher *infraevents.Publisher, spec *protocol.GuildSpec, orgID, createdBy string) (*store.GuildModel, error) {
+	return bootstrap(ctx, db, pusher, infraPublisher, spec, orgID, createdBy, nil)
 }
 
-func BootstrapWithDependencyProfiles(ctx context.Context, db store.Store, pusher protocol.ControlPusher, infraPublisher *infraevents.Publisher, spec *protocol.GuildSpec, orgID, createdBy, dependencyConfigPath string, dependencyProfiles map[string][]string) (*store.GuildModel, error) {
-	return bootstrap(ctx, db, pusher, infraPublisher, spec, orgID, createdBy, dependencyConfigPath, dependencyProfiles)
+// BootstrapWithDependencyProfiles is Bootstrap for a launch that chose
+// profiles for some agents' needs (agent id to profile ids).
+func BootstrapWithDependencyProfiles(ctx context.Context, db store.Store, pusher protocol.ControlPusher, infraPublisher *infraevents.Publisher, spec *protocol.GuildSpec, orgID, createdBy string, dependencyProfiles map[string][]string) (*store.GuildModel, error) {
+	return bootstrap(ctx, db, pusher, infraPublisher, spec, orgID, createdBy, dependencyProfiles)
 }
 
-func bootstrap(ctx context.Context, db store.Store, pusher protocol.ControlPusher, infraPublisher *infraevents.Publisher, spec *protocol.GuildSpec, orgID, createdBy, dependencyConfigPath string, dependencyProfiles map[string][]string) (*store.GuildModel, error) {
-	guildModel, agentModels, err := BuildGuildModels(spec, db, orgID, createdBy, dependencyConfigPath, dependencyProfiles)
+func bootstrap(ctx context.Context, db store.Store, pusher protocol.ControlPusher, infraPublisher *infraevents.Publisher, spec *protocol.GuildSpec, orgID, createdBy string, dependencyProfiles map[string][]string) (*store.GuildModel, error) {
+	guildModel, agentModels, err := BuildGuildModels(spec, db, orgID, createdBy, dependencyProfiles)
 	if err != nil {
 		return nil, err
 	}
@@ -58,17 +57,18 @@ func bootstrap(ctx context.Context, db store.Store, pusher protocol.ControlPushe
 // BuildGuildModels finishes a guild spec (defaults, dependencies, state
 // manager) and builds the rows bootstrap stores, without storing anything.
 // App updates use it to build a chat's new rows.
-func BuildGuildModels(spec *protocol.GuildSpec, db store.Store, orgID, createdBy, dependencyConfigPath string, dependencyProfiles map[string][]string) (*store.GuildModel, []store.AgentModel, error) {
+func BuildGuildModels(spec *protocol.GuildSpec, db store.Store, orgID, createdBy string, dependencyProfiles map[string][]string) (*store.GuildModel, []store.AgentModel, error) {
 	// Settle the guild ID first: defaults and the stored rows are named after it.
 	spec.ID = resolveGuildID(spec)
 	applyDefaults(spec)
 
-	// Dependency files are installation catalogs. Only materialize profiles
-	// required by this guild; explicit spec-level dependencies remain authoritative.
-	forgeHomeDeps := forgepath.Resolve(forgepath.DependencyConfigFile)
-	if err := mergeRequiredDependencies(spec, db, append([]string{forgeHomeDeps, dependencyConfigPath}, appProfilePaths(spec.App())...)...); err != nil {
-		return nil, nil, fmt.Errorf("failed to materialize dependencies: %w", err)
+	// Bind every agent's needs (launch, then app, then the organization's
+	// default) and keep the resolved bindings in the stored spec.
+	profiles, err := bindDependencies(spec, db, orgID, dependencyProfiles)
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to bind dependencies: %w", err)
 	}
+	dependencyProfiles = profiles
 	stripDependencyCatalogMetadata(spec)
 	if err := ApplyFilesystemGlobalRoot(spec, strings.TrimSpace(os.Getenv(forgeFilesystemGlobalRootEnv))); err != nil {
 		return nil, nil, fmt.Errorf("failed to normalize filesystem dependency: %w", err)
@@ -185,6 +185,7 @@ func BuildGuildManagerSpawnRequest(spec *protocol.GuildSpec, orgID, createdBy st
 				launchevents.Topic,
 			},
 			ListenToDefaultTopic: boolPtr(false),
+			ForgeExtraDeps:       guildManagerExtraDeps(spec),
 			Properties: map[string]interface{}{
 				"manager_api_base_url": managerAPIBaseURL,
 				"organization_id":      orgID,
@@ -291,11 +292,15 @@ func BuildPersistedGuildManagerSpawnRequest(model *store.GuildModel) (protocol.S
 }
 
 func applyStateManagerConfig(spec *protocol.GuildSpec, orgID, guildID string) {
-	sm, _ := spec.Properties["state_manager"].(string)
-	if !strings.Contains(sm, "DiskCacheStateManager") {
+	if spec.Properties["state_manager_config"] != nil {
 		return
 	}
-	if spec.Properties["state_manager_config"] != nil {
+	// A NATS state manager gets no config here: Forge passes the server it
+	// runs through RUSTIC_AI_STATE_MANAGER_CONFIG at each start, and an
+	// embedded server's address changes between runs, so a config stored
+	// with the guild would name an old one.
+	sm, _ := spec.Properties["state_manager"].(string)
+	if !strings.Contains(sm, "DiskCacheStateManager") {
 		return
 	}
 	cacheDir := filepath.Join(forgepath.ForgeHome(), "state_stores", orgID, guildID)
@@ -304,31 +309,18 @@ func applyStateManagerConfig(spec *protocol.GuildSpec, orgID, guildID string) {
 	}
 }
 
-func mergeDependencies(spec *protocol.GuildSpec, configPath string) error {
-	fileData, err := os.ReadFile(configPath)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil
-		}
-		return fmt.Errorf("read dependency config: %w", err)
+// guildManagerExtraDeps returns the packages the guild manager needs beyond
+// rusticai-forge: the package of the guild's state manager, when Forge's
+// platform does not provide it.
+func guildManagerExtraDeps(spec *protocol.GuildSpec) []string {
+	sm, _ := spec.Properties["state_manager"].(string)
+	if sm == "" {
+		sm = os.Getenv("RUSTIC_AI_STATE_MANAGER")
 	}
-
-	var fileDeps map[string]protocol.DependencySpec
-	if err := yaml.Unmarshal(fileData, &fileDeps); err != nil {
-		return fmt.Errorf("parse dependency config: %w", err)
+	if sm == NATSStateManagerClass {
+		return []string{NATSStateManagerPackage}
 	}
-
-	if spec.DependencyMap == nil {
-		spec.DependencyMap = make(map[string]protocol.DependencySpec)
-	}
-
-	for key, fileDef := range fileDeps {
-		if _, exists := spec.DependencyMap[key]; !exists {
-			spec.DependencyMap[key] = fileDef
-		}
-	}
-
-	return nil
+	return []string{}
 }
 
 // AppRecordKey is the guild property that records the installed app version
@@ -375,86 +367,6 @@ func recordAppRoutes(model *store.GuildModel) {
 		ids = append(ids, model.Routes[i].ID)
 	}
 	record["routes"] = ids
-}
-
-// appProfilePaths returns the dependency profiles of installed apps as the
-// given app version sees them (nil: every installed app). They come after the
-// host files, so host and user profiles always win.
-func appProfilePaths(app *protocol.AppRef) []string {
-	var files []applayers.LayerFile
-	if app != nil {
-		files = applayers.FilesFor(applayers.ProfilesFile, app.ID, app.Version)
-	} else {
-		files = applayers.Files(applayers.ProfilesFile)
-	}
-	paths := make([]string, 0, len(files))
-	for _, file := range files {
-		paths = append(paths, file.Path)
-	}
-	return paths
-}
-
-func mergeRequiredDependencies(spec *protocol.GuildSpec, db store.Store, configPaths ...string) error {
-	candidates := map[string]protocol.DependencySpec{}
-	// Later paths have lower priority.
-	for index := len(configPaths) - 1; index >= 0; index-- {
-		data, err := os.ReadFile(configPaths[index])
-		if err != nil {
-			if os.IsNotExist(err) {
-				continue
-			}
-			return err
-		}
-		parsed := map[string]protocol.DependencySpec{}
-		if err := yaml.Unmarshal(data, &parsed); err != nil {
-			return err
-		}
-		for key, dependency := range parsed {
-			candidates[key] = dependency
-		}
-	}
-
-	// Conventional default keys remain the compatibility fallback for specs
-	// created before agent dependency metadata was authoritative.
-	required := map[string]bool{"filesystem": true, "llm": true}
-	for _, agent := range spec.Agents {
-		for _, key := range agent.AdditionalDependencies {
-			required[strings.SplitN(key, ":", 2)[0]] = true
-		}
-		entry, err := db.GetAgentByClassName(agent.ClassName)
-		if err != nil {
-			if errors.Is(err, store.ErrNotFound) {
-				return fmt.Errorf(
-					"agent %q uses unregistered class %q; cannot determine required dependencies",
-					agent.ID,
-					agent.ClassName,
-				)
-			}
-			return fmt.Errorf(
-				"look up dependency metadata for agent %q class %q: %w",
-				agent.ID,
-				agent.ClassName,
-				err,
-			)
-		}
-		for key := range entry.AgentDependencies {
-			if _, explicitlyBound := agent.DependencyMap[key]; !explicitlyBound {
-				required[key] = true
-			}
-		}
-	}
-	if spec.DependencyMap == nil {
-		spec.DependencyMap = map[string]protocol.DependencySpec{}
-	}
-	for key := range required {
-		if _, exists := spec.DependencyMap[key]; exists {
-			continue
-		}
-		if dependency, exists := candidates[key]; exists {
-			spec.DependencyMap[key] = dependency
-		}
-	}
-	return nil
 }
 
 func stripDependencyCatalogMetadata(spec *protocol.GuildSpec) {

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/rustic-ai/forge/forge-go/dependencies/deptest"
 	"github.com/rustic-ai/forge/forge-go/modelfit"
 	"github.com/stretchr/testify/require"
 )
@@ -29,10 +30,10 @@ func TestRusticModelFitRouteReturnsRankedLocalModels(t *testing.T) {
 	t.Setenv("FORGE_QUOTA_MODE", "local")
 
 	dir := t.TempDir()
-	dependencyConfigPath := filepath.Join(dir, "agent-dependencies.yaml")
 	catalogPath := filepath.Join(dir, "local-model-catalog.yaml")
 
-	require.NoError(t, os.WriteFile(dependencyConfigPath, []byte(`
+	db := newFixtureStore(t)
+	deptest.Legacy(t, db, `
 llm_local_small:
   class_name: rustic_ai.litellm.agent_ext.llm.LiteLLMResolver
   provided_type: rustic_ai.core.llm.LLM
@@ -45,7 +46,7 @@ llm_local_large:
   properties:
     model: openai/rustic/large
     base_url: http://localhost:55262/v1
-`), 0o644))
+`, testOrgID)
 	require.NoError(t, os.WriteFile(catalogPath, []byte(`
 models:
   - id: small
@@ -76,9 +77,8 @@ models:
     preferred_discrete_gpu: true
 `), 0o644))
 
-	s := NewServer(nil, nil, nil, nil, nil, ":0").WithModelFit(
+	s := NewServer(db, nil, nil, nil, nil, ":0").WithModelFit(
 		catalogPath,
-		dependencyConfigPath,
 		staticProfiler{profile: modelfit.SystemProfile{
 			TotalRAMBytes:     16 * 1024 * 1024 * 1024,
 			AvailableRAMBytes: 8 * 1024 * 1024 * 1024,
@@ -87,7 +87,7 @@ models:
 	)
 	router := s.buildRouter()
 
-	req := httptest.NewRequest(http.MethodGet, "/rustic/modelfit/local-models?use_case=coding&runnable_only=true&limit=1", nil)
+	req := httptest.NewRequest(http.MethodGet, "/rustic/modelfit/local-models?use_case=coding&runnable_only=true&limit=1&organization_id="+testOrgID, nil)
 	rr := httptest.NewRecorder()
 	router.ServeHTTP(rr, req)
 	require.Equal(t, http.StatusOK, rr.Code)
@@ -123,7 +123,6 @@ func TestRusticModelFitCapabilitiesRouteReturnsSystemProfile(t *testing.T) {
 	t.Setenv("FORGE_QUOTA_MODE", "local")
 
 	s := NewServer(nil, nil, nil, nil, nil, ":0").WithModelFit(
-		"",
 		"",
 		staticProfiler{profile: modelfit.SystemProfile{
 			TotalRAMBytes:             32 * 1024 * 1024 * 1024,

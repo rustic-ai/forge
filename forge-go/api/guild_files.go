@@ -108,6 +108,11 @@ func (s *Server) handleFileListCore(w http.ResponseWriter, r *http.Request, guil
 	}
 
 	orgID, cfg, statusCode, err := s.resolveFilesystemDependency(guildID)
+	if errors.Is(err, errNoGuildFilesystem) {
+		// A guild without a filesystem has no files.
+		ReplyJSON(w, http.StatusOK, []any{})
+		return
+	}
 	if err != nil {
 		ReplyError(w, statusCode, err.Error())
 		return

@@ -29,6 +29,9 @@ type LockOptions struct {
 	// Licenses installs each environment into a scratch venv to read package
 	// licences (and prove the lock installs). Off, the SBOM has no licences.
 	Licenses bool
+	// Introspect installs each environment into a scratch venv and imports
+	// its agent classes to read their needs and catalog entries.
+	Introspect bool
 	// Run runs a command; tests replace it. Default: exec.CommandContext.
 	Run func(ctx context.Context, dir string, env []string, name string, args ...string) ([]byte, error)
 }
@@ -39,6 +42,9 @@ type LockResult struct {
 	// Files holds locks/*.txt and sbom.cdx.json by package path.
 	Files    map[string][]byte
 	Warnings []string
+	// Read holds what was read from each non-platform agent class when
+	// LockOptions.Introspect is set.
+	Read map[string]IntrospectedClass
 }
 
 // agentEnvironment is one Python environment: the agents that share a
@@ -71,10 +77,11 @@ func ValidateLockFile(data []byte) error {
 // the package's SBOM. host supplies registry entries the app doesn't define.
 func Lock(ctx context.Context, pkg *Package, host *Host, opts LockOptions) (*LockResult, error) {
 	opts = withLockDefaults(opts)
-	environments, images, warnings, err := agentEnvironments(pkg, host)
+	plan, err := agentEnvironments(pkg, host)
 	if err != nil {
 		return nil, err
 	}
+	environments, images, warnings := plan.locked, plan.images, plan.warnings
 
 	work, err := os.MkdirTemp("", "forge-app-lock-")
 	if err != nil {
@@ -91,6 +98,7 @@ func Lock(ctx context.Context, pkg *Package, host *Host, opts LockOptions) (*Loc
 		},
 		Files:    map[string][]byte{},
 		Warnings: warnings,
+		Read:     map[string]IntrospectedClass{},
 	}
 	sbom := newSBOMBuilder(pkg.Manifest)
 
@@ -113,10 +121,20 @@ func Lock(ctx context.Context, pkg *Package, host *Host, opts LockOptions) (*Loc
 			return nil, fmt.Errorf("lock %s: %w", strings.Join(environment.classes, ", "), err)
 		}
 		var licenses map[string]string
-		if opts.Licenses {
-			licenses, err = installedLicenses(ctx, opts, dir)
+		if opts.Licenses || opts.Introspect {
+			venv, err := installEnvironment(ctx, opts, dir)
 			if err != nil {
-				return nil, fmt.Errorf("install %s to read licences: %w", strings.Join(environment.classes, ", "), err)
+				return nil, fmt.Errorf("install %s: %w", strings.Join(environment.classes, ", "), err)
+			}
+			if opts.Licenses {
+				if licenses, err = readLicenses(venv); err != nil {
+					return nil, fmt.Errorf("read licences of %s: %w", strings.Join(environment.classes, ", "), err)
+				}
+			}
+			if opts.Introspect {
+				if err := introspectEnvironment(ctx, opts, dir, venv, environment, result.Read); err != nil {
+					return nil, err
+				}
 			}
 		}
 		var app []lockedRequirement
@@ -153,6 +171,13 @@ func Lock(ctx context.Context, pkg *Package, host *Host, opts LockOptions) (*Loc
 		if len(names) == 1 {
 			for name := range names {
 				result.Set.Environments[class] = name
+			}
+		}
+	}
+	if opts.Introspect {
+		for i, environment := range plan.local {
+			if err := introspectLocal(ctx, opts, filepath.Join(work, fmt.Sprintf("local-%d", i)), environment, result.Read); err != nil {
+				return nil, err
 			}
 		}
 	}
@@ -236,13 +261,23 @@ func runCommand(ctx context.Context, dir string, env []string, name string, args
 	return out, nil
 }
 
+// environmentPlan is how a blueprint's agents run: the uvx environments to
+// lock, those with a local requirement (a path), which can't be locked but
+// are still read, and the container images of its docker agents.
+type environmentPlan struct {
+	locked, local []agentEnvironment
+	images        []string
+	warnings      []string
+}
+
 // agentEnvironments groups the blueprint's uvx agents by requirement set and
 // lists the container images of its docker agents.
-func agentEnvironments(pkg *Package, host *Host) ([]agentEnvironment, []string, []string, error) {
+func agentEnvironments(pkg *Package, host *Host) (environmentPlan, error) {
+	var plan environmentPlan
 	appEntries := map[string]registry.AgentRegistryEntry{}
 	entries, err := pkg.RegistryEntries()
 	if err != nil {
-		return nil, nil, nil, err
+		return plan, err
 	}
 	for _, entry := range entries {
 		appEntries[entry.ClassName] = entry
@@ -252,8 +287,7 @@ func agentEnvironments(pkg *Package, host *Host) ([]agentEnvironment, []string, 
 		hostEntries = host.Registry
 	}
 
-	byKey := map[string]*agentEnvironment{}
-	var keys, images, warnings []string
+	locked, local := newEnvironmentGroups(), newEnvironmentGroups()
 	seenImages := map[string]bool{}
 	agents, _ := pkg.Blueprint.Spec["agents"].([]interface{})
 	for _, raw := range agents {
@@ -267,48 +301,106 @@ func agentEnvironments(pkg *Package, host *Host) ([]agentEnvironment, []string, 
 			entry, ok = hostEntries[className]
 		}
 		if !ok {
-			return nil, nil, nil, fmt.Errorf("agent class %s is not in the app's registry.yaml or the host registry, so it can't be locked", className)
+			return plan, fmt.Errorf("agent class %s is not in the app's registry.yaml or the host registry, so it can't be locked", className)
 		}
 		switch entry.Runtime {
 		case registry.RuntimeDocker:
 			if entry.Image != "" && !seenImages[entry.Image] {
 				seenImages[entry.Image] = true
-				images = append(images, entry.Image)
+				plan.images = append(plan.images, entry.Image)
 			}
 			continue
 		case registry.RuntimeBinary:
-			warnings = append(warnings, fmt.Sprintf("%s runs a host executable; it isn't locked or listed in the SBOM", className))
+			plan.warnings = append(plan.warnings, fmt.Sprintf("%s runs a host executable; it isn't locked or listed in the SBOM", className))
 			continue
 		}
 		requirements := registry.AgentRequirements(&entry, stringList(agent["forge_extra_deps"]))
-		if local := localRequirement(requirements); local != "" {
-			warnings = append(warnings, fmt.Sprintf("%s uses a local dependency (%s), so it isn't locked", className, local))
+		name, _ := agent["name"].(string)
+		if path := localRequirement(requirements); path != "" {
+			plan.warnings = append(plan.warnings, fmt.Sprintf("%s uses a local dependency (%s), so it isn't locked", className, path))
+			local.add(requirements, className, name)
 			continue
 		}
-		normalized := uniqueSorted(requirements)
-		key := strings.Join(normalized, "\x00")
-		environment, ok := byKey[key]
-		if !ok {
-			environment = &agentEnvironment{requirements: normalized}
-			byKey[key] = environment
-			keys = append(keys, key)
-		}
-		if !contains(environment.classes, className) {
-			environment.classes = append(environment.classes, className)
-		}
-		if name, _ := agent["name"].(string); strings.TrimSpace(name) != "" {
-			environment.agents = append(environment.agents, strings.TrimSpace(name))
-		}
+		locked.add(requirements, className, name)
 	}
-	sort.Strings(keys)
-	environments := make([]agentEnvironment, 0, len(keys))
-	for _, key := range keys {
-		environment := byKey[key]
+	plan.locked, plan.local = locked.list(), local.list()
+	sort.Strings(plan.images)
+	return plan, nil
+}
+
+// environmentGroups collects agents into environments by requirement set.
+type environmentGroups struct {
+	byKey map[string]*agentEnvironment
+	keys  []string
+}
+
+func newEnvironmentGroups() *environmentGroups {
+	return &environmentGroups{byKey: map[string]*agentEnvironment{}}
+}
+
+func (g *environmentGroups) add(requirements []string, className, agentName string) {
+	normalized := uniqueSorted(requirements)
+	key := strings.Join(normalized, "\x00")
+	environment, ok := g.byKey[key]
+	if !ok {
+		environment = &agentEnvironment{requirements: normalized}
+		g.byKey[key] = environment
+		g.keys = append(g.keys, key)
+	}
+	if !contains(environment.classes, className) {
+		environment.classes = append(environment.classes, className)
+	}
+	if name := strings.TrimSpace(agentName); name != "" {
+		environment.agents = append(environment.agents, name)
+	}
+}
+
+func (g *environmentGroups) list() []agentEnvironment {
+	sort.Strings(g.keys)
+	out := make([]agentEnvironment, 0, len(g.keys))
+	for _, key := range g.keys {
+		environment := g.byKey[key]
 		sort.Strings(environment.classes)
-		environments = append(environments, *environment)
+		out = append(out, *environment)
 	}
-	sort.Strings(images)
-	return environments, images, warnings, nil
+	return out
+}
+
+// introspectEnvironment reads the non-platform classes of an environment
+// installed in venv into read.
+func introspectEnvironment(ctx context.Context, opts LockOptions, dir, venv string, environment agentEnvironment, read map[string]IntrospectedClass) error {
+	var classes []string
+	for _, class := range environment.classes {
+		if !registry.IsPlatformClass(class) {
+			classes = append(classes, class)
+		}
+	}
+	found, err := introspect(ctx, opts, dir, venvPython(venv), classes)
+	if err != nil {
+		return err
+	}
+	for class, r := range found {
+		read[class] = r
+	}
+	return nil
+}
+
+// introspectLocal installs an environment with a local requirement, unlocked
+// and from the paths as given (relative to where pack runs), and reads its
+// classes.
+func introspectLocal(ctx context.Context, opts LockOptions, dir string, environment agentEnvironment, read map[string]IntrospectedClass) error {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	venv := filepath.Join(dir, "venv")
+	if _, err := opts.Run(ctx, dir, opts.Env, opts.UV, "venv", "--quiet", "--python", opts.Python, venv); err != nil {
+		return fmt.Errorf("install %s: %w", strings.Join(environment.classes, ", "), err)
+	}
+	args := append([]string{"pip", "install", "--quiet", "--python", venvPython(venv)}, environment.requirements...)
+	if _, err := opts.Run(ctx, "", opts.Env, opts.UV, args...); err != nil {
+		return fmt.Errorf("install %s from its local dependency: %w", strings.Join(environment.classes, ", "), err)
+	}
+	return introspectEnvironment(ctx, opts, dir, venv, environment, read)
 }
 
 // resolveEnvironment locks requirements in dir with uv and returns the
@@ -430,17 +522,17 @@ func camelToKebab(name string) string {
 	return strings.Trim(b.String(), "-")
 }
 
-// installedLicenses installs dir's exported requirements into a scratch venv
-// with hashes checked and reads each package's licence from its metadata.
-func installedLicenses(ctx context.Context, opts LockOptions, dir string) (map[string]string, error) {
+// installEnvironment installs dir's exported requirements into a scratch
+// venv with hashes checked, proving the lock installs, and returns the venv.
+func installEnvironment(ctx context.Context, opts LockOptions, dir string) (string, error) {
 	venv := filepath.Join(dir, "venv")
 	if _, err := opts.Run(ctx, dir, opts.Env, opts.UV, "venv", "--quiet", "--python", opts.Python, venv); err != nil {
-		return nil, err
+		return "", err
 	}
 	if _, err := opts.Run(ctx, dir, opts.Env, opts.UV, "pip", "install", "--quiet", "--python", venvPython(venv), "--require-hashes", "-r", filepath.Join(dir, "requirements.txt")); err != nil {
-		return nil, err
+		return "", err
 	}
-	return readLicenses(venv)
+	return venv, nil
 }
 
 // venvPython is the interpreter inside a virtual environment.

@@ -858,6 +858,41 @@ func (a *AgentSpec) Normalize() {
 type AppRef struct {
 	ID      string `json:"id"`
 	Version string `json:"version"`
+	// Org is the organization whose chat runs the agent: its agent
+	// overrides for the app apply, no other organization's. Forge sets it
+	// from the guild's organization where it looks a class up (AppFor,
+	// SetAppOrg); a stored or caller-supplied value is never trusted.
+	Org string `json:"org,omitempty"`
+}
+
+// SameVersion reports whether two refs name the same app version, whatever
+// organization runs it.
+func (r *AppRef) SameVersion(other *AppRef) bool {
+	if r == nil || other == nil {
+		return r == other
+	}
+	return r.ID == other.ID && r.Version == other.Version
+}
+
+// AppFor returns the installed app version the agent belongs to (App), as
+// the given organization runs it, or nil.
+func (a AgentSpec) AppFor(org string) *AppRef {
+	ref := a.App()
+	if ref == nil {
+		return nil
+	}
+	copied := *ref
+	copied.Org = org
+	return &copied
+}
+
+// SetAppOrg pins the agent to its app version (App) as the given
+// organization runs it, so every later lookup of its class sees that
+// organization's overrides.
+func (a *AgentSpec) SetAppOrg(org string) {
+	if ref := a.AppFor(org); ref != nil {
+		a.ForgeApp = ref
+	}
 }
 
 // App returns the installed app version the agent belongs to: ForgeApp, else
@@ -898,6 +933,11 @@ type AgentLock struct {
 	// Python is the interpreter version the lock was resolved for (the
 	// manifest's locks.python).
 	Python string `json:"python,omitempty"`
+	// Resolvers are the packages of the dependency implementations the
+	// agent is bound to. They are installed after the lock, constrained by
+	// it, so they can't change a locked package; one that doesn't fit fails
+	// the build.
+	Resolvers []string `json:"resolvers,omitempty"`
 }
 
 // Validate checks the AgentSpec for correctness.

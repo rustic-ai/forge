@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"sort"
 	"strings"
@@ -141,7 +142,7 @@ func (s *Server) handleCreateLaunchPreparation() http.HandlerFunc {
 		}
 		current, err := s.evaluateRequirements(launch.Spec, launch.DependencyProfiles, req.OrgID)
 		if err != nil {
-			ReplyError(w, http.StatusInternalServerError, "failed to check launch requirements")
+			replyRequirementsError(w, err)
 			return
 		}
 		if !s.validateLaunchPreflight(req.PreflightID, req.Fingerprint, req.UserID, req.OrgID, blueprintID, current.Fingerprint, current.Ready) {
@@ -206,7 +207,7 @@ func (s *Server) createPreparationRecord(blueprintID string, req LaunchGuildFrom
 			}
 			return nil, false, &launchPreparationSetupError{code: "prepared_node_unavailable", err: scheduleErr}
 		}
-		entry, lookupErr := reg.LookupFor(agentSpec.ClassName, agentSpec.App())
+		entry, lookupErr := reg.LookupFor(agentSpec.ClassName, agentSpec.AppFor(req.OrgID))
 		if lookupErr != nil {
 			scheduler.GlobalNodeRegistry.DeallocateCapacity(nodeID, scheduler.RequestedCapacity(agentSpec))
 			for _, value := range agents {
@@ -290,6 +291,7 @@ func (s *Server) runLaunchPreparation(ctx context.Context, record *launchPrepara
 		seenNodes[agent.nodeID] = struct{}{}
 		cached, err := s.prepareOnNode(ctx, record, agent.nodeID, protocol.PrepareRuntimePython, protocol.AgentSpec{})
 		if err != nil {
+			slog.Warn("Launch preparation could not prepare Python", "preparation", record.response.ID, "node", agent.nodeID, "error", err)
 			s.failPreparation(record, preparationFailureCode(err, "python_download_failed"))
 			return
 		}
@@ -307,6 +309,8 @@ func (s *Server) runLaunchPreparation(ctx context.Context, record *launchPrepara
 		seenEnvironments[agent.key] = struct{}{}
 		cached, err := s.prepareOnNode(ctx, record, agent.nodeID, protocol.PrepareRuntimeAgentEnvironment, agent.spec)
 		if err != nil {
+			slog.Warn("Launch preparation could not prepare an agent environment",
+				"preparation", record.response.ID, "agent", agent.spec.ID, "class", agent.spec.ClassName, "error", err)
 			s.failPreparation(record, preparationFailureCode(err, "dependency_prepare_failed"))
 			return
 		}

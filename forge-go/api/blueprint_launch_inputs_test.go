@@ -3,12 +3,12 @@ package api
 import (
 	"bytes"
 	"encoding/json"
-	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 
+	"github.com/rustic-ai/forge/forge-go/dependencies/deptest"
 	"github.com/rustic-ai/forge/forge-go/guild/store"
 	"github.com/rustic-ai/forge/forge-go/protocol"
 )
@@ -40,7 +40,7 @@ func TestDependencyAnnotationUsesCanonicalProfileKey(t *testing.T) {
 	}
 }
 
-func TestMaterializeLocalNomicEmbeddingSelection(t *testing.T) {
+func TestMaterializeAgentDependencySelection(t *testing.T) {
 	db, err := store.NewGormStore("sqlite", filepath.Join(t.TempDir(), "catalog.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -52,8 +52,8 @@ func TestMaterializeLocalNomicEmbeddingSelection(t *testing.T) {
 		AgentPropsSchema:   store.JSONB{"type": "object"},
 		MessageHandlers:    store.JSONB{},
 		AgentDependencies: store.JSONB{
-			"embeddings": map[string]interface{}{
-				"dependency_key": "embeddings", "required_type": embeddingsType,
+			"vectors": map[string]interface{}{
+				"dependency_key": "vectors", "required_type": vectorsType,
 			},
 		},
 	}); err != nil {
@@ -61,10 +61,10 @@ func TestMaterializeLocalNomicEmbeddingSelection(t *testing.T) {
 	}
 
 	annotation := map[string]interface{}{
-		"selection": "single", "required_type": embeddingsType,
-		"filters": map[string]interface{}{"capabilities": []interface{}{"embeddings"}},
+		"selection": "single", "required_type": vectorsType,
+		"filters": map[string]interface{}{"capabilities": []interface{}{"vectors"}},
 		"target": map[string]interface{}{
-			"kind": "agent_dependency", "agent_id": "embedder", "dependency_key": "embeddings",
+			"kind": "agent_dependency", "agent_id": "embedder", "dependency_key": "vectors",
 		},
 	}
 	bp := &store.Blueprint{Spec: store.JSONB{
@@ -77,7 +77,7 @@ func TestMaterializeLocalNomicEmbeddingSelection(t *testing.T) {
 				},
 			},
 		},
-		"configuration": map[string]interface{}{"embedding_profile": "embeddings_local_nomic"},
+		"configuration": map[string]interface{}{"embedding_profile": "vectors_local"},
 		"agents": []interface{}{map[string]interface{}{
 			"id": "embedder", "name": "Embedder", "description": "test", "class_name": "example.EmbeddingAgent",
 		}},
@@ -88,24 +88,25 @@ func TestMaterializeLocalNomicEmbeddingSelection(t *testing.T) {
 	if err := spec.UnmarshalJSON(data); err != nil {
 		t.Fatal(err)
 	}
-	configuration := map[string]interface{}{"embedding_profile": "embeddings_local_nomic"}
-	configPath := filepath.Join("..", "conf", "agent-dependencies.yaml")
+	configuration := map[string]interface{}{"embedding_profile": "vectors_local"}
+	deptest.Presets(t, db, filepath.Join("testdata", "implementations"), testOrgID)
+	configPath := newProfileSource(db, testOrgID)
 	dependencyProfiles, err := materializeBlueprintDependencySelections(db, bp, &spec, configuration, configPath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(dependencyProfiles["embedder"], []string{"embeddings_local_nomic"}) {
+	if !reflect.DeepEqual(dependencyProfiles["embedder"], []string{"vectors_local"}) {
 		t.Fatalf("dependency profiles = %#v", dependencyProfiles)
 	}
 	if _, leaked := spec.Agents[0].Properties["_forge_dependency_profiles"]; leaked {
 		t.Fatalf("Forge scheduling metadata leaked into agent properties: %#v", spec.Agents[0].Properties)
 	}
 
-	resolved := spec.Agents[0].DependencyMap["embeddings"]
-	if resolved.ClassName != "rustic_ai.langchain.agent_ext.embeddings.openai.OpenAIEmbeddingsResolver" {
-		t.Fatalf("embedding resolver = %q", resolved.ClassName)
+	resolved := spec.Agents[0].DependencyMap["vectors"]
+	if resolved.ClassName != "com.example.resolvers.VectorsResolver" {
+		t.Fatalf("resolver = %q", resolved.ClassName)
 	}
-	if resolved.Properties["model_name"] != "rustic/nomic-embed-default" {
+	if resolved.Properties["model_name"] != "local-model" {
 		t.Fatalf("embedding properties = %#v", resolved.Properties)
 	}
 }
@@ -118,8 +119,7 @@ func TestNestedPluginDependencyAnnotationAndMaterialization(t *testing.T) {
 	t.Cleanup(func() { _ = db.Close() })
 	registerTestLLMAgent(t, db)
 
-	configPath := filepath.Join(t.TempDir(), "dependencies.yaml")
-	if err := os.WriteFile(configPath, []byte(`
+	deptest.Legacy(t, db, `
 memory:
   class_name: example.UnikoResolver
   provided_type: `+testUnikoType+`
@@ -129,9 +129,8 @@ memory:
     selectable: true
   properties:
     model: local/memory
-`), 0o600); err != nil {
-		t.Fatal(err)
-	}
+`, testOrgID)
+	configPath := newProfileSource(db, testOrgID)
 
 	bp := testNestedPluginDependencyBlueprint()
 	if err := validateBlueprintDependencyAnnotations(db, bp); err != nil {
@@ -234,8 +233,7 @@ func TestNestedPluginDependencyStillRequiresMatchingProfileType(t *testing.T) {
 	t.Cleanup(func() { _ = db.Close() })
 	registerTestLLMAgent(t, db)
 
-	configPath := filepath.Join(t.TempDir(), "dependencies.yaml")
-	if err := os.WriteFile(configPath, []byte(`
+	deptest.Legacy(t, db, `
 wrong:
   class_name: example.WrongResolver
   provided_type: example.WrongType
@@ -243,9 +241,8 @@ wrong:
     display_name: Wrong
     capabilities: [memory]
     selectable: true
-`), 0o600); err != nil {
-		t.Fatal(err)
-	}
+`, testOrgID)
+	configPath := newProfileSource(db, testOrgID)
 	bp := testNestedPluginDependencyBlueprint()
 	var spec protocol.GuildSpec
 	data, _ := json.Marshal(bp.Spec)
@@ -292,7 +289,6 @@ func TestBlueprintDependencyAnnotationsAndMaterialization(t *testing.T) {
 	}
 	registerTestLLMAgent(t, db)
 
-	configPath := filepath.Join(t.TempDir(), "dependencies.yaml")
 	config := `
 local:
   class_name: example.LLMResolver
@@ -322,9 +318,8 @@ cloud:
   properties:
     model: cloud/model
 `
-	if err := os.WriteFile(configPath, []byte(config), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	deptest.Legacy(t, db, config, testOrgID)
+	configPath := newProfileSource(db, testOrgID)
 	entries, err := safeConfiguredDependencyEntries(configPath, testLLMType, "chat", false)
 	if err != nil {
 		t.Fatal(err)
@@ -458,7 +453,7 @@ func TestValidateDependencyAnnotation_SelectionShape(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			err := validateDependencyAnnotation(nil, &store.Blueprint{}, "models", test.property, test.annotation)
+			err := validateDependencyAnnotation(nil, &store.Blueprint{}, nil, "models", test.property, test.annotation)
 			if err == nil || !strings.Contains(err.Error(), test.want) {
 				t.Fatalf("validateDependencyAnnotation() error = %v, want containing %q", err, test.want)
 			}
@@ -474,8 +469,7 @@ func TestMaterializeBlueprintDependencySelections_OptionalAnnotatedFieldsMayBeOm
 	t.Cleanup(func() { _ = db.Close() })
 	registerTestLLMAgent(t, db)
 
-	configPath := filepath.Join(t.TempDir(), "dependencies.yaml")
-	if err := os.WriteFile(configPath, []byte(`
+	deptest.Legacy(t, db, `
 local:
   class_name: example.LLMResolver
   provided_type: `+testLLMType+`
@@ -485,9 +479,8 @@ local:
     selectable: true
   properties:
     model: local/model
-`), 0o600); err != nil {
-		t.Fatal(err)
-	}
+`, testOrgID)
+	configPath := newProfileSource(db, testOrgID)
 
 	bp := testDependencyBlueprint()
 	schema := bp.Spec["configuration_schema"].(map[string]interface{})
@@ -613,7 +606,6 @@ func TestProfileSelectionTemplateValuesNameTheSelectedModels(t *testing.T) {
 		t.Fatal(err)
 	}
 	registerTestLLMAgent(t, db)
-	configPath := filepath.Join(t.TempDir(), "dependencies.yaml")
 	config := `
 local:
   class_name: example.LLMResolver
@@ -625,9 +617,8 @@ local:
   properties:
     model: local/model
 `
-	if err := os.WriteFile(configPath, []byte(config), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	deptest.Legacy(t, db, config, testOrgID)
+	configPath := newProfileSource(db, testOrgID)
 	bp, err := db.CreateBlueprint(testDependencyBlueprint())
 	if err != nil {
 		t.Fatal(err)
@@ -660,7 +651,6 @@ func TestProfileSelectionTemplateValuesListTheModelsByName(t *testing.T) {
 		t.Fatal(err)
 	}
 	registerTestLLMAgent(t, db)
-	configPath := filepath.Join(t.TempDir(), "dependencies.yaml")
 	profile := func(key, name string) string {
 		return key + `:
   class_name: example.LLMResolver
@@ -674,9 +664,8 @@ func TestProfileSelectionTemplateValuesListTheModelsByName(t *testing.T) {
 `
 	}
 	config := profile("zeta", "Zeta") + profile("alpha", "alpha") + profile("beta", "Beta") + profile("beta2", "Beta")
-	if err := os.WriteFile(configPath, []byte(config), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	deptest.Legacy(t, db, config, testOrgID)
+	configPath := newProfileSource(db, testOrgID)
 	bp, err := db.CreateBlueprint(testDependencyBlueprint())
 	if err != nil {
 		t.Fatal(err)

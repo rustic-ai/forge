@@ -23,8 +23,6 @@ const (
 	MarkerFile = "installed.json"
 	// RegistryFile holds the agent registry entries an app adds.
 	RegistryFile = "registry.yaml"
-	// ProfilesFile holds the dependency profiles an app adds.
-	ProfilesFile = "profiles.yaml"
 )
 
 // Layer is one installed app version.
@@ -164,7 +162,7 @@ func parseVersion(value string) (parsedVersion, bool) {
 }
 
 // Files returns, for every installed app that has it, the path to name
-// (RegistryFile or ProfilesFile), paired with its layer.
+// (such as RegistryFile), paired with its layer.
 func Files(name string) []LayerFile {
 	var files []LayerFile
 	for _, layer := range Installed() {

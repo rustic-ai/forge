@@ -145,7 +145,7 @@ func TestMapper_ForgeExtraDeps(t *testing.T) {
 			Name:           "Analyst",
 			Description:    "ReAct analyst with a pandas toolset",
 			ClassName:      "rustic_ai.llm_agent.react.ReActAgent",
-			ForgeExtraDeps: []string{"rusticai-pandas-analyst", "rusticai-litellm"},
+			ForgeExtraDeps: []string{"rusticai-pandas-analyst", "example-resolver"},
 		}
 
 		got := store.ToAgentSpec(store.FromAgentSpec(spec, "guild-1"))

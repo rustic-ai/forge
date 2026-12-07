@@ -1,6 +1,12 @@
 package app
 
-import "github.com/rustic-ai/forge/forge-go/registry"
+import (
+	"fmt"
+	"sort"
+	"strings"
+
+	"github.com/rustic-ai/forge/forge-go/registry"
+)
 
 // AgentAccess is an agent class an app launches, where its definition comes
 // from, and what it may reach.
@@ -65,4 +71,70 @@ func AgentAccesses(pkg *Package, host *Host, sharedClasses []string) []AgentAcce
 		accesses = append(accesses, info)
 	}
 	return accesses
+}
+
+// AccessBeyond lists, in words, the access current asks for that approved
+// doesn't grant: classes that weren't approved, a class that runs from
+// another runtime, package, image or executable, extra packages, network
+// hosts and folders. An upgrade asks again for exactly these.
+func AccessBeyond(approved, current []AgentAccess) []string {
+	byClass := make(map[string]AgentAccess, len(approved))
+	for _, access := range approved {
+		byClass[access.ClassName] = access
+	}
+	var out []string
+	for _, access := range current {
+		old, ok := byClass[access.ClassName]
+		if !ok {
+			out = append(out, fmt.Sprintf("%s runs as %s", access.ClassName, describeRunner(access)))
+			continue
+		}
+		if describeRunner(old) != describeRunner(access) {
+			out = append(out, fmt.Sprintf("%s runs as %s instead of %s", access.ClassName, describeRunner(access), describeRunner(old)))
+		}
+		for _, dep := range missing(old.WithDependencies, access.WithDependencies) {
+			out = append(out, fmt.Sprintf("%s installs %s", access.ClassName, dep))
+		}
+		for _, host := range missing(old.Network, access.Network) {
+			out = append(out, fmt.Sprintf("%s reaches %s", access.ClassName, host))
+		}
+		for _, folder := range missing(folders(old.Filesystem), folders(access.Filesystem)) {
+			out = append(out, fmt.Sprintf("%s uses folder %s", access.ClassName, folder))
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+func describeRunner(access AgentAccess) string {
+	switch access.Runtime {
+	case string(registry.RuntimeDocker):
+		return "docker image " + access.Image
+	case string(registry.RuntimeBinary):
+		return strings.TrimSpace("executable " + access.Executable + " " + strings.Join(access.Args, " "))
+	}
+	return strings.TrimSpace(access.Runtime + " " + access.Package)
+}
+
+func folders(permissions []registry.FilesystemPermission) []string {
+	out := make([]string, 0, len(permissions))
+	for _, fs := range permissions {
+		out = append(out, fs.Path+" ("+fs.Mode+")")
+	}
+	return out
+}
+
+// missing lists the values of want that have doesn't hold.
+func missing(have, want []string) []string {
+	held := make(map[string]bool, len(have))
+	for _, value := range have {
+		held[strings.TrimSpace(value)] = true
+	}
+	var out []string
+	for _, value := range want {
+		if value = strings.TrimSpace(value); value != "" && !held[value] {
+			out = append(out, value)
+		}
+	}
+	return out
 }

@@ -12,10 +12,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/rustic-ai/forge/forge-go/dependencies"
+	"github.com/rustic-ai/forge/forge-go/guild"
 	"github.com/rustic-ai/forge/forge-go/guild/store"
 	"github.com/rustic-ai/forge/forge-go/oauth"
 	"github.com/rustic-ai/forge/forge-go/protocol"
-	"github.com/rustic-ai/forge/forge-go/registry"
 )
 
 type LaunchRequirementAction struct {
@@ -35,8 +36,40 @@ type LaunchRequirement struct {
 	MissingScopes []string                      `json:"missing_scopes,omitempty"`
 	Sources       []CredentialRequirementSource `json:"sources"`
 	Action        *LaunchRequirementAction      `json:"action,omitempty"`
-	secretKey     string
-	provider      string
+	// Dependency describes the need of a "dependency" requirement: a need
+	// no launch, app or organization binding covers.
+	Dependency *LaunchDependencyNeed `json:"dependency,omitempty"`
+	secretKey  string
+	provider   string
+}
+
+// LaunchDependencyNeed is a need a launch can't bind: what a profile must
+// provide and who needs it.
+type LaunchDependencyNeed struct {
+	Key          string   `json:"key"`
+	ProvidedType string   `json:"provided_type,omitempty"`
+	Scopes       []string `json:"scopes"`
+	// Capabilities are what the bound profile must be able to do (a model
+	// that calls tools); a profile lacking one doesn't satisfy the need.
+	Capabilities []string `json:"capabilities"`
+	// Shared needs are bound once, for the app or the organization, never
+	// chosen at launch: those used at guild or org scope, and those a
+	// resolver injects.
+	Shared     bool     `json:"shared"`
+	AgentIDs   []string `json:"agent_ids"`
+	AgentNames []string `json:"agent_names"`
+	// AppID is the app whose launch needs it; an app binding remembers the
+	// choice for that app.
+	AppID string `json:"app_id,omitempty"`
+	// PreferredImplementation is the app's hint, offered first.
+	PreferredImplementation string `json:"preferred_implementation,omitempty"`
+	// Via lists the profiles whose implementations need it, beside the
+	// agents; ViaNames are their display names. One binding serves all.
+	Via      []string `json:"via"`
+	ViaNames []string `json:"via_names"`
+	// Reasons say why bindings that exist for the key don't satisfy it (the
+	// profile provides another type or lacks a capability).
+	Reasons []string `json:"reasons,omitempty"`
 }
 
 type LaunchPreflightResponse struct {
@@ -46,6 +79,11 @@ type LaunchPreflightResponse struct {
 	Ready        bool                `json:"ready"`
 	ExpiresAt    time.Time           `json:"expires_at"`
 	Requirements []LaunchRequirement `json:"requirements"`
+	// Profiles are the dependency profiles the launch binds its needs to,
+	// whether chosen at launch, bound for the app or the organization's
+	// defaults, so a host can prepare what they run on (a local model's
+	// download, say) before the guild starts.
+	Profiles []string `json:"profiles"`
 }
 
 func opaqueRequirementID(kind, identity string) string {
@@ -54,18 +92,35 @@ func opaqueRequirementID(kind, identity string) string {
 }
 
 func (s *Server) evaluateRequirements(spec *protocol.GuildSpec, dependencyProfiles map[string][]string, orgID string) (LaunchPreflightResponse, error) {
-	if s.credentialRegistry == nil {
-		reg, err := registry.Load("", s.oauthManager)
-		if err != nil {
-			return LaunchPreflightResponse{}, err
-		}
-		s.credentialRegistry = reg
-	}
-	resolved, err := resolveGuildCredentialRequirements(spec, dependencyProfiles, s.credentialRegistry, dependencyConfigPath())
+	reg, err := s.agentRegistry()
 	if err != nil {
 		return LaunchPreflightResponse{}, err
 	}
-	profiles, err := loadConfiguredDependencyProfilesFor(dependencyConfigPath(), spec.App())
+	// One read of the organization's catalog serves the bindings and the
+	// profiles' credentials.
+	depCatalog, err := dependencies.LoadCatalog(s.store, orgID)
+	if err != nil {
+		return LaunchPreflightResponse{}, fmt.Errorf("load dependency profiles: %w", err)
+	}
+	plan, err := guild.BindingPlanWith(depCatalog, spec, s.store, dependencyProfiles)
+	if err != nil {
+		return LaunchPreflightResponse{}, err
+	}
+	// Bound profiles bring their credentials, as if chosen at launch.
+	withBound := map[string][]string{}
+	for id, keys := range dependencyProfiles {
+		withBound[id] = append([]string(nil), keys...)
+	}
+	for id, bound := range plan.ProfilesByAgent() {
+		for _, profileID := range bound {
+			withBound[id] = appendUniqueProfileKey(withBound[id], profileID)
+		}
+	}
+	profiles := map[string]configuredDependencyProfile{}
+	for id, profile := range depCatalog.Profiles {
+		profiles[id] = configuredFromProfile(profile)
+	}
+	resolved, err := resolveGuildCredentialRequirements(spec, withBound, reg, profiles, orgID)
 	if err != nil {
 		return LaunchPreflightResponse{}, err
 	}
@@ -74,7 +129,86 @@ func (s *Server) evaluateRequirements(spec *protocol.GuildSpec, dependencyProfil
 		return LaunchPreflightResponse{}, err
 	}
 	resolved = append(resolved, catalog)
-	return s.evaluateResolvedRequirements(resolved, spec, orgID)
+	response, err := s.evaluateResolvedRequirements(resolved, spec, orgID)
+	if err != nil {
+		return LaunchPreflightResponse{}, err
+	}
+	addDependencyRequirements(&response, plan, spec.App())
+	response.Profiles = boundProfiles(plan)
+	return response, nil
+}
+
+// boundProfiles lists, sorted and once each, the profiles a binding plan
+// binds any agent's needs to.
+func boundProfiles(plan *dependencies.Resolution) []string {
+	seen := map[string]bool{}
+	out := []string{}
+	for _, bound := range plan.ProfilesByAgent() {
+		for _, id := range bound {
+			if !seen[id] {
+				seen[id] = true
+				out = append(out, id)
+			}
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// replyRequirementsError answers a launch whose requirements couldn't be
+// checked: 422 with the reason when the spec, its launch choices or the
+// organization's profiles caused it (a dependency cycle, a launch choice
+// for a shared need, an untyped need), else 500.
+func replyRequirementsError(w http.ResponseWriter, err error) {
+	if dependencies.IsSpecError(err) {
+		ReplyError(w, http.StatusUnprocessableEntity, err.Error())
+		return
+	}
+	ReplyError(w, http.StatusInternalServerError, "failed to check launch requirements: "+err.Error())
+}
+
+// bindDependencyHref is where a "dependency" requirement's action binds the
+// need: the dependency bindings API.
+const bindDependencyHref = "/rustic/catalog/dependency-bindings"
+
+// addDependencyRequirements adds a "dependency" requirement for each need
+// no binding covers. They block the launch: no need is optional, since
+// organization defaults cover the common ones.
+func addDependencyRequirements(response *LaunchPreflightResponse, plan *dependencies.Resolution, app *protocol.AppRef) {
+	for _, unbound := range plan.Unbound {
+		need := unbound.Need
+		label := need.Key
+		if need.Type != "" {
+			label = need.Key + " (" + need.Type + ")"
+		}
+		dependency := &LaunchDependencyNeed{
+			Key: need.Key, ProvidedType: need.Type, Scopes: append([]string{}, need.Scopes...),
+			Capabilities: append([]string{}, need.Capabilities...), Shared: unbound.BoundOnce(),
+			AgentIDs: append([]string{}, unbound.AgentIDs...), AgentNames: append([]string{}, unbound.AgentNames...),
+			PreferredImplementation: unbound.PreferredImplementation,
+			Via:                     append([]string{}, unbound.Via...), ViaNames: append([]string{}, unbound.ViaNames...),
+			Reasons: append([]string(nil), unbound.Reasons...),
+		}
+		if app != nil {
+			dependency.AppID = app.ID
+		}
+		sources := make([]CredentialRequirementSource, 0, len(unbound.AgentIDs))
+		for i, id := range unbound.AgentIDs {
+			source := CredentialRequirementSource{AgentID: id, Origin: "agent"}
+			if i < len(unbound.AgentNames) {
+				source.AgentName = unbound.AgentNames[i]
+			}
+			sources = append(sources, source)
+		}
+		response.Requirements = append(response.Requirements, LaunchRequirement{
+			ID:   opaqueRequirementID("dependency", need.Key+"\x00"+need.Type),
+			Kind: "dependency", Label: label, Status: "missing", Scopes: []string{}, Sources: sources,
+			Action:     &LaunchRequirementAction{Kind: "bind_dependency", Method: http.MethodPut, Href: bindDependencyHref},
+			Dependency: dependency,
+		})
+		response.Ready = false
+		response.Status = "blocked"
+	}
 }
 
 // evaluateResolvedRequirements merges resolved requirements by credential and checks each
@@ -133,7 +267,7 @@ func (s *Server) evaluateResolvedRequirements(resolved []resolvedAgentCredential
 		identities = append(identities, "oauth\x00"+provider)
 	}
 	sort.Strings(identities)
-	response := LaunchPreflightResponse{Ready: true, Status: "ready", Requirements: []LaunchRequirement{}}
+	response := LaunchPreflightResponse{Ready: true, Status: "ready", Requirements: []LaunchRequirement{}, Profiles: []string{}}
 	for _, identity := range identities {
 		parts := strings.SplitN(identity, "\x00", 2)
 		var requirement *LaunchRequirement
@@ -254,7 +388,7 @@ func (s *Server) handlePreflightGuildFromBlueprint() http.HandlerFunc {
 		}
 		response, err := s.evaluateRequirements(launch.Spec, launch.DependencyProfiles, req.OrgID)
 		if err != nil {
-			ReplyError(w, http.StatusInternalServerError, "failed to check launch requirements: "+err.Error())
+			replyRequirementsError(w, err)
 			return
 		}
 		s.rememberLaunchPreflight(&response, req.UserID, req.OrgID, blueprintID)

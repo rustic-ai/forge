@@ -18,8 +18,8 @@ func ensureLaunchGuild(t *testing.T, url, guildID string) EnsureGuildResponse {
 	spec := &protocol.GuildSpec{
 		ID: guildID, Name: "Launch", Description: "launch status",
 		Agents: []protocol.AgentSpec{
-			{ID: "a", Name: "A", Description: "a", ClassName: "test.A"},
-			{ID: "b", Name: "B", Description: "b", ClassName: "test.B"},
+			{ID: "a", Name: "A", Description: "a", ClassName: "rustic_ai.core.test.A"},
+			{ID: "b", Name: "B", Description: "b", ClassName: "rustic_ai.core.test.B"},
 		},
 	}
 	resp := jsonRequest(t, http.MethodPost, url+"/manager/guilds/ensure",

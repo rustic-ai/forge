@@ -29,7 +29,7 @@ func TestHandleSpawnRejectsDependencyPreparationFailure(t *testing.T) {
 	t.Cleanup(cancel)
 	reg := loadTestRegistry(t, `entries:
   - id: TestAgent
-    class_name: "test.Agent"
+    class_name: "rustic_ai.core.test.Agent"
     runtime: uvx
     package: test-package
 `)
@@ -67,7 +67,7 @@ func TestHandleSpawnRejectsDependencyPreparationFailure(t *testing.T) {
 	req := &protocol.SpawnRequest{
 		RequestID: "req-prewarm-failure",
 		GuildID:   "g1",
-		AgentSpec: protocol.AgentSpec{ID: "a1", ClassName: "test.Agent"},
+		AgentSpec: protocol.AgentSpec{ID: "a1", ClassName: "rustic_ai.core.test.Agent"},
 	}
 	handler.handleSpawn(ctx, req)
 

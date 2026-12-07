@@ -1,0 +1,15 @@
+# A test implementation of another type.
+id: com.example.chat
+version: 1.0.0
+display_name: Example chat
+class_name: com.example.resolvers.ChatResolver
+provided_type: t.Chat
+package: example-resolver==1.0.0
+capabilities:
+- chat
+presets:
+- id: chat
+  display_name: Example chat
+  provider: local
+  capabilities:
+  - chat

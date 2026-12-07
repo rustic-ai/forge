@@ -6,7 +6,6 @@ import (
 
 	"github.com/rustic-ai/forge/forge-go/guild/store"
 	"github.com/rustic-ai/forge/forge-go/protocol"
-	"github.com/rustic-ai/forge/forge-go/registry"
 )
 
 // blockedRequirements checks a stored guild's credentials before Forge relaunches it or retries
@@ -45,14 +44,11 @@ func (s *Server) blockedRequirements(model *store.GuildModel, agentIDs []string)
 
 // evaluateAgentRequirements is evaluateRequirements for some of a guild's agents.
 func (s *Server) evaluateAgentRequirements(spec *protocol.GuildSpec, dependencyProfiles map[string][]string, agentIDs []string, orgID string) (LaunchPreflightResponse, error) {
-	if s.credentialRegistry == nil {
-		reg, err := registry.Load("", s.oauthManager)
-		if err != nil {
-			return LaunchPreflightResponse{}, err
-		}
-		s.credentialRegistry = reg
+	reg, err := s.agentRegistry()
+	if err != nil {
+		return LaunchPreflightResponse{}, err
 	}
-	profiles, err := loadConfiguredDependencyProfilesFor(dependencyConfigPath(), spec.App())
+	profiles, err := newProfileSource(s.store, orgID).load()
 	if err != nil {
 		return LaunchPreflightResponse{}, err
 	}
@@ -66,7 +62,7 @@ func (s *Server) evaluateAgentRequirements(spec *protocol.GuildSpec, dependencyP
 		if !wanted[agent.ID] {
 			continue
 		}
-		agentRequirements, err := resolveAgentCredentialRequirements(agent, dependencyProfiles[agent.ID], s.credentialRegistry, profiles)
+		agentRequirements, err := resolveAgentCredentialRequirements(agent, dependencyProfiles[agent.ID], reg, profiles, orgID)
 		if err != nil {
 			return LaunchPreflightResponse{}, err
 		}

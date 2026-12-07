@@ -235,7 +235,7 @@ func (s *Server) HandleManagerEnsureAgent(w http.ResponseWriter, r *http.Request
 		ReplyError(w, http.StatusUnprocessableEntity, "agent id is required")
 		return
 	}
-	profiles, err := loadConfiguredDependencyProfiles(dependencyConfigPath())
+	profiles, err := newProfileSource(s.store, guildModel.OrganizationID).load()
 	if err != nil {
 		ReplyError(w, http.StatusInternalServerError, "failed to load dependency profiles")
 		return
@@ -266,6 +266,14 @@ func (s *Server) HandleManagerEnsureAgent(w http.ResponseWriter, r *http.Request
 	}
 	missing := []launchevents.CredentialNeed{}
 	if !isManager {
+		boundProfiles, status, err := s.prepareAddedAgent(guildModel, &spec, validatedProfiles)
+		if err != nil {
+			ReplyError(w, status, err.Error())
+			return
+		}
+		for _, profileID := range boundProfiles {
+			validatedProfiles = appendUniqueProfileKey(validatedProfiles, profileID)
+		}
 		missing = s.missingAgentCredentials(guildModel, &spec, validatedProfiles)
 	}
 
@@ -290,6 +298,7 @@ func (s *Server) HandleManagerEnsureAgent(w http.ResponseWriter, r *http.Request
 				AgentID:            spec.ID,
 				Created:            false,
 				MissingCredentials: missing,
+				AgentSpec:          &spec,
 			})
 			return
 		}
@@ -314,6 +323,7 @@ func (s *Server) HandleManagerEnsureAgent(w http.ResponseWriter, r *http.Request
 			AgentID:            spec.ID,
 			Created:            false,
 			MissingCredentials: missing,
+			AgentSpec:          &spec,
 		})
 		return
 	} else if !errors.Is(err, store.ErrNotFound) {
@@ -331,6 +341,7 @@ func (s *Server) HandleManagerEnsureAgent(w http.ResponseWriter, r *http.Request
 		AgentID:            spec.ID,
 		Created:            true,
 		MissingCredentials: missing,
+		AgentSpec:          &spec,
 	})
 }
 

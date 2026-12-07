@@ -43,7 +43,7 @@ Starts the central control plane: HTTP API, metastore, scheduler, node registry,
 | `--manager-api-base-url` | *(unset)* | Base URL for the internal manager API surface. |
 | `--data-dir` | `<forge-home>/data` | Directory for central file storage. |
 | `--dependency-config` | *(default dependency map under `conf/`)* | Path to the dependency configuration file. |
-| `--state-store` | *(in-memory)* | State store backend; `diskcache` enables an on-disk cache. |
+| `--state-store` | *(in-memory)* | State store for guilds that name none: `diskcache` keeps state in files under the Forge home; `nats` keeps it in the NATS server (needs `--backend nats`; an entry expires 60 days after its last write) and installs `rusticai-nats` for guild managers. |
 
 !!! warning "Compiled defaults vs. runbook examples"
     The compiled defaults are `--listen :9090` and `sqlite://<forge-home>/data/forge.db`. The README's single-process example explicitly overrides these with `--listen :3001` and `--db sqlite:////tmp/forge-local.db` (note the four slashes for an absolute SQLite path) — those are overrides, not what you get if you omit the flags.

@@ -296,6 +296,40 @@ func TestDefaultStoresStayRemoved(t *testing.T) {
 	}
 }
 
+func TestDefaultStoresListTheirAppsOnTheFirstRequest(t *testing.T) {
+	fake := newFakeStore(t)
+	fake.publish(t, buildTestApp(t, testAppOptions{}), "1.0.0")
+	t.Setenv(DefaultStoresEnv, fake.server.URL)
+	env := newStoreTestEnv(t)
+
+	// A new organization's first request adds the default store; Studio's
+	// first run asks once, so the answer must already hold its apps.
+	if apps := env.storeApps(t); len(apps) != 1 || apps[0].Newest != "1.0.0" {
+		t.Fatalf("first listing = %+v", apps)
+	}
+}
+
+func TestStoreAppsCarryCreationAndUpdateDates(t *testing.T) {
+	env := newStoreTestEnv(t)
+	fake := newFakeStore(t)
+	fake.publish(t, buildTestApp(t, testAppOptions{}), "1.0.0")
+	updated := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	fake.mu.Lock()
+	fake.catalog.Apps[0].Created, fake.catalog.Apps[0].UpdatedAt = "2026-03-10", &updated
+	fake.mu.Unlock()
+	fake.setVersion(fake.catalog.Apps[0].ID, "1.0.0", func(v *appstore.CatalogVersion) { v.UpdatedAt = &updated })
+	env.addStore(t, fake.server.URL)
+
+	apps := env.storeApps(t)
+	if len(apps) != 1 || apps[0].Created != "2026-03-10" || apps[0].UpdatedAt == nil || !apps[0].UpdatedAt.Equal(updated) {
+		t.Fatalf("apps = %+v", apps)
+	}
+	offer := apps[0].Stores[0]
+	if offer.Created != "2026-03-10" || offer.Versions[0].UpdatedAt == nil || !offer.Versions[0].UpdatedAt.Equal(updated) {
+		t.Fatalf("offer = %+v", offer)
+	}
+}
+
 func TestAppStoreRefreshKeepsLastGoodCatalog(t *testing.T) {
 	env := newStoreTestEnv(t)
 	fake := newFakeStore(t)
@@ -329,5 +363,37 @@ func TestParseStoreWithoutCatalog(t *testing.T) {
 		if parsed.catalog != nil || len(parsed.warnings) != 0 {
 			t.Fatalf("catalog %q: got catalog %v, warnings %v", raw, parsed.catalog, parsed.warnings)
 		}
+	}
+}
+
+func TestAppStoreListsDependencies(t *testing.T) {
+	env := newStoreTestEnv(t)
+	fake := newFakeStore(t)
+	sum := strings.Repeat("ab", 32)
+	fake.catalog.Dependencies = []appstore.CatalogDependency{{
+		ID: "com.example.search", DisplayName: "Search",
+		Versions: []appstore.CatalogDependencyVersion{
+			{Version: "1.1.0", ProvidedType: "x.Search", URL: "deps/b.rdep", SHA256: sum, Size: 10},
+			{Version: "1.0.0", ProvidedType: "x.Search", URL: "deps/a.rdep", SHA256: sum, Size: 10},
+		},
+	}}
+	env.addStore(t, fake.server.URL)
+	if err := env.db.SaveDependencyImplementation(&store.DependencyImplementation{ID: "com.example.search", Version: "1.0.0", ProvidedType: "x.Search", Source: "builtin"}); err != nil {
+		t.Fatal(err)
+	}
+
+	rr := env.send(http.MethodGet, "/catalog/app-stores/dependencies"+orgQuery, nil, nil)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status %d: %s", rr.Code, rr.Body.String())
+	}
+	var deps []StoreDependency
+	if err := json.Unmarshal(rr.Body.Bytes(), &deps); err != nil {
+		t.Fatal(err)
+	}
+	if len(deps) != 2 || deps[0].Version != "1.1.0" || deps[0].Added || !deps[1].Added || deps[0].DisplayName != "Search" || deps[1].DisplayName != "Search" {
+		t.Fatalf("deps = %+v", deps)
+	}
+	if deps[0].Store.Name != "Test store" || deps[0].SignedBy == nil {
+		t.Fatalf("store ref or signers missing: %+v", deps[0])
 	}
 }

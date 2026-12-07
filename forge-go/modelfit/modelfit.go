@@ -189,7 +189,10 @@ type catalogFile struct {
 	Models []ModelProfile `yaml:"models"`
 }
 
-func LoadProfiles(catalogPath, dependencyConfigPath string) ([]ModelProfile, error) {
+// LoadProfiles reads the local model catalog and matches each model to the
+// dependency profile of its dependency_key in deps. A model with no profile
+// in deps is left out: the organization hasn't set it up.
+func LoadProfiles(catalogPath string, deps map[string]protocol.DependencySpec) ([]ModelProfile, error) {
 	fileData, err := os.ReadFile(catalogPath)
 	if err != nil {
 		return nil, fmt.Errorf("read local model catalog: %w", err)
@@ -198,11 +201,6 @@ func LoadProfiles(catalogPath, dependencyConfigPath string) ([]ModelProfile, err
 	var catalog catalogFile
 	if err := yaml.Unmarshal(fileData, &catalog); err != nil {
 		return nil, fmt.Errorf("parse local model catalog: %w", err)
-	}
-
-	deps, err := loadDependencySpecs(dependencyConfigPath)
-	if err != nil {
-		return nil, err
 	}
 
 	out := make([]ModelProfile, 0, len(catalog.Models))
@@ -223,7 +221,7 @@ func LoadProfiles(catalogPath, dependencyConfigPath string) ([]ModelProfile, err
 		}
 		spec, ok := deps[model.DependencyKey]
 		if !ok {
-			return nil, fmt.Errorf("local model dependency key %q not found in dependency config", model.DependencyKey)
+			continue
 		}
 		if spec.ClassName == "" {
 			return nil, fmt.Errorf("dependency config entry %q missing class_name", model.DependencyKey)
@@ -492,22 +490,6 @@ func fitWeight(level FitLevel) int {
 	default:
 		return 1
 	}
-}
-
-func loadDependencySpecs(path string) (map[string]protocol.DependencySpec, error) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return nil, fmt.Errorf("read dependency config: %w", err)
-	}
-	var specs map[string]protocol.DependencySpec
-	if err := yaml.Unmarshal(data, &specs); err != nil {
-		return nil, fmt.Errorf("parse dependency config: %w", err)
-	}
-	for key, spec := range specs {
-		spec.Normalize()
-		specs[key] = spec
-	}
-	return specs, nil
 }
 
 func normalizeStrings(items []string) []string {

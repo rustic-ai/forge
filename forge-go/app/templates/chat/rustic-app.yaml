@@ -2,11 +2,14 @@
 # folder into a .rustic package. !code inlines a text file; !include pulls in
 # another YAML file. Paths are relative to the file that uses them and must
 # stay inside this folder.
-schema: 1
+schema: 2
 id: __APP_ID__
 version: 0.1.0
 publisher: __PUBLISHER__
 license: Apache-2.0
+# The day the app was first made; every version keeps it. Pack stamps each
+# version's update time itself.
+created: __CREATED__
 
 listing:
   name: __APP_NAME__

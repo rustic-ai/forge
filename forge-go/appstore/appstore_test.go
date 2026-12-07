@@ -377,3 +377,47 @@ func TestFetchImage(t *testing.T) {
 		t.Error("an oversized image should be refused")
 	}
 }
+
+func TestParseAndResolveDependencies(t *testing.T) {
+	version := func(v, providedType, url, sum string) string {
+		return `{"version":"` + v + `","provided_type":"` + providedType + `","url":"` + url + `","sha256":"` + sum + `","size":10}`
+	}
+	data := []byte(`{"schema":1,"name":"Test store","apps":[],"dependencies":[
+		{"id":"com.example.chat-resolver","publisher":"Rustic AI","versions":[` +
+		version("1.0.0", "t.LLM", "dependencies/com.example.chat-resolver-1.0.0.rdep", strings.ToUpper(validSHA)) + `,` +
+		version("1.0.0", "t.LLM", "dup", validSHA) + `,` +
+		version("1.1.0", "", "x", validSHA) + `,` +
+		version("1.2.0", "t.LLM", "x", "short") + `]},
+		{"id":"Bad Id","versions":[` + version("1.0.0", "t.LLM", "x", validSHA) + `]}
+	]}`)
+	catalog, warnings, err := Parse(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(catalog.Dependencies) != 1 || len(catalog.Dependencies[0].Versions) != 1 || len(warnings) != 4 {
+		t.Fatalf("dependencies = %+v, warnings = %q", catalog.Dependencies, warnings)
+	}
+	base, _ := url.Parse("https://apps.example.com/store/rustic-store.json")
+	catalog.Resolve(base)
+	dep := catalog.Dependency("com.example.chat-resolver", "1.0.0")
+	if dep == nil || dep.SHA256 != validSHA || dep.Publisher != "Rustic AI" || dep.URL != "https://apps.example.com/store/dependencies/com.example.chat-resolver-1.0.0.rdep" {
+		t.Fatalf("dependency = %+v", dep)
+	}
+	if catalog.Dependency("com.example.chat-resolver", "2.0.0") != nil {
+		t.Fatal("found a version the store doesn't list")
+	}
+}
+
+func TestAddDependencyVersionListsTheNewestVersionsDetails(t *testing.T) {
+	var catalog Catalog
+	catalog.AddDependencyVersion(CatalogDependency{ID: "com.example.search", Publisher: "Signer", DisplayName: "Old"},
+		CatalogDependencyVersion{Version: "1.1.0"})
+	catalog.AddDependencyVersion(CatalogDependency{ID: "com.example.search", Publisher: "Example", DisplayName: "New"},
+		CatalogDependencyVersion{Version: "1.1.1"})
+	catalog.AddDependencyVersion(CatalogDependency{ID: "com.example.search", Publisher: "Older", DisplayName: "Oldest"},
+		CatalogDependencyVersion{Version: "1.0.0"})
+	dep := catalog.Dependencies[0]
+	if dep.Publisher != "Example" || dep.DisplayName != "New" || dep.Versions[0].Version != "1.1.1" {
+		t.Fatalf("dependency = %+v", dep)
+	}
+}

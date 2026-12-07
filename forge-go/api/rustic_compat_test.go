@@ -7,13 +7,13 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"path/filepath"
 	"testing"
 
 	"github.com/alicebob/miniredis/v2"
 	"github.com/redis/go-redis/v9"
 	"github.com/rustic-ai/forge/forge-go/control"
+	"github.com/rustic-ai/forge/forge-go/dependencies/deptest"
 	"github.com/rustic-ai/forge/forge-go/guild/store"
 	"github.com/rustic-ai/forge/forge-go/messaging"
 	"github.com/rustic-ai/forge/forge-go/protocol"
@@ -131,7 +131,7 @@ func TestRusticFileRoutes_ProxyStyleRewrite(t *testing.T) {
 			ID:          "g-rustic-files",
 			Name:        "Rustic Files",
 			Description: "guild for rustic file parity tests",
-			Agents:      []protocol.AgentSpec{},
+			Agents:      []protocol.AgentSpec{{ID: "files-agent", Name: "Files", ClassName: "rustic_ai.core.test.FileAgent"}},
 			Properties:  map[string]any{},
 		},
 		OrganizationID: "org-1",
@@ -243,8 +243,10 @@ func TestRusticConfiguredDependenciesRoutes(t *testing.T) {
 	t.Setenv("FORGE_IDENTITY_MODE", "local")
 	t.Setenv("FORGE_QUOTA_MODE", "local")
 
-	configPath := filepath.Join(t.TempDir(), "agent-dependencies.yaml")
-	require.NoError(t, os.WriteFile(configPath, []byte(`
+	db, err := store.NewGormStore("sqlite", "file::memory:")
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+	deptest.Legacy(t, db, `
 llm_openai:
   class_name: rustic_ai.litellm.agent_ext.llm.LiteLLMResolver
   provided_type: rustic_ai.core.llm.LLM
@@ -268,26 +270,13 @@ llm_unavailable:
         label: Test Missing Dependency Secret
   properties:
     model: unavailable
-llm_hidden:
-  class_name: rustic_ai.litellm.agent_ext.llm.LiteLLMResolver
-  provided_type: rustic_ai.core.llm.LLM
-  catalog:
-    display_name: Hidden LLM
-    selectable: false
-  properties:
-    model: hidden
-`), 0o600))
-	t.Setenv("FORGE_DEPENDENCY_CONFIG", configPath)
-
-	db, err := store.NewGormStore("sqlite", "file::memory:")
-	require.NoError(t, err)
-	defer func() { _ = db.Close() }()
+`, testOrgID)
 
 	s := NewServer(db, nil, nil, nil, nil, ":0")
 	router := s.buildRouter()
 
 	t.Run("list all", func(t *testing.T) {
-		req := httptest.NewRequest(http.MethodGet, "/rustic/catalog/dependencies", nil)
+		req := httptest.NewRequest(http.MethodGet, "/rustic/catalog/dependencies?organization_id="+testOrgID, nil)
 		rr := httptest.NewRecorder()
 		router.ServeHTTP(rr, req)
 		require.Equal(t, http.StatusOK, rr.Code)
@@ -301,7 +290,7 @@ llm_hidden:
 	})
 
 	t.Run("include unavailable", func(t *testing.T) {
-		req := httptest.NewRequest(http.MethodGet, "/rustic/catalog/dependencies?include_unavailable=true", nil)
+		req := httptest.NewRequest(http.MethodGet, "/rustic/catalog/dependencies?include_unavailable=true&organization_id="+testOrgID, nil)
 		rr := httptest.NewRecorder()
 		router.ServeHTTP(rr, req)
 		require.Equal(t, http.StatusOK, rr.Code)
@@ -313,7 +302,7 @@ llm_hidden:
 	})
 
 	t.Run("filter by query", func(t *testing.T) {
-		req := httptest.NewRequest(http.MethodGet, "/rustic/catalog/dependencies?provided_type=rustic_ai.core.llm.LLM", nil)
+		req := httptest.NewRequest(http.MethodGet, "/rustic/catalog/dependencies?provided_type=rustic_ai.core.llm.LLM&organization_id="+testOrgID, nil)
 		rr := httptest.NewRecorder()
 		router.ServeHTTP(rr, req)
 		require.Equal(t, http.StatusOK, rr.Code)
@@ -326,7 +315,7 @@ llm_hidden:
 	})
 
 	t.Run("filter by path", func(t *testing.T) {
-		req := httptest.NewRequest(http.MethodGet, "/rustic/dependencies/provided-type/rustic_ai.core.filesystem.FileSystem", nil)
+		req := httptest.NewRequest(http.MethodGet, "/rustic/dependencies/provided-type/rustic_ai.core.filesystem.FileSystem?organization_id="+testOrgID, nil)
 		rr := httptest.NewRecorder()
 		router.ServeHTTP(rr, req)
 		require.Equal(t, http.StatusOK, rr.Code)
@@ -345,8 +334,10 @@ func TestRusticBlueprintDependenciesRoute(t *testing.T) {
 	t.Setenv("FORGE_IDENTITY_MODE", "local")
 	t.Setenv("FORGE_QUOTA_MODE", "local")
 
-	configPath := filepath.Join(t.TempDir(), "agent-dependencies.yaml")
-	require.NoError(t, os.WriteFile(configPath, []byte(`
+	db, err := store.NewGormStore("sqlite", "file::memory:")
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+	deptest.Legacy(t, db, `
 llm_openai:
   class_name: rustic_ai.litellm.agent_ext.llm.LiteLLMResolver
   provided_type: rustic_ai.core.llm.LLM
@@ -357,12 +348,7 @@ llm_gemini:
   provided_type: rustic_ai.core.llm.LLM
   properties:
     model: gemini/gemini-3.1
-`), 0o600))
-	t.Setenv("FORGE_DEPENDENCY_CONFIG", configPath)
-
-	db, err := store.NewGormStore("sqlite", "file::memory:")
-	require.NoError(t, err)
-	defer func() { _ = db.Close() }()
+`, testOrgID)
 
 	depType := "rustic_ai.core.llm.LLM"
 	varName := "llm"
@@ -406,7 +392,7 @@ llm_gemini:
 	s := NewServer(db, nil, nil, nil, nil, ":0")
 	router := s.buildRouter()
 
-	req := httptest.NewRequest(http.MethodGet, "/rustic/catalog/blueprints/"+bp.ID+"/dependencies", nil)
+	req := httptest.NewRequest(http.MethodGet, "/rustic/catalog/blueprints/"+bp.ID+"/dependencies?organization_id="+testOrgID, nil)
 	rr := httptest.NewRecorder()
 	router.ServeHTTP(rr, req)
 	require.Equal(t, http.StatusOK, rr.Code)

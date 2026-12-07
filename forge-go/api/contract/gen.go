@@ -329,6 +329,42 @@ func (e DependencyAvailabilityStatus) Valid() bool {
 	}
 }
 
+// Defines values for DependencyBindingLevel.
+const (
+	DependencyBindingLevelApp DependencyBindingLevel = "app"
+	DependencyBindingLevelOrg DependencyBindingLevel = "org"
+)
+
+// Valid indicates whether the value is a known member of the DependencyBindingLevel enum.
+func (e DependencyBindingLevel) Valid() bool {
+	switch e {
+	case DependencyBindingLevelApp:
+		return true
+	case DependencyBindingLevelOrg:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for DependencyBindingRequestLevel.
+const (
+	DependencyBindingRequestLevelApp DependencyBindingRequestLevel = "app"
+	DependencyBindingRequestLevelOrg DependencyBindingRequestLevel = "org"
+)
+
+// Valid indicates whether the value is a known member of the DependencyBindingRequestLevel enum.
+func (e DependencyBindingRequestLevel) Valid() bool {
+	switch e {
+	case DependencyBindingRequestLevelApp:
+		return true
+	case DependencyBindingRequestLevelOrg:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for FunctionalTransformerStyle.
 const (
 	FunctionalTransformerStyleContentBasedRouter FunctionalTransformerStyle = "content_based_router"
@@ -550,13 +586,16 @@ func (e LaunchPreparationResponseStatus) Valid() bool {
 
 // Defines values for LaunchRequirementKind.
 const (
-	LaunchRequirementKindOauth  LaunchRequirementKind = "oauth"
-	LaunchRequirementKindSecret LaunchRequirementKind = "secret"
+	LaunchRequirementKindDependency LaunchRequirementKind = "dependency"
+	LaunchRequirementKindOauth      LaunchRequirementKind = "oauth"
+	LaunchRequirementKindSecret     LaunchRequirementKind = "secret"
 )
 
 // Valid indicates whether the value is a known member of the LaunchRequirementKind enum.
 func (e LaunchRequirementKind) Valid() bool {
 	switch e {
+	case LaunchRequirementKindDependency:
+		return true
 	case LaunchRequirementKindOauth:
 		return true
 	case LaunchRequirementKindSecret:
@@ -749,6 +788,13 @@ type AddAppStoreRequest struct {
 	UserId *string `json:"user_id,omitempty"`
 }
 
+// AddDependencyImplementationRequest defines model for AddDependencyImplementationRequest.
+type AddDependencyImplementationRequest struct {
+	Id      string `json:"id"`
+	StoreId string `json:"store_id"`
+	Version string `json:"version"`
+}
+
 // AddMessageToBoardRequest defines model for AddMessageToBoardRequest.
 type AddMessageToBoardRequest struct {
 	MessageId string `json:"message_id"`
@@ -869,6 +915,27 @@ type AgentLaunchFailureLifecycle string
 type AgentNameWithIcon struct {
 	AgentName string `json:"agent_name"`
 	Icon      string `json:"icon"`
+}
+
+// AgentOverride defines model for AgentOverride.
+type AgentOverride struct {
+	AppId     *string                `json:"app_id,omitempty"`
+	ClassName string                 `json:"class_name"`
+	Entry     map[string]interface{} `json:"entry"`
+
+	// Global Set for an override of every app, which only a host administrator may change.
+	Global    *bool     `json:"global,omitempty"`
+	UpdatedAt time.Time `json:"updated_at"`
+	UpdatedBy *string   `json:"updated_by,omitempty"`
+}
+
+// AgentOverrideRequest defines model for AgentOverrideRequest.
+type AgentOverrideRequest struct {
+	// AppId The installed app it applies to; empty for every app.
+	AppId *string `json:"app_id,omitempty"`
+
+	// Entry A registry entry, as in registry.yaml.
+	Entry map[string]interface{} `json:"entry"`
 }
 
 // AgentSpecInput A specification for an agent that describes its name, description, and properties.
@@ -1107,6 +1174,17 @@ type AppInspectResponse struct {
 // AppInspectResponseTrustMode The app trust policy the server applied.
 type AppInspectResponseTrustMode string
 
+// AppInstallConflict Why an install was refused with 409: the version is already installed (blueprint_id), or it asks for agent access that wasn't approved for the installed version (access_to_approve; install again with approve_access).
+type AppInstallConflict struct {
+	// AccessToApprove The agent access this version asks for beyond what was approved for the installed version.
+	AccessToApprove *[]string `json:"access_to_approve,omitempty"`
+
+	// BlueprintId The installed version's blueprint, when the version is already installed.
+	BlueprintId *string             `json:"blueprint_id,omitempty"`
+	Detail      string              `json:"detail"`
+	Inspection  *AppInspectResponse `json:"inspection,omitempty"`
+}
+
 // AppInstallResult defines model for AppInstallResult.
 type AppInstallResult struct {
 	AppId       string `json:"app_id"`
@@ -1142,11 +1220,14 @@ type AppListing struct {
 type AppManifest struct {
 	Blueprint map[string]interface{} `json:"blueprint"`
 	BuiltWith *string                `json:"built_with,omitempty"`
-	Engines   *map[string]string     `json:"engines,omitempty"`
-	Files     *map[string]string     `json:"files,omitempty"`
-	Id        string                 `json:"id"`
-	License   *string                `json:"license,omitempty"`
-	Listing   AppListing             `json:"listing"`
+
+	// Created The day the app was first made, such as 2026-03-10, from rustic-app.yaml.
+	Created *openapi_types.Date `json:"created,omitempty"`
+	Engines *map[string]string  `json:"engines,omitempty"`
+	Files   *map[string]string  `json:"files,omitempty"`
+	Id      string              `json:"id"`
+	License *string             `json:"license,omitempty"`
+	Listing AppListing          `json:"listing"`
 
 	// Locks Locked Python environments: python, platform, environments (agent class to lock file, for classes with one environment) and agents (agent name to lock file).
 	Locks        *map[string]interface{} `json:"locks,omitempty"`
@@ -1155,10 +1236,31 @@ type AppManifest struct {
 	Requires     *map[string]interface{} `json:"requires,omitempty"`
 
 	// Sbom Path of the package's CycloneDX SBOM.
-	Sbom                 *string                `json:"sbom,omitempty"`
-	Schema               int                    `json:"schema"`
+	Sbom   *string `json:"sbom,omitempty"`
+	Schema int     `json:"schema"`
+
+	// UpdatedAt When the package was built (SOURCE_DATE_EPOCH, when set).
+	UpdatedAt            *time.Time             `json:"updated_at,omitempty"`
 	Version              string                 `json:"version"`
 	AdditionalProperties map[string]interface{} `json:"-"`
+}
+
+// AppNeed A dependency an installed app version's agents need, with the agents that need it.
+type AppNeed struct {
+	AgentNames []string `json:"agent_names"`
+
+	// Capabilities Capabilities the bound profile must have.
+	Capabilities []string `json:"capabilities"`
+	Key          string   `json:"key"`
+
+	// Scopes The scopes the agents use it at: agent, guild or org.
+	Scopes []string `json:"scopes"`
+
+	// Shared Used at guild or organization scope somewhere, so it is bound once for every agent, at app or organization level.
+	Shared bool `json:"shared"`
+
+	// Type The type the bound profile must provide.
+	Type string `json:"type"`
 }
 
 // AppPackageChange defines model for AppPackageChange.
@@ -1170,6 +1272,9 @@ type AppPackageChange struct {
 
 // AppPackageUpload defines model for AppPackageUpload.
 type AppPackageUpload struct {
+	// ApproveAccess Approves the agent access this version asks for beyond what was approved for the installed version. Without it, such an install answers 409 with access_to_approve. Install only.
+	ApproveAccess *bool `json:"approve_access,omitempty"`
+
 	// File The .rustic package.
 	File openapi_types.File `json:"file"`
 
@@ -1283,6 +1388,9 @@ type AppStore struct {
 type AppStoreApp struct {
 	AppId string `json:"app_id"`
 
+	// Created The day the app was first made, such as 2026-03-10, from the store the listing comes from.
+	Created *openapi_types.Date `json:"created,omitempty"`
+
 	// InstalledVersion The organization's highest installed version.
 	InstalledVersion *string `json:"installed_version,omitempty"`
 
@@ -1295,10 +1403,29 @@ type AppStoreApp struct {
 	NewestStore     *string         `json:"newest_store,omitempty"`
 	Stores          []AppStoreOffer `json:"stores"`
 	UpdateAvailable bool            `json:"update_available"`
+
+	// UpdatedAt When the newest version was packed.
+	UpdatedAt *time.Time `json:"updated_at,omitempty"`
+}
+
+// AppStoreDependency A dependency implementation version a store offers.
+type AppStoreDependency struct {
+	// Added This version is already stored in Forge.
+	Added        bool             `json:"added"`
+	Description  *string          `json:"description,omitempty"`
+	DisplayName  *string          `json:"display_name,omitempty"`
+	Id           string           `json:"id"`
+	ProvidedType string           `json:"provided_type"`
+	Publisher    *string          `json:"publisher,omitempty"`
+	SignedBy     []AppStoreSigner `json:"signed_by"`
+	Store        AppStoreRef      `json:"store"`
+	Version      string           `json:"version"`
 }
 
 // AppStoreInstallRequest defines model for AppStoreInstallRequest.
 type AppStoreInstallRequest struct {
+	// ApproveAccess Approves the agent access this version asks for beyond what was approved for the installed version. Without it, such an install answers 409 with access_to_approve.
+	ApproveAccess  *bool   `json:"approve_access,omitempty"`
 	OrganizationId *string `json:"organization_id,omitempty"`
 	UserId         *string `json:"user_id,omitempty"`
 }
@@ -1315,15 +1442,31 @@ type AppStoreListing struct {
 	Tags             *[]string `json:"tags,omitempty"`
 }
 
+// AppStoreNeed A dependency an app version's agents need.
+type AppStoreNeed struct {
+	// Capabilities Capabilities the implementation must have, such as tools.
+	Capabilities *[]string `json:"capabilities,omitempty"`
+	Key          string    `json:"key"`
+
+	// Type The type the bound implementation must provide.
+	Type string `json:"type"`
+}
+
 // AppStoreOffer defines model for AppStoreOffer.
 type AppStoreOffer struct {
+	// Created The day the app was first made, such as 2026-03-10.
+	Created *openapi_types.Date `json:"created,omitempty"`
+
 	// Newest The newest version this Forge can install.
 	Newest *string `json:"newest,omitempty"`
 
 	// Page The app's page on the store's website.
-	Page      *string           `json:"page,omitempty"`
-	Publisher *string           `json:"publisher,omitempty"`
-	Store     AppStoreRef       `json:"store"`
+	Page      *string     `json:"page,omitempty"`
+	Publisher *string     `json:"publisher,omitempty"`
+	Store     AppStoreRef `json:"store"`
+
+	// UpdatedAt When the newest version was packed.
+	UpdatedAt *time.Time        `json:"updated_at,omitempty"`
 	Versions  []AppStoreVersion `json:"versions"`
 }
 
@@ -1336,8 +1479,10 @@ type AppStoreRef struct {
 
 // AppStoreRequires defines model for AppStoreRequires.
 type AppStoreRequires struct {
-	Oauth   []string `json:"oauth"`
-	Secrets []string `json:"secrets"`
+	// Needs Each distinct need (key and type) across the version's agents, so a store can show the apps that need each type.
+	Needs   *[]AppStoreNeed `json:"needs,omitempty"`
+	Oauth   []string        `json:"oauth"`
+	Secrets []string        `json:"secrets"`
 }
 
 // AppStoreSigner A signature as the store's exporter saw it. Informational: Forge checks the package's signatures itself.
@@ -1361,7 +1506,10 @@ type AppStoreVersion struct {
 	Requires     *AppStoreRequires `json:"requires,omitempty"`
 	SignedBy     []AppStoreSigner  `json:"signed_by"`
 	Size         int64             `json:"size"`
-	Version      string            `json:"version"`
+
+	// UpdatedAt When the version was packed.
+	UpdatedAt *time.Time `json:"updated_at,omitempty"`
+	Version   string     `json:"version"`
 
 	// Yanked Why the store withdrew this version.
 	Yanked *string `json:"yanked,omitempty"`
@@ -1390,6 +1538,9 @@ type AppTrustStatus string
 type AppUpgradeInfo struct {
 	// Access Network and folder access the new version adds or drops.
 	Access AppAccessChanges `json:"access"`
+
+	// AccessToApprove The agent access this version asks for that wasn't approved for the installed version. Installing it needs approve_access.
+	AccessToApprove []string `json:"access_to_approve"`
 
 	// Agents Blueprint agents compared by name.
 	Agents            AppAgentChanges `json:"agents"`
@@ -1462,6 +1613,9 @@ type BasicGuildInfo struct {
 	CreatedBy   string  `json:"created_by"`
 	Icon        *string `json:"icon,omitempty"`
 	Id          string  `json:"id"`
+
+	// IsLive Whether the guild's manager is up or starting. A guild whose status is running but that is not live (after a restart of Forge) starts again when it is relaunched, as opening its chat does. Null when Forge cannot tell.
+	IsLive *bool `json:"is_live,omitempty"`
 
 	// LastError Why the guild's manager could not start; null unless the guild is in error.
 	LastError *AgentLaunchFailure `json:"last_error,omitempty"`
@@ -1686,6 +1840,156 @@ type DependencyAvailability struct {
 // DependencyAvailabilityStatus defines model for DependencyAvailability.Status.
 type DependencyAvailabilityStatus string
 
+// DependencyBinding defines model for DependencyBinding.
+type DependencyBinding struct {
+	AppId        *string                `json:"app_id,omitempty"`
+	Key          string                 `json:"key"`
+	Level        DependencyBindingLevel `json:"level"`
+	ProfileId    string                 `json:"profile_id"`
+	ProvidedType *string                `json:"provided_type,omitempty"`
+	UpdatedAt    time.Time              `json:"updated_at"`
+}
+
+// DependencyBindingLevel defines model for DependencyBinding.Level.
+type DependencyBindingLevel string
+
+// DependencyBindingRequest defines model for DependencyBindingRequest.
+type DependencyBindingRequest struct {
+	AppId        *string                       `json:"app_id,omitempty"`
+	Key          string                        `json:"key"`
+	Level        DependencyBindingRequestLevel `json:"level"`
+	ProfileId    string                        `json:"profile_id"`
+	ProvidedType *string                       `json:"provided_type,omitempty"`
+}
+
+// DependencyBindingRequestLevel defines model for DependencyBindingRequest.Level.
+type DependencyBindingRequestLevel string
+
+// DependencyFitConflict defines model for DependencyFitConflict.
+type DependencyFitConflict struct {
+	AgentNames []string `json:"agent_names"`
+	AppId      string   `json:"app_id"`
+	Error      string   `json:"error"`
+	Lock       string   `json:"lock"`
+	Resolvers  []string `json:"resolvers"`
+	Version    string   `json:"version"`
+}
+
+// DependencyFitFailure defines model for DependencyFitFailure.
+type DependencyFitFailure struct {
+	Conflicts *[]DependencyFitConflict `json:"conflicts,omitempty"`
+	Detail    string                   `json:"detail"`
+
+	// TimedOut The check didn't finish in time; the environments keep building, so a retry reuses them.
+	TimedOut *bool `json:"timed_out,omitempty"`
+}
+
+// DependencyImplementation defines model for DependencyImplementation.
+type DependencyImplementation struct {
+	AddedAt time.Time `json:"added_at"`
+
+	// BuiltIn Shared by every organization; otherwise the requesting organization added it.
+	BuiltIn      bool                 `json:"built_in"`
+	Capabilities *[]string            `json:"capabilities,omitempty"`
+	ClassName    string               `json:"class_name"`
+	Description  *string              `json:"description,omitempty"`
+	DisplayName  string               `json:"display_name"`
+	Id           string               `json:"id"`
+	Needs        []ImplementationNeed `json:"needs"`
+
+	// Package The resolver's Python package, pinned; empty for a platform resolver.
+	Package          *string                 `json:"package,omitempty"`
+	Presets          []DependencyPreset      `json:"presets"`
+	PropertiesSchema *map[string]interface{} `json:"properties_schema,omitempty"`
+	ProvidedType     string                  `json:"provided_type"`
+
+	// Publisher The trusted publisher the signer belongs to.
+	Publisher    *string                `json:"publisher,omitempty"`
+	Requirements map[string]interface{} `json:"requirements"`
+
+	// Signer Who signed the implementation's package, as people see it.
+	Signer *string `json:"signer,omitempty"`
+
+	// Source builtin, or the id of the store it was added from.
+	Source  string `json:"source"`
+	Version string `json:"version"`
+}
+
+// DependencyPreset defines model for DependencyPreset.
+type DependencyPreset struct {
+	Aliases      *[]string `json:"aliases,omitempty"`
+	Capabilities *[]string `json:"capabilities,omitempty"`
+	Description  *string   `json:"description,omitempty"`
+	DisplayName  string    `json:"display_name"`
+
+	// Id The profile id a preset creates; defaults to the implementation id.
+	Id           *string                 `json:"id,omitempty"`
+	Properties   *map[string]interface{} `json:"properties,omitempty"`
+	Provider     *string                 `json:"provider,omitempty"`
+	Requirements *map[string]interface{} `json:"requirements,omitempty"`
+}
+
+// DependencyProfile defines model for DependencyProfile.
+type DependencyProfile struct {
+	Aliases               []string `json:"aliases"`
+	Capabilities          []string `json:"capabilities"`
+	Description           *string  `json:"description,omitempty"`
+	DisplayName           string   `json:"display_name"`
+	Id                    string   `json:"id"`
+	ImplementationId      string   `json:"implementation_id"`
+	ImplementationVersion string   `json:"implementation_version"`
+
+	// Problem Why the profile can't be used, when it can't.
+	Problem      *string                `json:"problem,omitempty"`
+	Properties   map[string]interface{} `json:"properties"`
+	ProvidedType string                 `json:"provided_type"`
+	Provider     *string                `json:"provider,omitempty"`
+	Requirements map[string]interface{} `json:"requirements"`
+	UpdatedAt    time.Time              `json:"updated_at"`
+}
+
+// DependencyProfileChatUse defines model for DependencyProfileChatUse.
+type DependencyProfileChatUse struct {
+	// AgentNames The chat's agents bound to the profile; empty when the chat only offers it for agents added later.
+	AgentNames []string `json:"agent_names"`
+	GuildId    string   `json:"guild_id"`
+	GuildName  string   `json:"guild_name"`
+}
+
+// DependencyProfileListItem A profile in the organization's list, with how many chats and bindings use it.
+type DependencyProfileListItem struct {
+	Aliases []string `json:"aliases"`
+
+	// BindingCount App and organization bindings that name the profile.
+	BindingCount int      `json:"binding_count"`
+	Capabilities []string `json:"capabilities"`
+
+	// ChatCount Chats whose agents were launched with the profile or whose configuration offers it.
+	ChatCount             int     `json:"chat_count"`
+	Description           *string `json:"description,omitempty"`
+	DisplayName           string  `json:"display_name"`
+	Id                    string  `json:"id"`
+	ImplementationId      string  `json:"implementation_id"`
+	ImplementationVersion string  `json:"implementation_version"`
+
+	// Problem Why the profile can't be used, when it can't.
+	Problem      *string                `json:"problem,omitempty"`
+	Properties   map[string]interface{} `json:"properties"`
+	ProvidedType string                 `json:"provided_type"`
+	Provider     *string                `json:"provider,omitempty"`
+	Requirements map[string]interface{} `json:"requirements"`
+	UpdatedAt    time.Time              `json:"updated_at"`
+}
+
+// DependencyProfileUsage defines model for DependencyProfileUsage.
+type DependencyProfileUsage struct {
+	Bindings []DependencyBinding        `json:"bindings"`
+	Chats    []DependencyProfileChatUse `json:"chats"`
+
+	// Detail Set when a delete was refused.
+	Detail *string `json:"detail,omitempty"`
+}
+
 // DependencySpec defines model for DependencySpec.
 type DependencySpec struct {
 	ClassName  string                `json:"class_name"`
@@ -1872,6 +2176,18 @@ type IdInfo struct {
 	Id string `json:"id"`
 }
 
+// ImplementationNeed defines model for ImplementationNeed.
+type ImplementationNeed struct {
+	Key *string `json:"key,omitempty"`
+
+	// KeyFromProperty The property of a profile that names the key.
+	KeyFromProperty *string `json:"key_from_property,omitempty"`
+
+	// Optional Injected when bound and skipped when not: the resolver works without it.
+	Optional *bool  `json:"optional,omitempty"`
+	Type     string `json:"type"`
+}
+
 // InstalledApp defines model for InstalledApp.
 type InstalledApp struct {
 	AppId string `json:"app_id"`
@@ -1885,6 +2201,9 @@ type InstalledApp struct {
 	// Latest Whether this is the organization's latest installed version of the app.
 	Latest  *bool      `json:"latest,omitempty"`
 	Listing AppListing `json:"listing"`
+
+	// Needs The dependencies this version's agents need, by key and type, from its agent entries and manifest.
+	Needs []AppNeed `json:"needs"`
 
 	// PendingCount Chats with an update in flight to or from this version.
 	PendingCount *int `json:"pending_count,omitempty"`
@@ -1910,6 +2229,32 @@ type JSONataPredicatePredicateType string
 
 // JsonValue defines model for JsonValue.
 type JsonValue = interface{}
+
+// LaunchDependencyNeed defines model for LaunchDependencyNeed.
+type LaunchDependencyNeed struct {
+	AgentIds   []string `json:"agent_ids"`
+	AgentNames []string `json:"agent_names"`
+	AppId      *string  `json:"app_id,omitempty"`
+
+	// Capabilities What the bound profile must be able to do; a profile lacking one doesn't satisfy the need.
+	Capabilities            *[]string `json:"capabilities,omitempty"`
+	Key                     string    `json:"key"`
+	PreferredImplementation *string   `json:"preferred_implementation,omitempty"`
+	ProvidedType            *string   `json:"provided_type,omitempty"`
+
+	// Reasons Why bindings that exist for the key don't satisfy it.
+	Reasons *[]string `json:"reasons,omitempty"`
+	Scopes  []string  `json:"scopes"`
+
+	// Shared Bound once, for the app or the organization, never chosen at launch: used at guild or org scope, or injected by a resolver.
+	Shared bool `json:"shared"`
+
+	// Via The profiles whose implementations need it, beside the agents. One binding of the key serves them all.
+	Via *[]string `json:"via,omitempty"`
+
+	// ViaNames The display names of the profiles in via.
+	ViaNames *[]string `json:"via_names,omitempty"`
+}
 
 // LaunchGuildFromBlueprintRequest Request to launch a guild from a blueprint.
 type LaunchGuildFromBlueprintRequest struct {
@@ -1960,9 +2305,12 @@ type LaunchPreflightRequest struct {
 
 // LaunchPreflightResponse defines model for LaunchPreflightResponse.
 type LaunchPreflightResponse struct {
-	ExpiresAt    time.Time                     `json:"expires_at"`
-	Fingerprint  string                        `json:"fingerprint"`
-	Id           string                        `json:"id"`
+	ExpiresAt   time.Time `json:"expires_at"`
+	Fingerprint string    `json:"fingerprint"`
+	Id          string    `json:"id"`
+
+	// Profiles The dependency profiles the launch binds its needs to: chosen at launch, bound for the app or the organization's defaults.
+	Profiles     []string                      `json:"profiles"`
 	Ready        bool                          `json:"ready"`
 	Requirements []LaunchRequirement           `json:"requirements"`
 	Status       LaunchPreflightResponseStatus `json:"status"`
@@ -2011,6 +2359,7 @@ type LaunchPreparationResponseStatus string
 // LaunchRequirement defines model for LaunchRequirement.
 type LaunchRequirement struct {
 	Action        *LaunchRequirementAction  `json:"action,omitempty"`
+	Dependency    *LaunchDependencyNeed     `json:"dependency,omitempty"`
 	Id            string                    `json:"id"`
 	Kind          LaunchRequirementKind     `json:"kind"`
 	Label         string                    `json:"label"`
@@ -2438,6 +2787,24 @@ type RusticCapabilitiesResponse struct {
 	Version      string   `json:"version"`
 }
 
+// SaveDependencyProfileRequest defines model for SaveDependencyProfileRequest.
+type SaveDependencyProfileRequest struct {
+	Aliases          *[]string `json:"aliases,omitempty"`
+	Capabilities     *[]string `json:"capabilities,omitempty"`
+	Description      *string   `json:"description,omitempty"`
+	DisplayName      *string   `json:"display_name,omitempty"`
+	ImplementationId string    `json:"implementation_id"`
+
+	// ImplementationVersion Defaults to the newest stored version.
+	ImplementationVersion *string `json:"implementation_version,omitempty"`
+
+	// Preset Fills in what the request leaves out from this preset.
+	Preset       *string                 `json:"preset,omitempty"`
+	Properties   *map[string]interface{} `json:"properties,omitempty"`
+	Provider     *string                 `json:"provider,omitempty"`
+	Requirements *map[string]interface{} `json:"requirements,omitempty"`
+}
+
 // SecretDeleteResponse defines model for SecretDeleteResponse.
 type SecretDeleteResponse struct {
 	Deleted bool   `json:"deleted"`
@@ -2532,6 +2899,11 @@ type TypeEqualsPredicate struct {
 
 // TypeEqualsPredicatePredicateType defines model for TypeEqualsPredicate.PredicateType.
 type TypeEqualsPredicatePredicateType string
+
+// UpdateProfileImplementationRequest defines model for UpdateProfileImplementationRequest.
+type UpdateProfileImplementationRequest struct {
+	Version string `json:"version"`
+}
 
 // UpdateSecretRequest defines model for UpdateSecretRequest.
 type UpdateSecretRequest struct {
@@ -2783,6 +3155,33 @@ type GetMessageSchemaByClassParams struct {
 	MessageClass string `form:"message_class" json:"message_class"`
 }
 
+// DeleteAgentOverrideParams defines parameters for DeleteAgentOverride.
+type DeleteAgentOverrideParams struct {
+	// OrganizationId The organization. Defaults to Forge's local organization; a front end's X-Forge-Effective-Org wins, and naming another is refused.
+	OrganizationId *string `form:"organization_id,omitempty" json:"organization_id,omitempty"`
+
+	// AppId The app; empty for a global override.
+	AppId *string `form:"app_id,omitempty" json:"app_id,omitempty"`
+
+	// ClassName The class.
+	ClassName string `form:"class_name" json:"class_name"`
+}
+
+// ListAgentOverridesParams defines parameters for ListAgentOverrides.
+type ListAgentOverridesParams struct {
+	// OrganizationId The organization. Defaults to Forge's local organization; a front end's X-Forge-Effective-Org wins, and naming another is refused.
+	OrganizationId *string `form:"organization_id,omitempty" json:"organization_id,omitempty"`
+
+	// AppId An app the organization installed: list only the overrides that apply to it.
+	AppId *string `form:"app_id,omitempty" json:"app_id,omitempty"`
+}
+
+// SaveAgentOverrideParams defines parameters for SaveAgentOverride.
+type SaveAgentOverrideParams struct {
+	// OrganizationId The organization. Defaults to Forge's local organization; a front end's X-Forge-Effective-Org wins, and naming another is refused.
+	OrganizationId *string `form:"organization_id,omitempty" json:"organization_id,omitempty"`
+}
+
 // GetAgentsParams defines parameters for GetAgents.
 type GetAgentsParams struct {
 	ClassNames *[]string `form:"class_names,omitempty" json:"class_names,omitempty"`
@@ -2803,6 +3202,12 @@ type GetMessageSchemaByFormatParams struct {
 // GetAgentByClassNameParams defines parameters for GetAgentByClassName.
 type GetAgentByClassNameParams struct {
 	Sqldb *string `form:"sqldb,omitempty" json:"sqldb,omitempty"`
+
+	// AppId Read the class as this installed app defines it.
+	AppId *string `form:"app_id,omitempty" json:"app_id,omitempty"`
+
+	// AppVersion The app version.
+	AppVersion *string `form:"app_version,omitempty" json:"app_version,omitempty"`
 }
 
 // ListAppStoresParams defines parameters for ListAppStores.
@@ -2819,6 +3224,12 @@ type AddAppStoreParams struct {
 
 // ListAppStoreAppsParams defines parameters for ListAppStoreApps.
 type ListAppStoreAppsParams struct {
+	// OrganizationId The organization whose stores these are. Defaults to Forge's local organization.
+	OrganizationId *string `form:"organization_id,omitempty" json:"organization_id,omitempty"`
+}
+
+// ListAppStoreDependenciesParams defines parameters for ListAppStoreDependencies.
+type ListAppStoreDependenciesParams struct {
 	// OrganizationId The organization whose stores these are. Defaults to Forge's local organization.
 	OrganizationId *string `form:"organization_id,omitempty" json:"organization_id,omitempty"`
 }
@@ -2962,6 +3373,87 @@ type ListConfiguredDependenciesParams struct {
 	IncludeUnavailable *bool   `form:"include_unavailable,omitempty" json:"include_unavailable,omitempty"`
 }
 
+// DeleteDependencyBindingParams defines parameters for DeleteDependencyBinding.
+type DeleteDependencyBindingParams struct {
+	// OrganizationId The organization. Defaults to Forge's local organization.
+	OrganizationId *string `form:"organization_id,omitempty" json:"organization_id,omitempty"`
+
+	// Level org or app
+	Level string `form:"level" json:"level"`
+
+	// AppId The app, for an app binding.
+	AppId *string `form:"app_id,omitempty" json:"app_id,omitempty"`
+
+	// Key The need key.
+	Key string `form:"key" json:"key"`
+
+	// ProvidedType The need type.
+	ProvidedType *string `form:"provided_type,omitempty" json:"provided_type,omitempty"`
+}
+
+// ListDependencyBindingsParams defines parameters for ListDependencyBindings.
+type ListDependencyBindingsParams struct {
+	// OrganizationId The organization. Defaults to Forge's local organization.
+	OrganizationId *string `form:"organization_id,omitempty" json:"organization_id,omitempty"`
+
+	// AppId Only this app's bindings.
+	AppId *string `form:"app_id,omitempty" json:"app_id,omitempty"`
+}
+
+// SaveDependencyBindingParams defines parameters for SaveDependencyBinding.
+type SaveDependencyBindingParams struct {
+	// OrganizationId The organization. Defaults to Forge's local organization.
+	OrganizationId *string `form:"organization_id,omitempty" json:"organization_id,omitempty"`
+}
+
+// ListDependencyImplementationsParams defines parameters for ListDependencyImplementations.
+type ListDependencyImplementationsParams struct {
+	// OrganizationId The organization. Defaults to Forge's local organization.
+	OrganizationId *string `form:"organization_id,omitempty" json:"organization_id,omitempty"`
+
+	// ProvidedType Only implementations of this type.
+	ProvidedType *string `form:"provided_type,omitempty" json:"provided_type,omitempty"`
+}
+
+// AddDependencyImplementationParams defines parameters for AddDependencyImplementation.
+type AddDependencyImplementationParams struct {
+	// OrganizationId The organization. Defaults to Forge's local organization.
+	OrganizationId *string `form:"organization_id,omitempty" json:"organization_id,omitempty"`
+}
+
+// ListDependencyProfilesParams defines parameters for ListDependencyProfiles.
+type ListDependencyProfilesParams struct {
+	// OrganizationId The organization. Defaults to Forge's local organization.
+	OrganizationId *string `form:"organization_id,omitempty" json:"organization_id,omitempty"`
+}
+
+// DeleteDependencyProfileParams defines parameters for DeleteDependencyProfile.
+type DeleteDependencyProfileParams struct {
+	// OrganizationId The organization. Defaults to Forge's local organization.
+	OrganizationId *string `form:"organization_id,omitempty" json:"organization_id,omitempty"`
+
+	// RebindTo Another profile of the organization, providing the same type, to move the profile's bindings to. Without it they are deleted.
+	RebindTo *string `form:"rebind_to,omitempty" json:"rebind_to,omitempty"`
+}
+
+// SaveDependencyProfileParams defines parameters for SaveDependencyProfile.
+type SaveDependencyProfileParams struct {
+	// OrganizationId The organization. Defaults to Forge's local organization.
+	OrganizationId *string `form:"organization_id,omitempty" json:"organization_id,omitempty"`
+}
+
+// UpdateDependencyProfileImplementationParams defines parameters for UpdateDependencyProfileImplementation.
+type UpdateDependencyProfileImplementationParams struct {
+	// OrganizationId The organization. Defaults to Forge's local organization.
+	OrganizationId *string `form:"organization_id,omitempty" json:"organization_id,omitempty"`
+}
+
+// GetDependencyProfileUsageParams defines parameters for GetDependencyProfileUsage.
+type GetDependencyProfileUsageParams struct {
+	// OrganizationId The organization. Defaults to Forge's local organization.
+	OrganizationId *string `form:"organization_id,omitempty" json:"organization_id,omitempty"`
+}
+
 // GetBlueprintForGuildParams defines parameters for GetBlueprintForGuild.
 type GetBlueprintForGuildParams struct {
 	Sqldb *string `form:"sqldb,omitempty" json:"sqldb,omitempty"`
@@ -3079,6 +3571,9 @@ type StartGuildUpgradeJSONRequestBody = StartUpgradeRequest
 // PlanGuildUpgradeJSONRequestBody defines body for PlanGuildUpgrade for application/json ContentType.
 type PlanGuildUpgradeJSONRequestBody = UpgradePlanRequest
 
+// SaveAgentOverrideJSONRequestBody defines body for SaveAgentOverride for application/json ContentType.
+type SaveAgentOverrideJSONRequestBody = AgentOverrideRequest
+
 // RegisterAgentJSONRequestBody defines body for RegisterAgent for application/json ContentType.
 type RegisterAgentJSONRequestBody = AgentEntryInput
 
@@ -3123,6 +3618,18 @@ type ShareBlueprintWithOrganizationJSONRequestBody = ShareWithOrgRequest
 
 // CreateCategoryJSONRequestBody defines body for CreateCategory for application/json ContentType.
 type CreateCategoryJSONRequestBody = BlueprintCategoryCreate
+
+// SaveDependencyBindingJSONRequestBody defines body for SaveDependencyBinding for application/json ContentType.
+type SaveDependencyBindingJSONRequestBody = DependencyBindingRequest
+
+// AddDependencyImplementationJSONRequestBody defines body for AddDependencyImplementation for application/json ContentType.
+type AddDependencyImplementationJSONRequestBody = AddDependencyImplementationRequest
+
+// SaveDependencyProfileJSONRequestBody defines body for SaveDependencyProfile for application/json ContentType.
+type SaveDependencyProfileJSONRequestBody = SaveDependencyProfileRequest
+
+// UpdateDependencyProfileImplementationJSONRequestBody defines body for UpdateDependencyProfileImplementation for application/json ContentType.
+type UpdateDependencyProfileImplementationJSONRequestBody = UpdateProfileImplementationRequest
 
 // AuthorizeLaunchOAuthJSONRequestBody defines body for AuthorizeLaunchOAuth for application/json ContentType.
 type AuthorizeLaunchOAuthJSONRequestBody = LaunchOAuthActionRequest
@@ -3184,6 +3691,14 @@ func (a *AppManifest) UnmarshalJSON(b []byte) error {
 			return fmt.Errorf("error reading 'built_with': %w", err)
 		}
 		delete(object, "built_with")
+	}
+
+	if raw, found := object["created"]; found {
+		err = json.Unmarshal(raw, &a.Created)
+		if err != nil {
+			return fmt.Errorf("error reading 'created': %w", err)
+		}
+		delete(object, "created")
 	}
 
 	if raw, found := object["engines"]; found {
@@ -3274,6 +3789,14 @@ func (a *AppManifest) UnmarshalJSON(b []byte) error {
 		delete(object, "schema")
 	}
 
+	if raw, found := object["updated_at"]; found {
+		err = json.Unmarshal(raw, &a.UpdatedAt)
+		if err != nil {
+			return fmt.Errorf("error reading 'updated_at': %w", err)
+		}
+		delete(object, "updated_at")
+	}
+
 	if raw, found := object["version"]; found {
 		err = json.Unmarshal(raw, &a.Version)
 		if err != nil {
@@ -3312,6 +3835,13 @@ func (a AppManifest) MarshalJSON() ([]byte, error) {
 		object["built_with"], err = json.Marshal(a.BuiltWith)
 		if err != nil {
 			return nil, fmt.Errorf("error marshaling 'built_with': %w", err)
+		}
+	}
+
+	if a.Created != nil {
+		object["created"], err = json.Marshal(a.Created)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'created': %w", err)
 		}
 	}
 
@@ -3384,6 +3914,13 @@ func (a AppManifest) MarshalJSON() ([]byte, error) {
 	object["schema"], err = json.Marshal(a.Schema)
 	if err != nil {
 		return nil, fmt.Errorf("error marshaling 'schema': %w", err)
+	}
+
+	if a.UpdatedAt != nil {
+		object["updated_at"], err = json.Marshal(a.UpdatedAt)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'updated_at': %w", err)
+		}
 	}
 
 	object["version"], err = json.Marshal(a.Version)
@@ -4173,6 +4710,15 @@ type ServerInterface interface {
 	// GetForgeCapabilities Get Forge Capabilities
 	// (GET /capabilities)
 	GetForgeCapabilities(c *gin.Context)
+	// DeleteAgentOverride Delete Agent Override
+	// (DELETE /catalog/agent-overrides)
+	DeleteAgentOverride(c *gin.Context, params DeleteAgentOverrideParams)
+	// ListAgentOverrides List Agent Overrides
+	// (GET /catalog/agent-overrides)
+	ListAgentOverrides(c *gin.Context, params ListAgentOverridesParams)
+	// SaveAgentOverride Save Agent Override
+	// (PUT /catalog/agent-overrides)
+	SaveAgentOverride(c *gin.Context, params SaveAgentOverrideParams)
 	// GetAgents Get Agents
 	// (GET /catalog/agents)
 	GetAgents(c *gin.Context, params GetAgentsParams)
@@ -4194,6 +4740,9 @@ type ServerInterface interface {
 	// ListAppStoreApps List Apps In App Stores
 	// (GET /catalog/app-stores/apps)
 	ListAppStoreApps(c *gin.Context, params ListAppStoreAppsParams)
+	// ListAppStoreDependencies List Dependencies In App Stores
+	// (GET /catalog/app-stores/dependencies)
+	ListAppStoreDependencies(c *gin.Context, params ListAppStoreDependenciesParams)
 	// RemoveAppStore Remove App Store
 	// (DELETE /catalog/app-stores/{store_id})
 	RemoveAppStore(c *gin.Context, storeId string, params RemoveAppStoreParams)
@@ -4287,6 +4836,36 @@ type ServerInterface interface {
 	// ListConfiguredDependencies List Configured Dependencies
 	// (GET /catalog/dependencies)
 	ListConfiguredDependencies(c *gin.Context, params ListConfiguredDependenciesParams)
+	// DeleteDependencyBinding Delete Dependency Binding
+	// (DELETE /catalog/dependency-bindings)
+	DeleteDependencyBinding(c *gin.Context, params DeleteDependencyBindingParams)
+	// ListDependencyBindings List Dependency Bindings
+	// (GET /catalog/dependency-bindings)
+	ListDependencyBindings(c *gin.Context, params ListDependencyBindingsParams)
+	// SaveDependencyBinding Save Dependency Binding
+	// (PUT /catalog/dependency-bindings)
+	SaveDependencyBinding(c *gin.Context, params SaveDependencyBindingParams)
+	// ListDependencyImplementations List Dependency Implementations
+	// (GET /catalog/dependency-implementations)
+	ListDependencyImplementations(c *gin.Context, params ListDependencyImplementationsParams)
+	// AddDependencyImplementation Add Dependency Implementation
+	// (POST /catalog/dependency-implementations)
+	AddDependencyImplementation(c *gin.Context, params AddDependencyImplementationParams)
+	// ListDependencyProfiles List Dependency Profiles
+	// (GET /catalog/dependency-profiles)
+	ListDependencyProfiles(c *gin.Context, params ListDependencyProfilesParams)
+	// DeleteDependencyProfile Delete Dependency Profile
+	// (DELETE /catalog/dependency-profiles/{profile_id})
+	DeleteDependencyProfile(c *gin.Context, profileId string, params DeleteDependencyProfileParams)
+	// SaveDependencyProfile Save Dependency Profile
+	// (PUT /catalog/dependency-profiles/{profile_id})
+	SaveDependencyProfile(c *gin.Context, profileId string, params SaveDependencyProfileParams)
+	// UpdateDependencyProfileImplementation Update Profile Implementation
+	// (POST /catalog/dependency-profiles/{profile_id}/implementation)
+	UpdateDependencyProfileImplementation(c *gin.Context, profileId string, params UpdateDependencyProfileImplementationParams)
+	// GetDependencyProfileUsage Get Dependency Profile Usage
+	// (GET /catalog/dependency-profiles/{profile_id}/usage)
+	GetDependencyProfileUsage(c *gin.Context, profileId string, params GetDependencyProfileUsageParams)
 	// GetBlueprintForGuild Get Blueprint For Guild
 	// (GET /catalog/guilds/{guild_id}/blueprints/)
 	GetBlueprintForGuild(c *gin.Context, guildId string, params GetBlueprintForGuildParams)
@@ -5658,6 +6237,111 @@ func (siw *ServerInterfaceWrapper) GetForgeCapabilities(c *gin.Context) {
 	siw.Handler.GetForgeCapabilities(c)
 }
 
+// DeleteAgentOverride operation middleware
+func (siw *ServerInterfaceWrapper) DeleteAgentOverride(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params DeleteAgentOverrideParams
+
+	// ------------- Optional query parameter "organization_id" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "organization_id", c.Request.URL.Query(), &params.OrganizationId, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter organization_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// ------------- Optional query parameter "app_id" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "app_id", c.Request.URL.Query(), &params.AppId, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter app_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// ------------- Required query parameter "class_name" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, true, "class_name", c.Request.URL.Query(), &params.ClassName, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter class_name: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.DeleteAgentOverride(c, params)
+}
+
+// ListAgentOverrides operation middleware
+func (siw *ServerInterfaceWrapper) ListAgentOverrides(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params ListAgentOverridesParams
+
+	// ------------- Optional query parameter "organization_id" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "organization_id", c.Request.URL.Query(), &params.OrganizationId, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter organization_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// ------------- Optional query parameter "app_id" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "app_id", c.Request.URL.Query(), &params.AppId, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter app_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.ListAgentOverrides(c, params)
+}
+
+// SaveAgentOverride operation middleware
+func (siw *ServerInterfaceWrapper) SaveAgentOverride(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params SaveAgentOverrideParams
+
+	// ------------- Optional query parameter "organization_id" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "organization_id", c.Request.URL.Query(), &params.OrganizationId, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter organization_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.SaveAgentOverride(c, params)
+}
+
 // GetAgents operation middleware
 func (siw *ServerInterfaceWrapper) GetAgents(c *gin.Context) {
 
@@ -5781,6 +6465,22 @@ func (siw *ServerInterfaceWrapper) GetAgentByClassName(c *gin.Context) {
 		return
 	}
 
+	// ------------- Optional query parameter "app_id" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "app_id", c.Request.URL.Query(), &params.AppId, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter app_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// ------------- Optional query parameter "app_version" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "app_version", c.Request.URL.Query(), &params.AppVersion, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter app_version: %w", err), http.StatusBadRequest)
+		return
+	}
+
 	for _, middleware := range siw.HandlerMiddlewares {
 		middleware(c)
 		if c.IsAborted() {
@@ -5870,6 +6570,33 @@ func (siw *ServerInterfaceWrapper) ListAppStoreApps(c *gin.Context) {
 	}
 
 	siw.Handler.ListAppStoreApps(c, params)
+}
+
+// ListAppStoreDependencies operation middleware
+func (siw *ServerInterfaceWrapper) ListAppStoreDependencies(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params ListAppStoreDependenciesParams
+
+	// ------------- Optional query parameter "organization_id" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "organization_id", c.Request.URL.Query(), &params.OrganizationId, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter organization_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.ListAppStoreDependencies(c, params)
 }
 
 // RemoveAppStore operation middleware
@@ -6961,6 +7688,368 @@ func (siw *ServerInterfaceWrapper) ListConfiguredDependencies(c *gin.Context) {
 	siw.Handler.ListConfiguredDependencies(c, params)
 }
 
+// DeleteDependencyBinding operation middleware
+func (siw *ServerInterfaceWrapper) DeleteDependencyBinding(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params DeleteDependencyBindingParams
+
+	// ------------- Optional query parameter "organization_id" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "organization_id", c.Request.URL.Query(), &params.OrganizationId, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter organization_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// ------------- Required query parameter "level" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, true, "level", c.Request.URL.Query(), &params.Level, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter level: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// ------------- Optional query parameter "app_id" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "app_id", c.Request.URL.Query(), &params.AppId, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter app_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// ------------- Required query parameter "key" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, true, "key", c.Request.URL.Query(), &params.Key, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter key: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// ------------- Optional query parameter "provided_type" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "provided_type", c.Request.URL.Query(), &params.ProvidedType, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter provided_type: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.DeleteDependencyBinding(c, params)
+}
+
+// ListDependencyBindings operation middleware
+func (siw *ServerInterfaceWrapper) ListDependencyBindings(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params ListDependencyBindingsParams
+
+	// ------------- Optional query parameter "organization_id" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "organization_id", c.Request.URL.Query(), &params.OrganizationId, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter organization_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// ------------- Optional query parameter "app_id" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "app_id", c.Request.URL.Query(), &params.AppId, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter app_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.ListDependencyBindings(c, params)
+}
+
+// SaveDependencyBinding operation middleware
+func (siw *ServerInterfaceWrapper) SaveDependencyBinding(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params SaveDependencyBindingParams
+
+	// ------------- Optional query parameter "organization_id" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "organization_id", c.Request.URL.Query(), &params.OrganizationId, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter organization_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.SaveDependencyBinding(c, params)
+}
+
+// ListDependencyImplementations operation middleware
+func (siw *ServerInterfaceWrapper) ListDependencyImplementations(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params ListDependencyImplementationsParams
+
+	// ------------- Optional query parameter "organization_id" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "organization_id", c.Request.URL.Query(), &params.OrganizationId, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter organization_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// ------------- Optional query parameter "provided_type" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "provided_type", c.Request.URL.Query(), &params.ProvidedType, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter provided_type: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.ListDependencyImplementations(c, params)
+}
+
+// AddDependencyImplementation operation middleware
+func (siw *ServerInterfaceWrapper) AddDependencyImplementation(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params AddDependencyImplementationParams
+
+	// ------------- Optional query parameter "organization_id" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "organization_id", c.Request.URL.Query(), &params.OrganizationId, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter organization_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.AddDependencyImplementation(c, params)
+}
+
+// ListDependencyProfiles operation middleware
+func (siw *ServerInterfaceWrapper) ListDependencyProfiles(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params ListDependencyProfilesParams
+
+	// ------------- Optional query parameter "organization_id" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "organization_id", c.Request.URL.Query(), &params.OrganizationId, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter organization_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.ListDependencyProfiles(c, params)
+}
+
+// DeleteDependencyProfile operation middleware
+func (siw *ServerInterfaceWrapper) DeleteDependencyProfile(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "profile_id" -------------
+	var profileId string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "profile_id", c.Param("profile_id"), &profileId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter profile_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params DeleteDependencyProfileParams
+
+	// ------------- Optional query parameter "organization_id" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "organization_id", c.Request.URL.Query(), &params.OrganizationId, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter organization_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// ------------- Optional query parameter "rebind_to" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "rebind_to", c.Request.URL.Query(), &params.RebindTo, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter rebind_to: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.DeleteDependencyProfile(c, profileId, params)
+}
+
+// SaveDependencyProfile operation middleware
+func (siw *ServerInterfaceWrapper) SaveDependencyProfile(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "profile_id" -------------
+	var profileId string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "profile_id", c.Param("profile_id"), &profileId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter profile_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params SaveDependencyProfileParams
+
+	// ------------- Optional query parameter "organization_id" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "organization_id", c.Request.URL.Query(), &params.OrganizationId, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter organization_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.SaveDependencyProfile(c, profileId, params)
+}
+
+// UpdateDependencyProfileImplementation operation middleware
+func (siw *ServerInterfaceWrapper) UpdateDependencyProfileImplementation(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "profile_id" -------------
+	var profileId string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "profile_id", c.Param("profile_id"), &profileId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter profile_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params UpdateDependencyProfileImplementationParams
+
+	// ------------- Optional query parameter "organization_id" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "organization_id", c.Request.URL.Query(), &params.OrganizationId, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter organization_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.UpdateDependencyProfileImplementation(c, profileId, params)
+}
+
+// GetDependencyProfileUsage operation middleware
+func (siw *ServerInterfaceWrapper) GetDependencyProfileUsage(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "profile_id" -------------
+	var profileId string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "profile_id", c.Param("profile_id"), &profileId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter profile_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params GetDependencyProfileUsageParams
+
+	// ------------- Optional query parameter "organization_id" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "organization_id", c.Request.URL.Query(), &params.OrganizationId, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter organization_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.GetDependencyProfileUsage(c, profileId, params)
+}
+
 // GetBlueprintForGuild operation middleware
 func (siw *ServerInterfaceWrapper) GetBlueprintForGuild(c *gin.Context) {
 
@@ -8016,6 +9105,9 @@ func RegisterHandlersWithOptions(router gin.IRouter, si ServerInterface, options
 	router.GET(options.BaseURL+"/api/registry/agents/", wrapper.GetAgentsByClass)
 	router.GET(options.BaseURL+"/api/registry/message_schema/", wrapper.GetMessageSchemaByClass)
 	router.GET(options.BaseURL+"/capabilities", wrapper.GetForgeCapabilities)
+	router.DELETE(options.BaseURL+"/catalog/agent-overrides", wrapper.DeleteAgentOverride)
+	router.GET(options.BaseURL+"/catalog/agent-overrides", wrapper.ListAgentOverrides)
+	router.PUT(options.BaseURL+"/catalog/agent-overrides", wrapper.SaveAgentOverride)
 	router.GET(options.BaseURL+"/catalog/agents", wrapper.GetAgents)
 	router.POST(options.BaseURL+"/catalog/agents", wrapper.RegisterAgent)
 	router.GET(options.BaseURL+"/catalog/agents/message_schema/", wrapper.GetMessageSchemaByFormat)
@@ -8023,6 +9115,7 @@ func RegisterHandlersWithOptions(router gin.IRouter, si ServerInterface, options
 	router.GET(options.BaseURL+"/catalog/app-stores", wrapper.ListAppStores)
 	router.POST(options.BaseURL+"/catalog/app-stores", wrapper.AddAppStore)
 	router.GET(options.BaseURL+"/catalog/app-stores/apps", wrapper.ListAppStoreApps)
+	router.GET(options.BaseURL+"/catalog/app-stores/dependencies", wrapper.ListAppStoreDependencies)
 	router.DELETE(options.BaseURL+"/catalog/app-stores/:store_id", wrapper.RemoveAppStore)
 	router.GET(options.BaseURL+"/catalog/app-stores/:store_id/apps/:app_id/icon", wrapper.GetAppStoreAppIcon)
 	router.POST(options.BaseURL+"/catalog/app-stores/:store_id/apps/:app_id/:version/inspect", wrapper.InspectAppStoreApp)
@@ -8054,6 +9147,16 @@ func RegisterHandlersWithOptions(router gin.IRouter, si ServerInterface, options
 	router.GET(options.BaseURL+"/catalog/categories/:category", wrapper.GetCategoryById)
 	router.GET(options.BaseURL+"/catalog/categories/:category/blueprints/", wrapper.GetBlueprintsByCategoryName)
 	router.GET(options.BaseURL+"/catalog/dependencies", wrapper.ListConfiguredDependencies)
+	router.DELETE(options.BaseURL+"/catalog/dependency-bindings", wrapper.DeleteDependencyBinding)
+	router.GET(options.BaseURL+"/catalog/dependency-bindings", wrapper.ListDependencyBindings)
+	router.PUT(options.BaseURL+"/catalog/dependency-bindings", wrapper.SaveDependencyBinding)
+	router.GET(options.BaseURL+"/catalog/dependency-implementations", wrapper.ListDependencyImplementations)
+	router.POST(options.BaseURL+"/catalog/dependency-implementations", wrapper.AddDependencyImplementation)
+	router.GET(options.BaseURL+"/catalog/dependency-profiles", wrapper.ListDependencyProfiles)
+	router.DELETE(options.BaseURL+"/catalog/dependency-profiles/:profile_id", wrapper.DeleteDependencyProfile)
+	router.PUT(options.BaseURL+"/catalog/dependency-profiles/:profile_id", wrapper.SaveDependencyProfile)
+	router.POST(options.BaseURL+"/catalog/dependency-profiles/:profile_id/implementation", wrapper.UpdateDependencyProfileImplementation)
+	router.GET(options.BaseURL+"/catalog/dependency-profiles/:profile_id/usage", wrapper.GetDependencyProfileUsage)
 	router.GET(options.BaseURL+"/catalog/guilds/:guild_id/blueprints/", wrapper.GetBlueprintForGuild)
 	router.GET(options.BaseURL+"/catalog/guilds/:guild_id/users", wrapper.GetUsersAddedToGuild)
 	router.DELETE(options.BaseURL+"/catalog/guilds/:guild_id/users/:user_id", wrapper.RemoveUserFromGuild)

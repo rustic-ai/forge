@@ -105,7 +105,7 @@ def test_add_agent_persists_before_spawn():
         manager._stop_launching()
 
     manager.metastore.ensure_agent.assert_called_once_with("guild-1", agent)
-    assert calls == ["register", "persist", "spawn"]
+    assert calls == ["persist", "register", "spawn"]
     launch_id = manager.guild.launch_agent.call_args.kwargs["launch_id"]
     assert launch_id == manager.launch_tracker.current_launch(agent.id)
     # The new launch clears the agent's earlier failure.
@@ -126,7 +126,50 @@ def test_add_agent_does_not_respawn_a_running_agent():
 
     # Its row exists and it is running: a second launch would only start a duplicate.
     manager.guild.launch_agent.assert_not_called()
-    assert calls == ["register", "persist"]
+    assert calls == ["persist", "register"]
+
+
+def test_add_agent_launches_the_spec_forge_stored():
+    manager, calls = launching_manager()
+    agent = requested_agent()
+    stored = agent.model_copy(
+        update={"dependency_map": {"llm": DependencySpec(class_name="bound.LLM")}}
+    )
+    manager.metastore.ensure_agent.side_effect = lambda *_: (
+        calls.append("persist")
+        or {"created": True, "agent_spec": stored.model_dump(mode="json")}
+    )
+
+    try:
+        assert manager._add_agent(agent) is True
+    finally:
+        manager._stop_launching()
+
+    launched = manager.guild.launch_agent.call_args.args[0]
+    assert launched.dependency_map["llm"].class_name == "bound.LLM"
+    registered = manager.guild.register_agent.call_args.args[0]
+    assert registered.dependency_map["llm"].class_name == "bound.LLM"
+
+
+def test_stored_agent_spec_must_be_the_requested_agent():
+    agent = requested_agent()
+    other = agent.model_copy(update={"id": "someone-else"})
+
+    with pytest.raises(RuntimeError):
+        GuildManagerAgent._stored_agent_spec(
+            {"agent_spec": other.model_dump(mode="json")}, agent
+        )
+    assert GuildManagerAgent._stored_agent_spec({}, agent) is agent
+
+
+def test_app_ref_is_the_guilds_app_only():
+    manager = dynamic_manager()
+    assert manager._app_ref() == (None, None)
+    manager.guild_spec.properties["forge_app"] = {
+        "id": "com.example.app",
+        "version": "1.2.0",
+    }
+    assert manager._app_ref() == ("com.example.app", "1.2.0")
 
 
 def launch_request(
@@ -176,7 +219,28 @@ def test_dependency_materialization_preserves_requested_agent_identity():
     assert materialized is not requested
     assert materialized.dependency_map["llm"].class_name == "example.Qwen"
     assert profile_keys == ["llm_qwen"]
-    manager.metastore.get_catalog_agent.assert_called_once_with("example.Agent")
+    manager.metastore.get_catalog_agent.assert_called_once_with(
+        "example.Agent", app_id=None, app_version=None
+    )
+
+
+def test_dependency_materialization_looks_up_the_guilds_app_version():
+    manager = dynamic_manager()
+    manager.guild_spec.properties["forge_app"] = {
+        "id": "com.example.app",
+        "version": "1.2.0",
+    }
+
+    manager._materialize_dependency_selections(
+        launch_request(
+            requested_agent(),
+            {"llm": {"catalog_key": "models", "selector": "Qwen"}},
+        )
+    )
+
+    manager.metastore.get_catalog_agent.assert_called_once_with(
+        "example.Agent", app_id="com.example.app", app_version="1.2.0"
+    )
 
 
 def test_dependency_materialization_preserves_generated_agent_id():
@@ -595,6 +659,27 @@ def test_a_launch_routed_from_a_user_proxy_is_accepted():
 
     assert "spawn" in calls
     ctx.send_error.assert_not_called()
+
+
+def test_a_launch_forge_refuses_is_reported_not_spawned():
+    """Forge answers 422 when the class isn't the app's or a need is unbound."""
+    manager, calls = launching_manager()
+    manager.guild.list_agents = Mock(return_value=[])
+    manager._announce_guild_refresh = Mock()
+    manager.metastore.ensure_agent.side_effect = ManagerAPIError(
+        "dependency llm has no binding", status_code=422
+    )
+    ctx = _ctx_from("upa-u1", launch_request(requested_agent(), {}))
+
+    try:
+        _handler("launch_agent")(manager, ctx)
+    finally:
+        manager._stop_launching()
+
+    assert "spawn" not in calls and "register" not in calls
+    error = ctx.send_error.call_args.args[0]
+    assert error.error_type == "AGENT_REFUSED"
+    assert "no binding" in error.error_message
 
 
 def test_the_manager_marks_its_own_row_running_before_launching_agents():

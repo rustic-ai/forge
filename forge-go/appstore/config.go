@@ -30,6 +30,9 @@ type Config struct {
 	// URL is where the site is served.
 	URL      string          `yaml:"url"`
 	Packages []PackageSource `yaml:"packages"`
+	// Dependencies are paths or globs, relative to store.yaml, of signed
+	// dependency implementation packages (.rdep) the store publishes.
+	Dependencies []string `yaml:"dependencies"`
 	// Yanked maps "id@version" to why that version shouldn't be installed.
 	Yanked map[string]string `yaml:"yanked"`
 	// Unlisted maps an app id to why the store leaves the app out: none of

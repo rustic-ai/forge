@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/rustic-ai/forge/forge-go/dependencies"
+	"github.com/rustic-ai/forge/forge-go/dependencies/deptest"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -170,6 +172,13 @@ func newUpgradeTestEnv(t *testing.T) *upgradeTestEnv {
 // route to the first.
 func buildUpgradeTestApp(t *testing.T, version string, agents []string, pkg, notes string) *app.Package {
 	t.Helper()
+	return buildUpgradeTestAppNeeding(t, version, agents, pkg, notes, "")
+}
+
+// buildUpgradeTestAppNeeding is buildUpgradeTestApp whose agent class has
+// needs, a registry "needs:" list in flow style.
+func buildUpgradeTestAppNeeding(t *testing.T, version string, agents []string, pkg, notes, needs string) *app.Package {
+	t.Helper()
 	specAgents := []interface{}{}
 	for _, name := range agents {
 		specAgents = append(specAgents, map[string]interface{}{
@@ -191,7 +200,7 @@ func buildUpgradeTestApp(t *testing.T, version string, agents []string, pkg, not
 	blueprint := app.BlueprintDoc{Name: "Helper", Description: "Helps", Version: version, Exposure: "private", Spec: spec}
 	extra := map[string][]byte{
 		app.RegistryFile: []byte("entries:\n  - id: EchoAgent\n    class_name: " + testAppAgentClass +
-			"\n    runtime: uvx\n    package: " + pkg + "\n    network:\n      - api.example.com\n"),
+			"\n    runtime: uvx\n    package: " + pkg + "\n    network:\n      - api.example.com\n" + needsLine(needs)),
 		app.AgentsFile: []byte(`{"` + testAppAgentClass + `": {"qualified_class_name": "` + testAppAgentClass +
 			`", "agent_name": "Agent ` + version + `", "agent_props_schema": {"type": "object"}, "message_handlers": {}, "agent_dependencies": []}}`),
 	}
@@ -200,9 +209,18 @@ func buildUpgradeTestApp(t *testing.T, version string, agents []string, pkg, not
 	return pack
 }
 
+func needsLine(needs string) string {
+	if needs == "" {
+		return ""
+	}
+	return "    needs: " + needs + "\n"
+}
+
 func (env *upgradeTestEnv) install(t *testing.T, pkg *app.Package) string {
 	t.Helper()
-	rr := env.upload(t, "/catalog/apps", pkg, installFields)
+	// Each version here asks for a new package; the tests are about what an
+	// upgrade does once its access is approved.
+	rr := env.upload(t, "/catalog/apps", pkg, approvedInstallFields)
 	require.Equal(t, http.StatusCreated, rr.Code, rr.Body.String())
 	return decodeJSON[map[string]string](t, rr)["blueprint_id"]
 }
@@ -217,7 +235,7 @@ func (env *upgradeTestEnv) launch(t *testing.T, blueprintID, guildID string) *st
 		GuildID: &guildID, GuildName: "Chat " + guildID, UserID: "user-1", OrgID: "org-1",
 	})
 	require.NoError(t, err)
-	model, err := guild.BootstrapWithDependencyProfiles(context.Background(), env.db, env.pusher, nil, launch.Spec, "org-1", "user-1", dependencyConfigPath(), launch.DependencyProfiles)
+	model, err := guild.BootstrapWithDependencyProfiles(context.Background(), env.db, env.pusher, nil, launch.Spec, "org-1", "user-1", launch.DependencyProfiles)
 	require.NoError(t, err)
 	require.NoError(t, env.db.AddGuildToBlueprint(blueprintID, model.ID))
 	stored, err := env.db.GetGuild(model.ID)
@@ -352,10 +370,10 @@ func TestAppLaunchPinsGuildToItsVersion(t *testing.T) {
 	other := decodeJSON[GuildAppResponse](t, env.call(t, http.MethodGet, "/api/guilds/pinned-guild/app?user_id=someone&org_id=org-1", nil))
 	require.False(t, other.CanUpdate)
 
-	// The catalog agent row is 0.2.0's now.
-	agentRow, err := env.db.GetAgentByClassName(testAppAgentClass)
-	require.NoError(t, err)
-	require.Equal(t, "Agent 0.2.0", agentRow.AgentName)
+	// Each version keeps its own catalog entry.
+	for version, name := range map[string]string{"0.1.0": "Agent 0.1.0", "0.2.0": "Agent 0.2.0"} {
+		require.Equal(t, name, appAgentName(t, env.db, version))
+	}
 }
 
 func TestGuildAppRecordBackfill(t *testing.T) {
@@ -824,23 +842,32 @@ func TestGuildDeletionRemovesAnUnusedOldVersion(t *testing.T) {
 	// The latest version stays, and its catalog agent row too.
 	_, err := env.db.GetAppInstall(upgradeTestApp, "0.2.0")
 	require.NoError(t, err)
-	row, err := env.db.GetAgentByClassName(testAppAgentClass)
-	require.NoError(t, err)
-	require.Equal(t, "Agent 0.2.0", row.AgentName)
+	require.Equal(t, "Agent 0.2.0", appAgentName(t, env.db, "0.2.0"))
+	_, err = env.db.GetAppAgentEntry(upgradeTestApp, "0.1.0", testAppAgentClass)
+	require.ErrorIs(t, err, store.ErrNotFound)
 }
 
-func TestUninstallingANewerVersionRestoresCatalogAgents(t *testing.T) {
+// appAgentName is the catalog agent name an installed version gives the
+// test class.
+func appAgentName(t *testing.T, db store.Store, version string) string {
+	t.Helper()
+	row, err := db.GetAppAgentEntry(upgradeTestApp, version, testAppAgentClass)
+	require.NoError(t, err)
+	entry, err := catalogEntryFromDoc(testAppAgentClass, json.RawMessage(row.Catalog))
+	require.NoError(t, err)
+	return entry.AgentName
+}
+
+func TestUninstallingANewerVersionKeepsTheOlderCatalogAgents(t *testing.T) {
 	env := newUpgradeTestEnv(t)
 	env.install(t, buildUpgradeTestApp(t, "0.1.0", []string{"Assistant"}, "helper-1", ""))
 	env.install(t, buildUpgradeTestApp(t, "0.2.0", []string{"Assistant"}, "helper-2", ""))
-	row, err := env.db.GetAgentByClassName(testAppAgentClass)
-	require.NoError(t, err)
-	require.Equal(t, "Agent 0.2.0", row.AgentName)
+	require.Equal(t, "Agent 0.2.0", appAgentName(t, env.db, "0.2.0"))
 	rr := env.call(t, http.MethodDelete, "/catalog/apps/"+upgradeTestApp+"/0.2.0?organization_id=org-1", nil)
 	require.Equal(t, http.StatusNoContent, rr.Code, rr.Body.String())
-	row, err = env.db.GetAgentByClassName(testAppAgentClass)
-	require.NoError(t, err)
-	require.Equal(t, "Agent 0.1.0", row.AgentName)
+	require.Equal(t, "Agent 0.1.0", appAgentName(t, env.db, "0.1.0"))
+	_, err := env.db.GetAppAgentEntry(upgradeTestApp, "0.2.0", testAppAgentClass)
+	require.ErrorIs(t, err, store.ErrNotFound)
 
 	listed := decodeJSON[[]AppInstallResponse](t, env.call(t, http.MethodGet, "/catalog/apps?organization_id=org-1", nil))
 	require.Len(t, listed, 1)
@@ -860,4 +887,31 @@ func TestFixableFieldsAsksForNewFieldsFirstThenProfiles(t *testing.T) {
 	require.Equal(t, []string{"assistant_llm", "reviewer_llm"}, fixableFields(properties, old, entered),
 		"with every field set, the profile choices are asked for again")
 	require.Equal(t, []string{}, fixableFields(map[string]interface{}{"prompt": map[string]interface{}{}}, map[string]interface{}{"prompt": "x"}, nil))
+}
+
+func TestGuildUpgradeChecksTheCredentialsOfDefaultBindings(t *testing.T) {
+	env := newUpgradeTestEnv(t)
+	v1 := env.install(t, buildUpgradeTestApp(t, "0.1.0", []string{"Assistant"}, "helper-1", ""))
+	model := env.launch(t, v1, "credential-guild")
+	// The new version needs a model, bound by the organization's default to
+	// a profile whose key isn't set.
+	deptest.Implementation(t, env.db, dependencies.Implementation{ID: "com.example.chat", ClassName: "com.example.ChatResolver", ProvidedType: "t.Chat"})
+	deptest.Profile(t, env.db, "org-1", "hosted-chat", "com.example.chat", nil, &protocol.CredentialRequirements{
+		Secrets: []protocol.SecretNeed{{Key: "EXAMPLE_API_KEY", Env: "EXAMPLE_API_KEY", Label: "Example API Key"}},
+	})
+	deptest.OrgDefault(t, env.db, "org-1", "model", "t.Chat", "hosted-chat")
+	env.install(t, buildUpgradeTestAppNeeding(t, "0.2.0", []string{"Assistant"}, "helper-2", "", "[{key: model, type: t.Chat, scopes: [agent]}]"))
+
+	plan := env.plan(t, model.ID)
+	require.Empty(t, plan.Errors)
+	require.False(t, plan.Ready, "the update was ready without the default profile's key")
+	found := false
+	for _, requirement := range plan.Requirements {
+		for _, source := range requirement.Sources {
+			if requirement.Kind == "secret" && source.ProfileKey == "hosted-chat" {
+				found = true
+			}
+		}
+	}
+	require.True(t, found, "requirements = %+v", plan.Requirements)
 }

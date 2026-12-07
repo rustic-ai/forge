@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -19,21 +20,39 @@ import (
 	"github.com/rustic-ai/forge/forge-go/app"
 	"github.com/rustic-ai/forge/forge-go/app/signing"
 	"github.com/rustic-ai/forge/forge-go/appstore"
+	"github.com/rustic-ai/forge/forge-go/dependencies"
+	"github.com/rustic-ai/forge/forge-go/registry"
 )
 
 const hostileText = "Hi <script>alert(1)</script> {% include x %} {{ site.secret }} [x](javascript:alert(1))"
 
+// storeTestUpdated is when each test version was packed.
+var storeTestUpdated = map[string]time.Time{
+	"1.0.0": time.Date(2026, 4, 1, 12, 0, 0, 0, time.UTC),
+	"1.2.0": time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC),
+}
+
 func storeTestPackage(t *testing.T, id, version string, key ed25519.PrivateKey) *app.Package {
 	t.Helper()
+	created, err := app.ParseDate("2026-03-10")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var updated *time.Time
+	if at, ok := storeTestUpdated[version]; ok {
+		updated = &at
+	}
 	manifest := app.Manifest{
+		Created: &created, UpdatedAt: updated,
 		Schema: app.SchemaVersion, ID: id, Version: version, Publisher: "Example",
 		Listing: app.Listing{
 			Name: "Echo " + version, Tagline: "Says it back", Category: "Testing", Tags: []string{"echo"},
 			Description: "# Echo\n\n" + hostileText, ReleaseNotes: "Fixed **things**. <img src=x onerror=alert(1)>",
 			Icon: "assets/icon.svg", Screenshots: []string{"assets/shot.png", "assets/notes.txt"},
 		},
-		Engines:   map[string]string{"forge": ">=0.1.0"},
-		Blueprint: app.BlueprintSection{Exposure: "private", StarterPrompts: []string{"Say hello"}},
+		Engines:    map[string]string{"forge": ">=0.1.0"},
+		Blueprint:  app.BlueprintSection{Exposure: "private", StarterPrompts: []string{"Say hello"}},
+		AgentNeeds: map[string][]registry.Need{"Echo": {{Key: "search", Type: "t.Search", Scopes: []string{"agent"}}}},
 	}
 	blueprint := app.BlueprintDoc{
 		Name: "Echo", Description: "Echoes", Version: version, Exposure: "private",
@@ -43,7 +62,8 @@ func storeTestPackage(t *testing.T, id, version string, key ed25519.PrivateKey) 
 		},
 	}
 	extra := map[string][]byte{
-		app.RegistryFile:  []byte("entries:\n  - id: EchoAgent\n    class_name: test.EchoAgent\n    runtime: uvx\n    package: echo\n    network:\n      - api.example.com\n"),
+		app.RegistryFile: []byte("entries:\n  - id: EchoAgent\n    class_name: test.EchoAgent\n    runtime: uvx\n    package: echo\n    network:\n      - api.example.com\n" +
+			"    needs:\n      - {key: llm, type: t.LLM, scopes: [agent], capabilities: [tools]}\n      - {key: filesystem, type: t.FS, scopes: [guild]}\n"),
 		"assets/icon.svg": []byte("<svg/>"),
 		"assets/shot.png": []byte("png"),
 	}
@@ -166,9 +186,23 @@ func TestStoreExportJekyll(t *testing.T) {
 		t.Fatalf("echo = %+v", echo)
 	}
 	newest := echo.Versions[0]
+	// Each distinct need of the version's agents is listed, so the store's
+	// Dependencies tab can show which apps need each type.
+	if newest.Requires == nil || !reflect.DeepEqual(newest.Requires.Needs, []appstore.CatalogNeed{
+		{Key: "filesystem", Type: "t.FS"}, {Key: "llm", Type: "t.LLM", Capabilities: []string{"tools"}}, {Key: "search", Type: "t.Search"},
+	}) {
+		t.Fatalf("requires = %+v", newest.Requires)
+	}
 	if newest.URL != "packages/com.example.echo-1.2.0.rustic" || len(newest.SignedBy) != 1 ||
 		newest.SignedBy[0].Publisher != "Example Inc" || newest.Engines["forge"] != ">=0.1.0" {
 		t.Fatalf("newest = %+v", newest)
+	}
+	// The app was made once; it was last updated when its newest version
+	// was packed, and each version says when it was.
+	if echo.Created != "2026-03-10" || echo.UpdatedAt == nil || !echo.UpdatedAt.Equal(storeTestUpdated["1.2.0"]) ||
+		newest.UpdatedAt == nil || !newest.UpdatedAt.Equal(storeTestUpdated["1.2.0"]) ||
+		echo.Versions[1].UpdatedAt == nil || !echo.Versions[1].UpdatedAt.Equal(storeTestUpdated["1.0.0"]) {
+		t.Fatalf("dates: created %q, updated %v, versions %v / %v", echo.Created, echo.UpdatedAt, newest.UpdatedAt, echo.Versions[1].UpdatedAt)
 	}
 	if echo.Listing.Icon != "assets/apps/com.example.echo/icon.svg" || echo.Page != "apps/com.example.echo/" {
 		t.Fatalf("listing = %+v page %q", echo.Listing, echo.Page)
@@ -373,5 +407,90 @@ func TestStoreExportGitHubReleases(t *testing.T) {
 	})
 	if _, err := f.export(t, formatJSON, ""); err != nil {
 		t.Fatalf("cached export: %v", err)
+	}
+}
+
+// writeDepPackage packs a dependency; extra is more implementation YAML.
+func writeDepPackage(t *testing.T, dir, id string, key ed25519.PrivateKey, extra ...string) string {
+	t.Helper()
+	pkg, err := dependencies.NewDepPackage([]byte("id: "+id+"\nversion: 1.0.0\ndisplay_name: Search\nclass_name: search.Resolver\nprovided_type: test.Search\npackage: search-resolver==1.0.0\n"+strings.Join(extra, "")), "Example")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if key != nil {
+		manifest, err := pkg.ManifestJSON()
+		if err != nil {
+			t.Fatal(err)
+		}
+		signature, err := signing.SignEd25519(manifest, key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := pkg.AddSignature(signing.TypeEd25519, signature); err != nil {
+			t.Fatal(err)
+		}
+	}
+	data, err := pkg.Pack()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, pkg.FileName())
+	if err := os.WriteFile(path, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestStoreExportListsSignedDependencies(t *testing.T) {
+	f := newStoreFixture(t)
+	writePackage(t, filepath.Join(f.dir, "packages"), storeTestPackage(t, "com.example.echo", "1.0.0", f.key))
+	writeDepPackage(t, filepath.Join(f.dir, "deps"), "com.example.search", f.key)
+	f.writeConfig(t, "dependencies:\n  - deps/*.rdep\n")
+
+	if _, err := f.export(t, formatJSON, "signed"); err != nil {
+		t.Fatal(err)
+	}
+	catalog, warnings, err := appstore.Parse([]byte(f.read(t, "rustic-store.json")))
+	if err != nil || len(warnings) != 0 {
+		t.Fatalf("catalog: %v %v", err, warnings)
+	}
+	if len(catalog.Dependencies) != 1 || len(catalog.Dependencies[0].Versions) != 1 {
+		t.Fatalf("dependencies are listed by id, with their versions: %+v", catalog.Dependencies)
+	}
+	dep := catalog.Dependency("com.example.search", "1.0.0")
+	if dep == nil || dep.ProvidedType != "test.Search" || dep.URL != "dependencies/com.example.search-1.0.0.rdep" ||
+		len(dep.SignedBy) != 1 || dep.SignedBy[0].Publisher != "Example Inc" {
+		t.Fatalf("dependency = %+v", dep)
+	}
+	if _, err := dependencies.ReadDepPackage([]byte(f.read(t, dep.URL))); err != nil {
+		t.Fatalf("the copied package doesn't read: %v", err)
+	}
+	if got := catalog.Dependencies[0].Publisher; got != "Example Inc" {
+		t.Fatalf("an implementation naming no publisher is listed under its signer's, got %q", got)
+	}
+
+	// One that names its publisher is listed under it, as an app is.
+	writeDepPackage(t, filepath.Join(f.dir, "deps"), "com.example.named", f.key, "publisher: Example Labs\n")
+	if _, err := f.export(t, formatJSON, "signed"); err != nil {
+		t.Fatal(err)
+	}
+	catalog, _, err = appstore.Parse([]byte(f.read(t, "rustic-store.json")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, listed := range catalog.Dependencies {
+		want := map[string]string{"com.example.search": "Example Inc", "com.example.named": "Example Labs"}[listed.ID]
+		if listed.Publisher != want {
+			t.Fatalf("%s publisher = %q, want %q", listed.ID, listed.Publisher, want)
+		}
+	}
+
+	// An unsigned one is refused when signatures are required.
+	writeDepPackage(t, filepath.Join(f.dir, "deps"), "com.example.unsigned", nil)
+	if _, err := f.export(t, formatJSON, "signed"); err == nil || !strings.Contains(err.Error(), "com.example.unsigned") {
+		t.Fatalf("err = %v", err)
 	}
 }

@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/rustic-ai/forge/forge-go/guild"
 	"github.com/rustic-ai/forge/forge-go/protocol"
@@ -130,6 +131,14 @@ func Build(dir string, host *Host) (*Package, Report, error) {
 	manifest.Contents = Contents{}
 	manifest.BuiltWith = version.Version
 	manifest.Requirements = nil
+	updated, err := buildTime()
+	if err != nil {
+		return nil, Report{}, err
+	}
+	manifest.UpdatedAt = &updated
+	if manifest.Created != nil && manifest.Created.After(updated) {
+		return nil, Report{}, fmt.Errorf("created (%s) in %s is after the time of this build (%s)", manifest.Created, SourceManifestFile, updated.Format(time.RFC3339))
+	}
 
 	pkg, err := NewPackage(manifest, blueprint, extra)
 	if err != nil {

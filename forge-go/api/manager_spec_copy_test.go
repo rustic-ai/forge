@@ -21,7 +21,7 @@ func TestManagerEnsureAgent_HealsALegacyManagerRow(t *testing.T) {
 	const guildID = "g-manager-heal"
 	spec := &protocol.GuildSpec{
 		ID: guildID, Name: "G", Description: "d",
-		Agents: []protocol.AgentSpec{{ID: guildID + "#a-0", Name: "Echo", Description: "echo", ClassName: "test.Echo"}},
+		Agents: []protocol.AgentSpec{{ID: guildID + "#a-0", Name: "Echo", Description: "echo", ClassName: "rustic_ai.core.test.Echo"}},
 	}
 	resp := jsonRequest(t, http.MethodPost, ts.URL+"/manager/guilds/ensure",
 		EnsureGuildRequest{GuildSpec: spec, OrganizationID: "org-1", CreatedBy: "user-1"}, nil)

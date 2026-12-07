@@ -48,7 +48,6 @@ var (
 	storeExportDomain   bool
 	storeExportRequire  string
 	storeExportRegistry string
-	storeExportDeps     []string
 )
 
 // StoreCmd groups the app store commands.
@@ -69,14 +68,16 @@ var storeExportCmd = &cobra.Command{
   _apps/<id>.md, _data/store.json  pages and data for the Jekyll theme
                                    (--format jekyll, the default)
   apps/<id>.json                 the same data as JSON (--format json)
+  dependencies/<id>-<version>.rdep  the dependency implementations store.yaml
+                                    lists under dependencies:
 
 Files it wrote on an earlier run and no longer writes are removed; it never
 touches other files. Set GITHUB_TOKEN to raise GitHub's rate limit.`,
 	Args: cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, _ []string) error {
 		host := &app.Host{}
-		if storeExportRegistry != "" || len(storeExportDeps) > 0 {
-			loaded, warnings := app.LoadHost(storeExportRegistry, storeExportDeps...)
+		if storeExportRegistry != "" {
+			loaded, warnings := app.LoadHost(storeExportRegistry)
 			for _, warning := range warnings {
 				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "warning: %s\n", warning)
 			}
@@ -105,7 +106,6 @@ func init() {
 	storeExportCmd.Flags().BoolVar(&storeExportDomain, "domain-check", false, "also check publishers' /.well-known/rustic-publisher.json")
 	storeExportCmd.Flags().StringVar(&storeExportRequire, "require", requireNone, "fail unless every package is at least: none, signed or verified")
 	storeExportCmd.Flags().StringVar(&storeExportRegistry, "registry", "", "host agent registry, to describe agents the apps take from the host")
-	storeExportCmd.Flags().StringArrayVar(&storeExportDeps, "dependency-config", nil, "host dependency profiles, highest priority first")
 	storeExportCmd.SilenceUsage = true
 	StoreCmd.AddCommand(storeExportCmd)
 	RootCmd.AddCommand(StoreCmd)
@@ -169,6 +169,7 @@ type pageTrust struct {
 type pageVersion struct {
 	Version          string            `json:"version"`
 	ReleasedAt       *time.Time        `json:"released_at,omitempty"`
+	UpdatedAt        *time.Time        `json:"updated_at,omitempty"`
 	Size             int64             `json:"size"`
 	SHA256           string            `json:"sha256"`
 	Download         string            `json:"download"`
@@ -196,6 +197,8 @@ type pageApp struct {
 	Listing         pageListing       `json:"listing"`
 	DescriptionHTML string            `json:"description_html,omitempty"`
 	Newest          string            `json:"newest"`
+	Created         string            `json:"created,omitempty"`
+	UpdatedAt       *time.Time        `json:"updated_at,omitempty"`
 	Trust           pageTrust         `json:"trust"`
 	Requirements    pageRequirements  `json:"requirements"`
 	Agents          []app.AgentAccess `json:"agents"`
@@ -206,17 +209,19 @@ type pageApp struct {
 }
 
 type siteCard struct {
-	AppID            string   `json:"app_id"`
-	Name             string   `json:"name"`
-	Tagline          string   `json:"tagline,omitempty"`
-	ShortDescription string   `json:"short_description,omitempty"`
-	Category         string   `json:"category,omitempty"`
-	Tags             []string `json:"tags"`
-	Icon             string   `json:"icon,omitempty"`
-	Page             string   `json:"page"`
-	Newest           string   `json:"newest"`
-	Publisher        string   `json:"publisher,omitempty"`
-	Trust            string   `json:"trust"`
+	AppID            string     `json:"app_id"`
+	Name             string     `json:"name"`
+	Tagline          string     `json:"tagline,omitempty"`
+	ShortDescription string     `json:"short_description,omitempty"`
+	Category         string     `json:"category,omitempty"`
+	Tags             []string   `json:"tags"`
+	Icon             string     `json:"icon,omitempty"`
+	Page             string     `json:"page"`
+	Newest           string     `json:"newest"`
+	Created          string     `json:"created,omitempty"`
+	UpdatedAt        *time.Time `json:"updated_at,omitempty"`
+	Publisher        string     `json:"publisher,omitempty"`
+	Trust            string     `json:"trust"`
 }
 
 type siteData struct {
@@ -378,7 +383,7 @@ func exportStore(ctx context.Context, opts storeExportOptions) error {
 		site.Apps = append(site.Apps, siteCard{
 			AppID: id, Name: page.Listing.Name, Tagline: page.Listing.Tagline, ShortDescription: page.Listing.ShortDescription,
 			Category: page.Listing.Category, Tags: page.Listing.Tags, Icon: page.Listing.Icon, Page: page.Page,
-			Newest: page.Newest, Publisher: page.Publisher, Trust: page.Trust.Status,
+			Newest: page.Newest, Created: page.Created, UpdatedAt: page.UpdatedAt, Publisher: page.Publisher, Trust: page.Trust.Status,
 		})
 		if page.Listing.Category != "" && !categories[page.Listing.Category] {
 			categories[page.Listing.Category] = true
@@ -392,6 +397,11 @@ func exportStore(ctx context.Context, opts storeExportOptions) error {
 	sort.SliceStable(site.Apps, func(i, j int) bool {
 		return strings.ToLower(site.Apps[i].Name) < strings.ToLower(site.Apps[j].Name)
 	})
+
+	dependencyCount, err := exportDependencies(ctx, w, config, baseDir, evaluator, require, &catalog)
+	if err != nil {
+		return err
+	}
 
 	catalogJSON, err := json.MarshalIndent(catalog, "", "  ")
 	if err != nil {
@@ -418,6 +428,9 @@ func exportStore(ctx context.Context, opts storeExportOptions) error {
 		return err
 	}
 	_, _ = fmt.Fprintf(opts.Out, "Exported %d app(s), %d version(s) to %s", len(ids), versionCount, outDir)
+	if dependencyCount > 0 {
+		_, _ = fmt.Fprintf(opts.Out, " and %d dependency implementation(s)", dependencyCount)
+	}
 	if len(left) > 0 {
 		_, _ = fmt.Fprintf(opts.Out, " (left out %d unlisted app(s))", len(left))
 	}
@@ -512,6 +525,8 @@ func exportApp(w *siteWriter, config *appstore.Config, opts storeExportOptions, 
 		Versions:       []pageVersion{},
 		Exposure:       pkg.Manifest.Blueprint.Exposure,
 		StarterPrompts: nonNil(pkg.Manifest.Blueprint.StarterPrompts),
+		Created:        appCreated(versions),
+		UpdatedAt:      versionUpdated(newest),
 	}
 	if opts.Format == formatJekyll {
 		noLiquid := false
@@ -544,6 +559,7 @@ func exportApp(w *siteWriter, config *appstore.Config, opts storeExportOptions, 
 
 	entry := appstore.CatalogApp{
 		ID: id, Publisher: pkg.Manifest.Publisher, Page: page.Page, Versions: []appstore.CatalogVersion{},
+		Created: page.Created, UpdatedAt: page.UpdatedAt,
 		Listing: appstore.CatalogListing{
 			Name: page.Listing.Name, Tagline: listing.Tagline, ShortDescription: listing.ShortDescription,
 			Category: listing.Category, Tags: listing.Tags, Icon: icon,
@@ -576,18 +592,49 @@ func exportApp(w *siteWriter, config *appstore.Config, opts storeExportOptions, 
 		for _, need := range version.report.Requirements.OAuth {
 			requires.OAuth = append(requires.OAuth, valueOr(need.Label, need.Provider))
 		}
+		needs, err := version.pkg.ResolvedNeeds(opts.Host)
+		if err != nil {
+			return page, entry, fmt.Errorf("%s %s: read its needs: %w", manifest.ID, manifest.Version, err)
+		}
+		for _, need := range needs {
+			catalogNeed := appstore.CatalogNeed{Key: need.Key, Type: need.Type}
+			if len(need.Capabilities) > 0 {
+				catalogNeed.Capabilities = need.Capabilities
+			}
+			requires.Needs = append(requires.Needs, catalogNeed)
+		}
 		entry.Versions = append(entry.Versions, appstore.CatalogVersion{
 			Version: manifest.Version, URL: download, SHA256: version.sha256, Size: int64(len(version.src.data)),
-			ReleasedAt: version.src.releasedAt, Engines: engines, ReleaseNotes: manifest.Listing.ReleaseNotes,
+			ReleasedAt: version.src.releasedAt, UpdatedAt: manifest.UpdatedAt, Engines: engines, ReleaseNotes: manifest.Listing.ReleaseNotes,
 			Requires: requires, SignedBy: catalogSigners(version.trust), Yanked: yanked,
 		})
 		page.Versions = append(page.Versions, pageVersion{
-			Version: manifest.Version, ReleasedAt: version.src.releasedAt, Size: int64(len(version.src.data)),
+			Version: manifest.Version, ReleasedAt: version.src.releasedAt, UpdatedAt: manifest.UpdatedAt, Size: int64(len(version.src.data)),
 			SHA256: version.sha256, Download: download, Engines: engines,
 			ReleaseNotesHTML: markdownHTML(manifest.Listing.ReleaseNotes), Yanked: yanked, Trust: trustSummary(version.trust),
 		})
 	}
 	return page, entry, nil
+}
+
+// appCreated is the day an app was first made: the newest version's
+// created, else the newest older version's that has one (packages from
+// before the field have none).
+func appCreated(versions []*exportedVersion) string {
+	for _, version := range versions {
+		if created := version.pkg.Manifest.Created; created != nil {
+			return created.String()
+		}
+	}
+	return ""
+}
+
+// versionUpdated is when a version was packed, else when it was released.
+func versionUpdated(version *exportedVersion) *time.Time {
+	if version.pkg.Manifest.UpdatedAt != nil {
+		return version.pkg.Manifest.UpdatedAt
+	}
+	return version.src.releasedAt
 }
 
 func writePage(w *siteWriter, format string, page pageApp) error {
@@ -798,4 +845,76 @@ func removeEmptyParents(root, dir string) {
 		}
 		dir = filepath.Dir(dir)
 	}
+}
+
+// exportDependencies copies the .rdep packages store.yaml lists into
+// dependencies/ and adds them to the catalog. Each must read, and meet the
+// export's --require.
+func exportDependencies(ctx context.Context, w *siteWriter, config *appstore.Config, baseDir string, evaluator *signing.Evaluator, require string, catalog *appstore.Catalog) (int, error) {
+	seen := map[string]string{}
+	count := 0
+	for _, pattern := range config.Dependencies {
+		matches, err := filepath.Glob(filepath.Join(baseDir, filepath.FromSlash(pattern)))
+		if err != nil {
+			return 0, fmt.Errorf("dependencies: %w", err)
+		}
+		if len(matches) == 0 {
+			return 0, fmt.Errorf("dependencies: %s matches no file", pattern)
+		}
+		sort.Strings(matches)
+		for _, file := range matches {
+			data, err := os.ReadFile(file)
+			if err != nil {
+				return 0, err
+			}
+			pkg, err := readDepPackage(data)
+			if err != nil {
+				return 0, fmt.Errorf("%s: %w", file, err)
+			}
+			manifest, err := pkg.ManifestJSON()
+			if err != nil {
+				return 0, err
+			}
+			trust := evaluator.Evaluate(ctx, pkg.Manifest.ID, manifest, pkg.Signatures(), nil)
+			if err := checkRequirement(trust, require); err != nil {
+				return 0, fmt.Errorf("%s (%s %s): %w", file, pkg.Manifest.ID, pkg.Manifest.Version, err)
+			}
+			sum := sha256.Sum256(data)
+			digest := hex.EncodeToString(sum[:])
+			key := pkg.Manifest.ID + "@" + pkg.Manifest.Version
+			if previous, ok := seen[key]; ok {
+				if previous != digest {
+					return 0, fmt.Errorf("two different packages are both dependency %s; a version must not change once published", key)
+				}
+				continue
+			}
+			seen[key] = digest
+			rel := path.Join("dependencies", pkg.FileName())
+			if path.Dir(rel) != "dependencies" {
+				return 0, fmt.Errorf("%s: refusing to write %s outside dependencies/", file, pkg.FileName())
+			}
+			if err := w.write(rel, data); err != nil {
+				return 0, err
+			}
+			catalog.AddDependencyVersion(appstore.CatalogDependency{
+				ID: pkg.Manifest.ID, Publisher: dependencyPublisher(pkg.Implementation.Publisher, trust.Publisher),
+				DisplayName: pkg.Implementation.DisplayName, Description: pkg.Implementation.Description,
+			}, appstore.CatalogDependencyVersion{
+				Version: pkg.Manifest.Version, URL: rel, SHA256: digest, Size: int64(len(data)),
+				ProvidedType: pkg.Manifest.ProvidedType, Capabilities: append([]string(nil), pkg.Implementation.Capabilities...),
+				SignedBy: catalogSigners(trust),
+			})
+			count++
+		}
+	}
+	return count, nil
+}
+
+// dependencyPublisher is the publisher a store lists for an implementation:
+// the one it names, as an app's manifest does, or else the trusted signer's.
+func dependencyPublisher(named, signer string) string {
+	if named = strings.TrimSpace(named); named != "" {
+		return named
+	}
+	return signer
 }

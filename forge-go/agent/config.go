@@ -6,17 +6,19 @@ import (
 )
 
 type ServerConfig struct {
-	DatabaseURL                 string
-	RedisURL                    string
-	NATSUrl                     string
-	Backend                     string // "redis" (default) or "nats"
-	EmbeddedRedisAddr           string
-	EmbeddedNATSAddr            string // Bind address for embedded NATS (default: ephemeral)
-	ListenAddress               string
-	ManagerAPIBaseURL           string
-	DataDir                     string
-	MaxFileUploadBytes          int64
-	DependencyConfig            string
+	DatabaseURL        string
+	RedisURL           string
+	NATSUrl            string
+	Backend            string // "redis" (default) or "nats"
+	EmbeddedRedisAddr  string
+	EmbeddedNATSAddr   string // Bind address for embedded NATS (default: ephemeral)
+	ListenAddress      string
+	ManagerAPIBaseURL  string
+	DataDir            string
+	MaxFileUploadBytes int64
+	// ImplementationsDir holds the built-in dependency implementations,
+	// stored at start.
+	ImplementationsDir          string
 	SecretProviders             string
 	WithClient                  bool
 	ClientNodeID                string
@@ -61,7 +63,6 @@ type ClientConfig struct {
 	OAuthManager            *oauth.Manager
 	SecretProvider          *secrets.CachedProvider
 	SecretProviders         string
-	DependencyConfig        string
 	ReadyDependencyProfiles []string
 	ReadinessProvided       bool
 	ReadinessProvider       func() ([]string, error)

@@ -104,7 +104,7 @@ func TestHandler_SpawnRestoresForgeExtraDeps(t *testing.T) {
 	reg := loadTestRegistry(t, `
 entries:
   - id: TestAgent
-    class_name: "test.Agent"
+    class_name: "rustic_ai.core.test.Agent"
     runtime: binary
     executable: "/bin/echo"
 `)
@@ -125,7 +125,7 @@ entries:
 				ID:             "analyst",
 				Name:           "Analyst",
 				Description:    "Owns the pandas toolset",
-				ClassName:      "test.Agent",
+				ClassName:      "rustic_ai.core.test.Agent",
 				ForgeExtraDeps: store.JSONBStringList{"rusticai-pandas-analyst"},
 				ForgeLock:      store.JSONB{"app": "com.example.analyst", "version": "1.0.0", "file": "locks/analyst.txt", "sha256": "abc"},
 				ForgeApp:       store.JSONB{"id": "com.example.analyst", "version": "1.0.0"},
@@ -135,7 +135,7 @@ entries:
 				ID:          "plain",
 				Name:        "Plain",
 				Description: "Needs no extra packages",
-				ClassName:   "test.Agent",
+				ClassName:   "rustic_ai.core.test.Agent",
 				Status:      store.AgentStatusPendingLaunch,
 			},
 		},
@@ -164,7 +164,7 @@ entries:
 	handler.handleSpawn(ctx, &protocol.SpawnRequest{
 		RequestID: "req-deps-analyst",
 		GuildID:   guildID,
-		AgentSpec: protocol.AgentSpec{ID: "analyst", ClassName: "test.Agent"},
+		AgentSpec: protocol.AgentSpec{ID: "analyst", ClassName: "rustic_ai.core.test.Agent"},
 	})
 	requireSpawned(t, "req-deps-analyst")
 	require.Equal(t, []string{"rusticai-pandas-analyst"},
@@ -172,14 +172,14 @@ entries:
 		"deps should have been restored from the guild store")
 	require.Equal(t, &protocol.AgentLock{App: "com.example.analyst", Version: "1.0.0", File: "locks/analyst.txt", SHA256: "abc"},
 		sup.spec(t, guildID, "analyst").ForgeLock, "the lock should have been restored from the guild store")
-	require.Equal(t, &protocol.AppRef{ID: "com.example.analyst", Version: "1.0.0"},
-		sup.spec(t, guildID, "analyst").ForgeApp, "the app version should have been restored from the guild store")
+	require.Equal(t, &protocol.AppRef{ID: "com.example.analyst", Version: "1.0.0", Org: "org-deps"},
+		sup.spec(t, guildID, "analyst").ForgeApp, "the app version should have been restored from the guild store, run by the guild's organization")
 
 	// Sibling agents must not inherit them — per-agent scoping is the whole point.
 	handler.handleSpawn(ctx, &protocol.SpawnRequest{
 		RequestID: "req-deps-plain",
 		GuildID:   guildID,
-		AgentSpec: protocol.AgentSpec{ID: "plain", ClassName: "test.Agent"},
+		AgentSpec: protocol.AgentSpec{ID: "plain", ClassName: "rustic_ai.core.test.Agent"},
 	})
 	requireSpawned(t, "req-deps-plain")
 	require.Empty(t, sup.spec(t, guildID, "plain").ForgeExtraDeps,
@@ -192,7 +192,7 @@ entries:
 	handler.handleSpawn(ctx, &protocol.SpawnRequest{
 		RequestID: "req-deps-unknown",
 		GuildID:   guildID,
-		AgentSpec: protocol.AgentSpec{ID: "runtime-created", ClassName: "test.Agent"},
+		AgentSpec: protocol.AgentSpec{ID: "runtime-created", ClassName: "rustic_ai.core.test.Agent"},
 	})
 	requireSpawned(t, "req-deps-unknown")
 	require.Empty(t, sup.spec(t, guildID, "runtime-created").ForgeExtraDeps)
@@ -203,7 +203,7 @@ entries:
 		GuildID:   guildID,
 		AgentSpec: protocol.AgentSpec{
 			ID:             "analyst-2",
-			ClassName:      "test.Agent",
+			ClassName:      "rustic_ai.core.test.Agent",
 			ForgeExtraDeps: []string{"rusticai-from-payload"},
 		},
 	})

@@ -46,6 +46,10 @@ type EnsureAgentResponse struct {
 	// MissingCredentials names the mandatory credentials the agent would launch without. The
 	// manager does not launch an agent while any is missing.
 	MissingCredentials []launchevents.CredentialNeed `json:"missing_credentials"`
+	// AgentSpec is the agent as Forge stored it: pinned to the guild's app
+	// version and lock, with its dependency bindings. The manager registers
+	// and launches this spec, not the one it sent.
+	AgentSpec *protocol.AgentSpec `json:"agent_spec,omitempty"`
 }
 
 type EnsureAgentRequest struct {

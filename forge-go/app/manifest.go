@@ -9,17 +9,23 @@ package app
 
 import (
 	"fmt"
+	"maps"
 	"regexp"
+	"slices"
 	"strings"
+	"time"
 
 	"github.com/rustic-ai/forge/forge-go/protocol"
+	"github.com/rustic-ai/forge/forge-go/registry"
 )
 
 // Extension is the file extension of app packages.
 const Extension = ".rustic"
 
 // SchemaVersion is the manifest schema this Forge reads and writes.
-const SchemaVersion = 1
+// Schema 2 packages carry an entry with typed needs for every non-platform
+// agent class; schema 1 packages are refused.
+const SchemaVersion = 2
 
 // Names of the files inside a package.
 const (
@@ -50,22 +56,42 @@ const (
 var appIDPattern = regexp.MustCompile(`^[a-z0-9]+(\.[a-z0-9][a-z0-9-]*)+$`)
 
 // ValidAppID reports whether id is a reverse-DNS app id such as
-// "ai.rustic.chat".
+// "com.example.app".
 func ValidAppID(id string) bool { return appIDPattern.MatchString(id) }
 
 // Manifest describes an app. In a source folder it is rustic-app.yaml; in a
 // package it is manifest.json, with Requirements, Files and BuiltWith filled in.
 type Manifest struct {
-	Schema    int               `json:"schema"`
-	ID        string            `json:"id"`
-	Version   string            `json:"version"`
-	Publisher string            `json:"publisher,omitempty"`
-	License   string            `json:"license,omitempty"`
-	Listing   Listing           `json:"listing"`
+	Schema    int     `json:"schema"`
+	ID        string  `json:"id"`
+	Version   string  `json:"version"`
+	Publisher string  `json:"publisher,omitempty"`
+	License   string  `json:"license,omitempty"`
+	Listing   Listing `json:"listing"`
+	// Created is the day the app was first made, written once by its
+	// author in rustic-app.yaml (created: 2026-03-10) and kept by every
+	// version.
+	Created *Date `json:"created,omitempty"`
+	// UpdatedAt is when this version was packed: SOURCE_DATE_EPOCH, else
+	// the time of the build. Written by Build.
+	UpdatedAt *time.Time        `json:"updated_at,omitempty"`
 	Engines   map[string]string `json:"engines,omitempty"`
 	Blueprint BlueprintSection  `json:"blueprint"`
 	Contents  Contents          `json:"contents,omitempty"`
 	Requires  Requires          `json:"requires,omitempty"`
+
+	// Needs states what pack can't read from a class: the type of a need
+	// its class or plugin leaves untyped, the capabilities it needs, and
+	// every need of a docker or binary class. Keyed by class or blueprint
+	// agent name, then need key; a value is a type name or a mapping
+	// {type, capabilities, scopes}. Read at pack.
+	Needs NeedStatements `json:"needs,omitempty"`
+	// PreferredImplementation maps a need key to the implementation id the
+	// app suggests for it. A hint: first use offers it first.
+	PreferredImplementation map[string]string `json:"preferred_implementation,omitempty"`
+	// AgentNeeds lists each blueprint agent's plugin needs (its
+	// additional_dependencies), typed, by agent name. Written by pack.
+	AgentNeeds map[string][]registry.Need `json:"agent_needs,omitempty"`
 
 	// Requirements rolls up the secrets and OAuth the app needs with its
 	// default launch selections. Written by Build.
@@ -179,7 +205,21 @@ type ModelRequirement struct {
 func (m *Manifest) Validate() error {
 	var problems []string
 	if m.Schema != SchemaVersion {
-		problems = append(problems, fmt.Sprintf("schema must be %d", SchemaVersion))
+		problems = append(problems, fmt.Sprintf("schema must be %d (packages of schema 1 are no longer read; pack the app again)", SchemaVersion))
+	}
+	for _, key := range slices.Sorted(maps.Keys(m.PreferredImplementation)) {
+		id := m.PreferredImplementation[key]
+		if strings.TrimSpace(key) == "" || !appIDPattern.MatchString(id) {
+			problems = append(problems, fmt.Sprintf("preferred_implementation.%s must name an implementation id such as com.example.resolver", key))
+		}
+	}
+	problems = append(problems, m.Needs.validate()...)
+	for _, agent := range slices.Sorted(maps.Keys(m.AgentNeeds)) {
+		for _, need := range m.AgentNeeds[agent] {
+			if err := need.Validate(); err != nil {
+				problems = append(problems, fmt.Sprintf("agent_needs.%s: %v", agent, err))
+			}
+		}
 	}
 	if !appIDPattern.MatchString(m.ID) {
 		problems = append(problems, fmt.Sprintf("id %q must be reverse-DNS, such as com.example.my-app", m.ID))
@@ -189,6 +229,9 @@ func (m *Manifest) Validate() error {
 	}
 	if strings.TrimSpace(m.Listing.Name) == "" {
 		problems = append(problems, "listing.name is required")
+	}
+	if m.Created != nil && m.UpdatedAt != nil && m.Created.After(*m.UpdatedAt) {
+		problems = append(problems, fmt.Sprintf("created (%s) is after updated_at (%s)", m.Created, m.UpdatedAt.Format(time.RFC3339)))
 	}
 	for engine, constraint := range m.Engines {
 		switch engine {

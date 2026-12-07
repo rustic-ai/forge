@@ -96,25 +96,8 @@ other file. Choose one:
 The package is rewritten in place unless -o is given.`,
 	Args: cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		chosen := 0
-		for _, set := range []bool{appSignKey != "", appSignSigstore, appSignBundle != ""} {
-			if set {
-				chosen++
-			}
-		}
-		if chosen != 1 {
-			return errors.New("choose exactly one of --key, --sigstore or --bundle")
-		}
-		if (appSignLogin || appSignProvider != "" || appSignToken != "") && !appSignSigstore {
-			return errors.New("--login, --oidc-provider and --identity-token go with --sigstore")
-		}
-		if appSignLogin && appSignToken != "" {
-			return errors.New("choose --login or --identity-token, not both")
-		}
-		if appSignProvider != "" {
-			if _, ok := signing.LoginProviders[strings.ToLower(appSignProvider)]; !ok {
-				return fmt.Errorf("unknown --oidc-provider %q (use github, google or microsoft)", appSignProvider)
-			}
+		if err := checkSignFlags(); err != nil {
+			return err
 		}
 		pkg, err := readPackageFile(args[0])
 		if err != nil {
@@ -128,45 +111,9 @@ The package is rewritten in place unless -o is given.`,
 			return err
 		}
 
-		var kind string
-		var signature []byte
-		switch {
-		case appSignKey != "":
-			key, err := signing.LoadPrivateKey(appSignKey)
-			if err != nil {
-				return err
-			}
-			kind = signing.TypeEd25519
-			if signature, err = signing.SignEd25519(manifest, key); err != nil {
-				return err
-			}
-		case appSignBundle != "":
-			bundle, err := os.ReadFile(appSignBundle)
-			if err != nil {
-				return err
-			}
-			kind = signing.TypeSigstore
-			if signature, err = signing.SigstoreBundleSignature(bundle); err != nil {
-				return err
-			}
-		default:
-			token, err := sigstoreIDToken(cmd)
-			if err != nil {
-				return err
-			}
-			ctx, cancel := context.WithTimeout(cmd.Context(), 3*time.Minute)
-			defer cancel()
-			kind = signing.TypeSigstore
-			if signature, err = signing.SignSigstore(ctx, manifest, token); err != nil {
-				return err
-			}
-		}
-
-		// Check the new signature before writing it.
-		verifier := signing.VerifierFor(kind)
-		signer, err := verifier.Verify(cmd.Context(), manifest, signature)
+		kind, signature, signer, err := makeSignature(cmd, manifest)
 		if err != nil {
-			return fmt.Errorf("the new signature doesn't verify: %w", err)
+			return err
 		}
 		name, err := pkg.AddSignature(kind, signature)
 		if err != nil {
@@ -566,4 +513,75 @@ func applyAppTrustMode(mode string) error {
 		return nil
 	}
 	return os.Setenv(registry.AppTrustModeEnv, strings.ToLower(strings.TrimSpace(mode)))
+}
+
+// checkSignFlags checks that the sign flags choose one way to sign.
+func checkSignFlags() error {
+	chosen := 0
+	for _, set := range []bool{appSignKey != "", appSignSigstore, appSignBundle != ""} {
+		if set {
+			chosen++
+		}
+	}
+	if chosen != 1 {
+		return errors.New("choose exactly one of --key, --sigstore or --bundle")
+	}
+	if (appSignLogin || appSignProvider != "" || appSignToken != "") && !appSignSigstore {
+		return errors.New("--login, --oidc-provider and --identity-token go with --sigstore")
+	}
+	if appSignLogin && appSignToken != "" {
+		return errors.New("choose --login or --identity-token, not both")
+	}
+	if appSignProvider != "" {
+		if _, ok := signing.LoginProviders[strings.ToLower(appSignProvider)]; !ok {
+			return fmt.Errorf("unknown --oidc-provider %q (use github, google or microsoft)", appSignProvider)
+		}
+	}
+	return nil
+}
+
+// makeSignature signs manifest as the sign flags say and checks the new
+// signature before it is written.
+func makeSignature(cmd *cobra.Command, manifest []byte) (string, []byte, *signing.Signer, error) {
+	var kind string
+	var signature []byte
+	switch {
+	case appSignKey != "":
+		key, err := signing.LoadPrivateKey(appSignKey)
+		if err != nil {
+			return "", nil, nil, err
+		}
+		kind = signing.TypeEd25519
+		if signature, err = signing.SignEd25519(manifest, key); err != nil {
+			return "", nil, nil, err
+		}
+	case appSignBundle != "":
+		bundle, err := os.ReadFile(appSignBundle)
+		if err != nil {
+			return "", nil, nil, err
+		}
+		kind = signing.TypeSigstore
+		if signature, err = signing.SigstoreBundleSignature(bundle); err != nil {
+			return "", nil, nil, err
+		}
+	default:
+		token, err := sigstoreIDToken(cmd)
+		if err != nil {
+			return "", nil, nil, err
+		}
+		ctx, cancel := context.WithTimeout(cmd.Context(), 3*time.Minute)
+		defer cancel()
+		kind = signing.TypeSigstore
+		if signature, err = signing.SignSigstore(ctx, manifest, token); err != nil {
+			return "", nil, nil, err
+		}
+	}
+
+	// Check the new signature before writing it.
+	verifier := signing.VerifierFor(kind)
+	signer, err := verifier.Verify(cmd.Context(), manifest, signature)
+	if err != nil {
+		return "", nil, nil, fmt.Errorf("the new signature doesn't verify: %w", err)
+	}
+	return kind, signature, signer, nil
 }

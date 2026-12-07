@@ -144,11 +144,6 @@ func (p *Package) RegistryEntries() ([]registry.AgentRegistryEntry, error) {
 	return entries, nil
 }
 
-// Profiles parses the dependency profiles the app adds.
-func (p *Package) Profiles() (map[string]Profile, error) {
-	return ParseProfiles(p.files[ProfilesFile])
-}
-
 // CatalogAgents parses agents.json: catalog agent entries keyed by class name.
 func (p *Package) CatalogAgents() (map[string]json.RawMessage, error) {
 	data := p.files[AgentsFile]

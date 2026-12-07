@@ -2,9 +2,11 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/rustic-ai/forge/forge-go/dependencies"
 	"net/http"
 	"strconv"
 	"strings"
@@ -12,6 +14,8 @@ import (
 	"github.com/rustic-ai/forge/forge-go/guild"
 	"github.com/rustic-ai/forge/forge-go/guild/store"
 	"github.com/rustic-ai/forge/forge-go/protocol"
+	"github.com/rustic-ai/forge/forge-go/registry"
+	"github.com/rustic-ai/forge/forge-go/supervisor"
 	jsonschema "github.com/santhosh-tekuri/jsonschema/v6"
 )
 
@@ -29,7 +33,7 @@ func registerCatalogRoutes(mux *http.ServeMux, s store.Store, pusher protocol.Co
 	mux.HandleFunc("GET /catalog/blueprints", handleListBlueprints(s))
 	mux.HandleFunc("GET /catalog/blueprints/{id}", handleGetBlueprint(s))
 	mux.HandleFunc("GET /catalog/blueprints/{blueprint_id}/dependencies", handleGetBlueprintDependencies(s))
-	mux.HandleFunc("GET /catalog/dependencies", handleListConfiguredDependencies())
+	mux.HandleFunc("GET /catalog/dependencies", handleListConfiguredDependencies(s, requestOrgID))
 	mux.HandleFunc("GET /catalog/users/{user_id}/blueprints/accessible", handleGetAccessibleBlueprints(s))
 	mux.HandleFunc("GET /catalog/organizations/{org_id}/blueprints/owned", handleGetOrganizationOwnedBlueprints(s))
 	mux.HandleFunc("GET /catalog/users/{user_id}/blueprints/owned", handleGetUserOwnedBlueprints(s))
@@ -65,8 +69,8 @@ func registerCatalogRoutes(mux *http.ServeMux, s store.Store, pusher protocol.Co
 	mux.HandleFunc("POST /catalog/guilds/{guild_id}/users/{user_id}", handleAddUserToGuild(s))
 	mux.HandleFunc("DELETE /catalog/guilds/{guild_id}/users/{user_id}", handleRemoveUserFromGuild(s))
 	mux.HandleFunc("GET /catalog/guilds/{guild_id}/users", handleGetUsersForGuild(s))
-	mux.HandleFunc("GET /catalog/users/{user_id}/guilds", handleGetGuildsForUser(s))
-	mux.HandleFunc("GET /catalog/organizations/{org_id}/guilds", handleGetGuildsForOrg(s))
+	mux.HandleFunc("GET /catalog/users/{user_id}/guilds", handleGetGuildsForUser(s, nil))
+	mux.HandleFunc("GET /catalog/organizations/{org_id}/guilds", handleGetGuildsForOrg(s, nil))
 
 	mux.HandleFunc("POST /catalog/blueprints/{blueprint_id}/guilds/preflight", authority.handlePreflightGuildFromBlueprint())
 	mux.HandleFunc("POST /catalog/blueprints/{id}/guilds", handleLaunchGuildFromBlueprint(authority))
@@ -105,7 +109,7 @@ func handleCreateBlueprint(s store.Store) http.HandlerFunc {
 			return
 		}
 
-		if err := validateBlueprintSpecForCreate(req.Spec, s); err != nil {
+		if err := validateBlueprintSpecForCreate(req.Spec, s, nil); err != nil {
 			ReplyError(w, http.StatusUnprocessableEntity, err.Error())
 			return
 		}
@@ -165,7 +169,10 @@ func handleCreateBlueprint(s store.Store) http.HandlerFunc {
 	}
 }
 
-func validateBlueprintSpecForCreate(spec map[string]interface{}, s store.Store) error {
+// validateBlueprintSpecForCreate checks a blueprint before it is stored.
+// appRef is the installed app version it comes from, whose own agent
+// classes it may use; nil for a blueprint made in the host.
+func validateBlueprintSpecForCreate(spec map[string]interface{}, s store.Store, appRef *protocol.AppRef) error {
 	_, hasCfgSchema := spec["configuration_schema"]
 	_, hasCfg := spec["configuration"]
 	if hasCfgSchema && !hasCfg {
@@ -183,7 +190,7 @@ func validateBlueprintSpecForCreate(spec map[string]interface{}, s store.Store) 
 		if !ok {
 			return errors.New("configuration must be an object")
 		}
-		if err := validateAgainstSchema(schema, cfg); err != nil {
+		if err := validateAgainstSchema(withoutRequiredFields(schema), cfg); err != nil {
 			return fmt.Errorf("configuration and/or schema invalid. %w", err)
 		}
 	}
@@ -217,7 +224,7 @@ func validateBlueprintSpecForCreate(spec map[string]interface{}, s store.Store) 
 		if className == "" {
 			return errors.New("agent class_name is required")
 		}
-		if _, err := s.GetAgentByClassName(className); err != nil {
+		if _, err := catalogAgentFor(s, appRef, className); err != nil {
 			return fmt.Errorf("agent not found for class_name: %s", className)
 		}
 		if depMap, ok := agent["dependency_map"].(map[string]interface{}); ok {
@@ -233,9 +240,10 @@ func validateBlueprintSpecForCreate(spec map[string]interface{}, s store.Store) 
 		}
 	}
 
-	if err := validateBlueprintDependencyAnnotations(
+	if err := validateBlueprintDependencyAnnotationsFor(
 		s,
 		&store.Blueprint{Spec: store.JSONB(spec)},
+		appRef,
 	); err != nil {
 		return fmt.Errorf("invalid blueprint dependency input: %w", err)
 	}
@@ -259,6 +267,23 @@ func validateBlueprintSpecForCreate(spec map[string]interface{}, s store.Store) 
 	}
 
 	return nil
+}
+
+// withoutRequiredFields is a launch schema whose top-level fields are all
+// optional. A blueprint's configuration holds the launch form's defaults, and
+// a field the person must fill in at launch (a cloud project, say) has none:
+// the launch checks the filled-in form against the whole schema.
+func withoutRequiredFields(schema map[string]interface{}) map[string]interface{} {
+	if _, ok := schema["required"]; !ok {
+		return schema
+	}
+	optional := make(map[string]interface{}, len(schema))
+	for key, value := range schema {
+		if key != "required" {
+			optional[key] = value
+		}
+	}
+	return optional
 }
 
 func validateAgainstSchema(schema map[string]interface{}, data map[string]interface{}) error {
@@ -321,7 +346,7 @@ func handleGetBlueprintDependencies(s store.Store) http.HandlerFunc {
 			return
 		}
 
-		summaries, err := resolveBlueprintDependencies(s, bp, dependencyConfigPath())
+		summaries, err := resolveBlueprintDependencies(s, bp, newProfileSource(s, requestOrgID(r)))
 		if err != nil {
 			ReplyError(w, http.StatusInternalServerError, "failed to resolve blueprint dependencies: "+err.Error())
 			return
@@ -869,6 +894,12 @@ func handleRegisterCatalogAgent(s store.Store) http.HandlerFunc {
 			ReplyError(w, http.StatusUnprocessableEntity, "agent_name required")
 			return
 		}
+		// The global catalog holds platform classes only: an app's classes
+		// come with its package, catalogued per app version.
+		if !registry.IsPlatformClass(req.QualifiedClassName) {
+			ReplyError(w, http.StatusUnprocessableEntity, fmt.Sprintf("%s is not a platform class; an app's agents come with its package", req.QualifiedClassName))
+			return
+		}
 		if req.AgentPropsSchema == nil {
 			ReplyError(w, http.StatusUnprocessableEntity, "agent_props_schema required")
 			return
@@ -939,7 +970,11 @@ func handleGetCatalogAgents(s store.Store) http.HandlerFunc {
 func handleGetCatalogAgentByClassName(s store.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		className := r.PathValue("class_name")
-		agent, err := s.GetAgentByClassName(className)
+		var appRef *protocol.AppRef
+		if appID := strings.TrimSpace(r.URL.Query().Get("app_id")); appID != "" {
+			appRef = &protocol.AppRef{ID: appID, Version: strings.TrimSpace(r.URL.Query().Get("app_version"))}
+		}
+		agent, err := catalogAgentFor(s, appRef, className)
 		if err != nil {
 			ReplyError(w, http.StatusNotFound, "agent not found")
 			return
@@ -962,7 +997,9 @@ func handleGetCatalogAgentDependenciesByClassName(s store.Store) http.HandlerFun
 	}
 }
 
-func handleListConfiguredDependencies() http.HandlerFunc {
+// handleListConfiguredDependencies lists an organization's profiles; orgOf
+// says which organization a request is for.
+func handleListConfiguredDependencies(s store.Store, orgOf func(*http.Request) string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		providedType := strings.TrimSpace(r.PathValue("provided_type"))
 		if providedType == "" {
@@ -980,7 +1017,7 @@ func handleListConfiguredDependencies() http.HandlerFunc {
 		}
 
 		deps, err := safeConfiguredDependencyEntries(
-			dependencyConfigPath(), providedType, strings.TrimSpace(r.URL.Query().Get("capability")), includeUnavailable,
+			newProfileSource(s, orgOf(r)), providedType, strings.TrimSpace(r.URL.Query().Get("capability")), includeUnavailable,
 		)
 		if err != nil {
 			ReplyError(w, http.StatusInternalServerError, "failed to load configured dependencies: "+err.Error())
@@ -991,7 +1028,7 @@ func handleListConfiguredDependencies() http.HandlerFunc {
 	}
 }
 
-func resolveBlueprintDependencies(s store.Store, bp *store.Blueprint, configPath string) ([]BlueprintAgentDependencySummary, error) {
+func resolveBlueprintDependencies(s store.Store, bp *store.Blueprint, source profileSource) ([]BlueprintAgentDependencySummary, error) {
 	specBytes, err := json.Marshal(bp.Spec)
 	if err != nil {
 		return nil, fmt.Errorf("marshal blueprint spec: %w", err)
@@ -1002,7 +1039,7 @@ func resolveBlueprintDependencies(s store.Store, bp *store.Blueprint, configPath
 		return nil, fmt.Errorf("parse blueprint spec: %w", err)
 	}
 
-	configuredDeps, err := loadConfiguredDependencyEntries(configPath, "")
+	configuredDeps, err := loadConfiguredDependencyEntries(source, "")
 	if err != nil {
 		return nil, err
 	}
@@ -1023,7 +1060,7 @@ func resolveBlueprintDependencies(s store.Store, bp *store.Blueprint, configPath
 			Dependencies:       []BlueprintAgentDependencyEntry{},
 		}
 
-		entry, err := s.GetAgentByClassName(agent.ClassName)
+		entry, err := catalogAgentFor(s, blueprintAppRef(s, bp), agent.ClassName)
 		catalogDependencyKeys := map[string]bool{}
 		if err == nil {
 			resp := catalogAgentToResponse(entry)
@@ -1088,8 +1125,8 @@ func blueprintDependencyBindingKey(agentID string, dep AgentDependencyEntry) str
 	return "agent:" + agentID + ":" + dep.DependencyKey
 }
 
-func loadConfiguredDependencyEntries(configPath, providedType string) ([]ConfiguredDependencyEntry, error) {
-	return safeConfiguredDependencyEntries(configPath, providedType, "", false)
+func loadConfiguredDependencyEntries(source profileSource, providedType string) ([]ConfiguredDependencyEntry, error) {
+	return safeConfiguredDependencyEntries(source, providedType, "", false)
 }
 
 func catalogAgentToResponse(a *store.CatalogAgentEntry) AgentEntryResponse {
@@ -1195,7 +1232,7 @@ func handleGetUsersForGuild(s store.Store) http.HandlerFunc {
 	}
 }
 
-func handleGetGuildsForUser(s store.Store) http.HandlerFunc {
+func handleGetGuildsForUser(s store.Store, statusStore supervisor.AgentStatusStore) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		userID := r.PathValue("user_id")
 		orgIDParam := r.URL.Query().Get("org_id")
@@ -1213,11 +1250,11 @@ func handleGetGuildsForUser(s store.Store) http.HandlerFunc {
 			ReplyError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
-		ReplyJSON(w, http.StatusOK, buildGuildListWithBlueprints(s, guilds, userID))
+		ReplyJSON(w, http.StatusOK, buildGuildListWithBlueprints(r.Context(), s, statusStore, guilds, userID))
 	}
 }
 
-func handleGetGuildsForOrg(s store.Store) http.HandlerFunc {
+func handleGetGuildsForOrg(s store.Store, statusStore supervisor.AgentStatusStore) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		orgID := r.PathValue("org_id")
 		statuses, err := parseStatuses(r)
@@ -1230,7 +1267,7 @@ func handleGetGuildsForOrg(s store.Store) http.HandlerFunc {
 			ReplyError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
-		ReplyJSON(w, http.StatusOK, buildGuildListWithBlueprints(s, guilds, ""))
+		ReplyJSON(w, http.StatusOK, buildGuildListWithBlueprints(r.Context(), s, statusStore, guilds, ""))
 	}
 }
 
@@ -1285,7 +1322,7 @@ func handleLaunchGuildFromBlueprint(server *Server) http.HandlerFunc {
 		}
 		current, err := server.evaluateRequirements(launch.Spec, launch.DependencyProfiles, req.OrgID)
 		if err != nil {
-			ReplyError(w, http.StatusInternalServerError, "failed to check launch requirements: "+err.Error())
+			replyRequirementsError(w, err)
 			return
 		}
 		if !server.validateLaunchPreflight(req.PreflightID, req.Fingerprint, req.UserID, req.OrgID, blueprintID, current.Fingerprint, current.Ready) {
@@ -1303,9 +1340,13 @@ func handleLaunchGuildFromBlueprint(server *Server) http.HandlerFunc {
 		if server.controlPusher != nil {
 			model, err = guild.BootstrapWithDependencyProfiles(
 				r.Context(), server.store, server.controlPusher, nil, launch.Spec,
-				req.OrgID, req.UserID, dependencyConfigPath(), launch.DependencyProfiles,
+				req.OrgID, req.UserID, launch.DependencyProfiles,
 			)
 			if err != nil {
+				if dependencies.IsSpecError(err) {
+					ReplyError(w, http.StatusUnprocessableEntity, "failed to create guild: "+err.Error())
+					return
+				}
 				ReplyError(w, http.StatusInternalServerError, "failed to create guild: "+err.Error())
 				return
 			}
@@ -1406,8 +1447,11 @@ func parseStatuses(r *http.Request) ([]string, error) {
 // blueprint, the failure that put a guild in error (last_error) and, when
 // listing a user's guilds, the status of that user's own proxy agent
 // (user_agent_status), so a client can tell a guild that cannot start, or a
-// chat whose proxy cannot, from one still launching.
-func buildGuildListWithBlueprints(s store.Store, guilds []store.GuildModel, userID string) []map[string]interface{} {
+// chat whose proxy cannot, from one still launching. With a status store it
+// also says whether the guild's manager is up or starting (is_live): a guild
+// whose status is running but whose workloads are gone, after a restart of
+// Forge, starts again when it is opened (relaunch), not before.
+func buildGuildListWithBlueprints(ctx context.Context, s store.Store, statusStore supervisor.AgentStatusStore, guilds []store.GuildModel, userID string) []map[string]interface{} {
 	resp := make([]map[string]interface{}, 0, len(guilds))
 	for _, g := range guilds {
 		entry := map[string]interface{}{
@@ -1418,6 +1462,12 @@ func buildGuildListWithBlueprints(s store.Store, guilds []store.GuildModel, user
 			"created_by":        g.CreatedBy,
 			"last_error":        nullableJSONValue(g.LastError),
 			"user_agent_status": nil,
+			"is_live":           nil,
+		}
+		if statusStore != nil {
+			if state, err := guildManagerState(ctx, statusStore, &g); err == nil {
+				entry["is_live"] = state != managerDown
+			}
 		}
 		if bp, err := s.GetBlueprintForGuild(g.ID); err == nil {
 			entry["blueprint_id"] = bp.ID

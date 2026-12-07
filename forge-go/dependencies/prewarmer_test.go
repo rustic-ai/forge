@@ -41,7 +41,7 @@ func TestCoordinatorSingleFlightAndMemoryWarmReuse(t *testing.T) {
 		<-release
 		return nil
 	})
-	entry, _ := reg.Lookup("test.Agent")
+	entry, _ := reg.Lookup("rustic_ai.core.test.Agent")
 
 	errs := make(chan error, 2)
 	go func() { errs <- c.PrepareAgent(ctx, Metadata{AgentID: "a"}, entry, nil) }()
@@ -76,7 +76,7 @@ func TestCoordinatorUsesUnchangedNativeUVXPrefix(t *testing.T) {
 		gotArgs = append([]string(nil), args...)
 		return nil
 	})
-	entry, _ := reg.Lookup("test.Agent")
+	entry, _ := reg.Lookup("rustic_ai.core.test.Agent")
 	extra := []string{"spec-package"}
 	if err := c.PrepareAgent(ctx, Metadata{}, entry, extra); err != nil {
 		t.Fatal(err)
@@ -151,7 +151,7 @@ func TestCoordinatorLimitsConcurrencyToFour(t *testing.T) {
 		active.Add(-1)
 		return nil
 	})
-	entry, _ := reg.Lookup("test.Agent")
+	entry, _ := reg.Lookup("rustic_ai.core.test.Agent")
 
 	var wg sync.WaitGroup
 	for i := range 8 {
@@ -183,7 +183,7 @@ func TestCoordinatorRetriesFailure(t *testing.T) {
 		}
 		return nil
 	})
-	entry, _ := reg.Lookup("test.Agent")
+	entry, _ := reg.Lookup("rustic_ai.core.test.Agent")
 	if err := c.PrepareAgent(ctx, Metadata{}, entry, nil); err == nil || !strings.Contains(err.Error(), "dependency_preparation_failed") {
 		t.Fatalf("first error = %v", err)
 	}
@@ -204,7 +204,7 @@ func TestCoordinatorCancellationReleasesJoinedWaiters(t *testing.T) {
 		<-ctx.Done()
 		return ctx.Err()
 	})
-	entry, _ := reg.Lookup("test.Agent")
+	entry, _ := reg.Lookup("rustic_ai.core.test.Agent")
 	errCh := make(chan error, 2)
 	go func() { errCh <- c.PrepareAgent(context.Background(), Metadata{AgentID: "a"}, entry, nil) }()
 	<-started
@@ -236,8 +236,8 @@ func TestPrepareGuildWaitsForEveryStaticAgent(t *testing.T) {
 		}
 		return nil
 	})
-	managerEntry, _ := reg.Lookup("manager.Agent")
-	spec := &protocol.GuildSpec{Agents: []protocol.AgentSpec{{ID: "static", ClassName: "static.Agent"}}}
+	managerEntry, _ := reg.Lookup("rustic_ai.forge.manager.Agent")
+	spec := &protocol.GuildSpec{Agents: []protocol.AgentSpec{{ID: "static", ClassName: "rustic_ai.core.static.Agent"}}}
 	done := make(chan error, 1)
 	go func() {
 		done <- c.PrepareGuild(ctx, Metadata{GuildID: "g", AgentID: "g#manager_agent"}, managerEntry, nil, spec)
@@ -366,20 +366,21 @@ func testCoordinator(t *testing.T, ctx context.Context, reg *registry.Registry, 
 	return c
 }
 
+// testRegistry is a host registry: platform classes only.
 func testRegistry(t *testing.T) *registry.Registry {
 	t.Helper()
 	path := t.TempDir() + "/registry.yaml"
 	data := []byte(`entries:
   - id: test
-    class_name: test.Agent
+    class_name: rustic_ai.core.test.Agent
     runtime: uvx
     package: test-package
   - id: manager
-    class_name: manager.Agent
+    class_name: rustic_ai.forge.manager.Agent
     runtime: uvx
     package: manager-package
   - id: static
-    class_name: static.Agent
+    class_name: rustic_ai.core.static.Agent
     runtime: uvx
     package: static-package
 `)

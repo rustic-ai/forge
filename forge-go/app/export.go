@@ -20,20 +20,21 @@ type ExportInput struct {
 	Listing Listing
 	// Blueprint holds the spec and catalog fields, with icons as data URIs.
 	Blueprint BlueprintDoc
-	// Registry is every agent registry entry the host has. Entries an
-	// installed app added (SourceApp set) are copied into the package.
-	Registry map[string]registry.AgentRegistryEntry
-	// AppProfiles are the dependency profiles installed apps added. Ones the
-	// launch form selects by default are copied into the package.
-	AppProfiles map[string]Profile
+	// Agents holds the entries of the app version the blueprint's agents
+	// belong to, by class name. The entry of every non-platform class the
+	// blueprint uses is copied into the package.
+	Agents map[string]registry.AgentRegistryEntry
+	// Platform holds the host's platform entries, which the package is
+	// checked against.
+	Platform map[string]registry.AgentRegistryEntry
 	// CatalogAgents holds catalog agent entries by class name, in the
 	// agents.json format, for the classes copied into the package.
 	CatalogAgents map[string]json.RawMessage
 }
 
-// Export builds a package from a catalog blueprint. The package carries the
-// registry entries and profiles that came from installed apps, so it installs
-// on a host that has only the base configuration.
+// Export builds a package from a catalog blueprint. The package carries an
+// entry for every non-platform class the blueprint uses, so it installs on a
+// host that has only the platform.
 func Export(in ExportInput) (*Package, error) {
 	manifest := Manifest{
 		Schema:    SchemaVersion,
@@ -70,15 +71,24 @@ func Export(in ExportInput) (*Package, error) {
 	extra := map[string][]byte{}
 	var entries []registry.AgentRegistryEntry
 	agents := map[string]json.RawMessage{}
+	var missing []string
 	for _, className := range specAgentClasses(blueprint.Spec) {
-		entry, ok := in.Registry[className]
-		if !ok || entry.SourceApp == "" {
+		if registry.IsPlatformClass(className) {
 			continue
 		}
+		entry, ok := in.Agents[className]
+		if !ok {
+			missing = append(missing, className)
+			continue
+		}
+		entry.SourceApp, entry.Override, entry.LockDropped = "", "", false
 		entries = append(entries, entry)
 		if raw, ok := in.CatalogAgents[className]; ok {
 			agents[className] = raw
 		}
+	}
+	if len(missing) > 0 {
+		return nil, fmt.Errorf("no installed app version defines %s, so the blueprint can't be exported", strings.Join(missing, ", "))
 	}
 	if len(entries) > 0 {
 		data, err := yaml.Marshal(registry.RegistryConfig{Entries: entries})
@@ -94,25 +104,11 @@ func Export(in ExportInput) (*Package, error) {
 		}
 		extra[AgentsFile] = append(data, '\n')
 	}
-	profiles := map[string]Profile{}
-	for _, key := range defaultProfileSelections(blueprint.Spec) {
-		if profile, ok := in.AppProfiles[key]; ok {
-			profiles[key] = profile
-		}
-	}
-	if len(profiles) > 0 {
-		data, err := yaml.Marshal(profiles)
-		if err != nil {
-			return nil, fmt.Errorf("encode profiles: %w", err)
-		}
-		extra[ProfilesFile] = data
-	}
-
 	pkg, err := NewPackage(manifest, blueprint, extra)
 	if err != nil {
 		return nil, err
 	}
-	report := Check(pkg, &Host{Registry: in.Registry, Profiles: in.AppProfiles})
+	report := Check(pkg, &Host{Registry: in.Platform})
 	pkg.Manifest.Requirements = &report.Requirements
 	return pkg, nil
 }

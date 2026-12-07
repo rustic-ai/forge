@@ -1,7 +1,7 @@
 # The form shown when the app is launched. Fields with x-rustic-profile pick a
-# dependency profile (a model, file storage) and bind it to an agent.
+# dependency profile (such as a model) and bind it to an agent.
 type: object
-required: [assistant_llm, assistant_filesystem, system_prompt]
+required: [assistant_llm, system_prompt]
 properties:
   assistant_llm:
     type: string
@@ -16,19 +16,6 @@ properties:
         kind: agent_dependency
         agent_id: assistant
         dependency_key: llm
-  assistant_filesystem:
-    type: string
-    title: File storage
-    default: filesystem
-    x-rustic-profile:
-      selection: single
-      required_type: fsspec.implementations.dirfs.DirFileSystem
-      filters:
-        capabilities: [filesystem]
-      target:
-        kind: agent_dependency
-        agent_id: assistant
-        dependency_key: filesystem
   system_prompt:
     type: string
     title: Instructions

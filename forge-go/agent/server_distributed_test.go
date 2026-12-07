@@ -338,7 +338,7 @@ func TestStartServer_WithClient_RegistersNodeWithEmbeddedRedis(t *testing.T) {
 	regYaml := `
 entries:
   - id: TestAgent
-    class_name: "test.Agent"
+    class_name: "rustic_ai.core.test.Agent"
     runtime: binary
     executable: "/bin/echo"
 `
@@ -456,7 +456,7 @@ func TestStartServer_FailsWhenEmbeddedClientMetricsAddressOccupied(t *testing.T)
 	regYaml := `
 entries:
   - id: TestAgent
-    class_name: "test.Agent"
+    class_name: "rustic_ai.core.test.Agent"
     runtime: binary
     executable: "/bin/echo"
 `

@@ -19,7 +19,7 @@ func TestProtocolSerialization(t *testing.T) {
 		GuildID:   "guild-abc",
 		AgentSpec: protocol.AgentSpec{
 			ID:        "agent-xyz",
-			ClassName: "test.Agent",
+			ClassName: "rustic_ai.core.test.Agent",
 		},
 	}
 

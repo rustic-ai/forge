@@ -109,3 +109,27 @@ func TestNATSEnvironmentRecords(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, record, got)
 }
+
+func TestResolveAgentCommandConstrainsUnlockedExtraPackages(t *testing.T) {
+	previous := platformConstraints
+	t.Cleanup(func() { platformConstraints = previous })
+	calls := 0
+	platformConstraints = func(context.Context) (string, error) {
+		calls++
+		return "/forge/envs/platform-x/forge-constraints.txt", nil
+	}
+	entry := &registry.AgentRegistryEntry{Runtime: registry.RuntimeUVX, Package: "example-chat"}
+
+	// An unlocked agent's resolver packages come through its extra packages;
+	// they resolve under the platform's installed versions.
+	cmd, err := resolveAgentCommand(context.Background(), entry, &protocol.AgentSpec{ID: "a1", ForgeExtraDeps: []string{"example-resolver==1.5.1"}})
+	require.NoError(t, err)
+	require.Equal(t, []string{"--constraints", "/forge/envs/platform-x/forge-constraints.txt"}, cmd[1:3])
+	require.Contains(t, strings.Join(cmd, " "), "--with example-resolver==1.5.1")
+
+	// Without extra packages nothing changes.
+	cmd, err = resolveAgentCommand(context.Background(), entry, &protocol.AgentSpec{ID: "a2"})
+	require.NoError(t, err)
+	require.NotContains(t, cmd, "--constraints")
+	require.Equal(t, 1, calls)
+}

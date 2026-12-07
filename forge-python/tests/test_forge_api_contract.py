@@ -124,20 +124,6 @@ def go_server(redis_server) -> Generator[str, None, None]:
         forge_home = Path(tmpdir) / "forge-home"
         port = _free_port()
 
-        # Minimal dependency config to enable guild-scoped file endpoints.
-        dep_path = Path(tmpdir) / "deps.yaml"
-        dep_path.write_text(
-            f"""
-filesystem:
-  class_name: rustic_ai.core.guild.agent_ext.depends.filesystem.filesystem.FileSystemResolver
-  properties:
-    path_base: {tmpdir}
-    protocol: file
-    storage_options:
-      auto_mkdir: true
-"""
-        )
-
         forge_log = open(Path(tmpdir) / "forge_server.log", "w")
         server_env = os.environ.copy()
         server_env["FORGE_HOME"] = str(forge_home)
@@ -162,8 +148,6 @@ filesystem:
                 f"localhost:{redis_server}",
                 "--listen",
                 f":{port}",
-                "--dependency-config",
-                str(dep_path),
             ],
             env=server_env,
             stdout=forge_log,
@@ -275,13 +259,25 @@ def test_rest_api_filesystem_contract(go_server):
         "file": ("test_file.txt", io.BytesIO(b"Hello Integration Tests!"), "text/plain")
     }
 
-    # To use a known guild_id, we create one first
+    # The guild binds its own filesystem: Forge binds dependencies only for
+    # needs its agents declare, and the echo agent declares none.
+    files_base = tempfile.mkdtemp()
     payload = {
         "org_id": "org-contract-1",
         "user_id": "contract-user",
         "spec": {
             "id": "file-guild",
             "name": "File Guild",
+            "dependency_map": {
+                "filesystem": {
+                    "class_name": "rustic_ai.core.guild.agent_ext.depends.filesystem.filesystem.FileSystemResolver",
+                    "properties": {
+                        "path_base": files_base,
+                        "protocol": "file",
+                        "storage_options": {"auto_mkdir": True},
+                    },
+                }
+            },
             "agents": [
                 {
                     "id": "echo-1",
