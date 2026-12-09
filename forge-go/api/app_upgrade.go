@@ -401,7 +401,21 @@ func (s *Server) planGuildUpgrade(r *http.Request, model *store.GuildModel, user
 		GuildID: &guildID, GuildName: model.Name, Description: &description,
 		UserID: userID, OrgID: model.OrganizationID, Configuration: values,
 	}
+	// The chat keeps the preset it started from while the new version still
+	// has it; its title stays either way. The new version's values are never
+	// applied.
+	keptPreset := ""
+	if record.LaunchPreset != "" {
+		if manifest, ok := installManifest(appInstallForBlueprint(s.store, blueprint.ID)); ok {
+			if _, found := manifest.FindLaunchPreset(record.LaunchPreset); found {
+				keptPreset = record.LaunchPreset
+			}
+		}
+	}
 	launch, err := materializeBlueprintLaunchWith(s.store, blueprint, launchReq, record.Agents)
+	if err == nil {
+		setLaunchPresetRecord(launch.Spec, keptPreset, record.LaunchPresetTitle)
+	}
 	if err != nil {
 		resp.Errors = append(resp.Errors, err.Error())
 		// A value the person can change is the likely cause: first the

@@ -1812,6 +1812,14 @@
           },
           "last_upgrade": {
             "$ref": "#/components/schemas/AppGuildUpgrade"
+          },
+          "launch_preset": {
+            "type": "string",
+            "description": "The id of the preset the chat started from, while its app version still has it."
+          },
+          "launch_preset_title": {
+            "type": "string",
+            "description": "The title of the preset the chat started from (\"Started as ...\")."
           }
         }
       },
@@ -2808,6 +2816,27 @@
             ],
             "title": "Intro Msg"
           },
+          "launch_layout": {
+            "description": "The launch form's fields grouped for Customize: chat-wide first, then one section per agent.",
+            "items": {
+              "$ref": "#/components/schemas/LaunchSection"
+            },
+            "title": "Launch Layout",
+            "type": "array"
+          },
+          "launch_presets": {
+            "description": "Presets from the manifest of the app the blueprint was installed from.",
+            "items": {
+              "$ref": "#/components/schemas/LaunchPreset"
+            },
+            "title": "Launch Presets",
+            "type": "array"
+          },
+          "launch_question": {
+            "description": "The question the launch dialog asks over the presets.",
+            "title": "Launch Question",
+            "type": "string"
+          },
           "name": {
             "title": "Name",
             "type": "string"
@@ -3784,6 +3813,36 @@
         "type": "object"
       },
       "JsonValue": {},
+      "LaunchPreset": {
+        "type": "object",
+        "title": "LaunchPreset",
+        "description": "A named set of launch values an app offers when a chat starts.",
+        "required": ["id", "title", "summary"],
+        "properties": {
+          "id": {"type": "string"},
+          "title": {"type": "string"},
+          "summary": {"type": "string"},
+          "recommended": {"type": "boolean"},
+          "values": {"type": "object", "additionalProperties": true},
+          "ask": {"type": "array", "items": {"type": "string"}}
+        }
+      },
+      "LaunchSection": {
+        "type": "object",
+        "title": "LaunchSection",
+        "description": "One group of the launch form's Customize view: the chat-wide fields, one agent's, or a section the app declares in x-rustic-layout.sections.",
+        "required": ["kind", "id", "expanded", "fields"],
+        "properties": {
+          "kind": {"type": "string", "enum": ["chat", "agent", "section"]},
+          "id": {"type": "string", "description": "\"chat\", the agent's id, or the declared section's id."},
+          "agent_id": {"type": "string"},
+          "title": {"type": "string", "description": "The title the app gives the section, or the agent's name when it isn't a template. Empty when the agent's name is one launch field and the app gives no title: the section is then titled with that field's live value."},
+          "title_field": {"type": "string", "description": "Set when the agent's name is exactly one launch field. Under a fixed title, its value leads the collapsed section's summary."},
+          "description": {"type": "string"},
+          "expanded": {"type": "boolean"},
+          "fields": {"type": "array", "items": {"type": "string"}}
+        }
+      },
       "LaunchPreflightRequest": {
         "description": "Request to evaluate the exact blueprint launch plan before launch.",
         "properties": {
@@ -3799,6 +3858,7 @@
           },
           "guild_id": {"type": "string", "title": "Guild Id"},
           "guild_name": {"type": "string", "title": "Guild Name"},
+          "launch_preset": {"type": "string", "title": "Launch Preset", "description": "The id of the preset the chat starts from. Send the same id at launch."},
           "org_id": {"type": "string", "title": "Org Id"},
           "user_id": {"type": "string", "title": "User Id"}
         },
@@ -3842,6 +3902,11 @@
           },
           "guild_name": {
             "title": "Guild Name",
+            "type": "string"
+          },
+          "launch_preset": {
+            "description": "The id of the preset the chat starts from, recorded on the guild's app record.",
+            "title": "Launch Preset",
             "type": "string"
           },
           "org_id": {

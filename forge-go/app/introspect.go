@@ -27,13 +27,23 @@ type IntrospectedClass struct {
 		Scopes []string `json:"scopes"`
 		Type   *string  `json:"type"`
 	} `json:"needs"`
-	Error string `json:"error,omitempty"`
+	// PluginSchema and PluginDependsOn are read from a plugin class, kept
+	// under PluginKey(class): its JSON schema and its default depends_on.
+	PluginSchema    map[string]interface{} `json:"plugin_schema,omitempty"`
+	PluginDependsOn []string               `json:"plugin_depends_on,omitempty"`
+	Error           string                 `json:"error,omitempty"`
 }
+
+// PluginKey is where a plugin class's reading is kept among classes read.
+func PluginKey(class string) string { return "plugin:" + class }
+
+// IsPluginKey reports whether a key of the classes read holds a plugin.
+func IsPluginKey(key string) bool { return strings.HasPrefix(key, "plugin:") }
 
 // introspect imports classes in the environment whose interpreter is python
 // and reads them.
-func introspect(ctx context.Context, opts LockOptions, dir, python string, classes []string) (map[string]IntrospectedClass, error) {
-	if len(classes) == 0 {
+func introspect(ctx context.Context, opts LockOptions, dir, python string, classes, plugins []string) (map[string]IntrospectedClass, error) {
+	if len(classes) == 0 && len(plugins) == 0 {
 		return map[string]IntrospectedClass{}, nil
 	}
 	script := filepath.Join(dir, "forge_introspect.py")
@@ -44,7 +54,11 @@ func introspect(ctx context.Context, opts LockOptions, dir, python string, class
 	// while they are imported, so stdout can't carry it.
 	output := filepath.Join(dir, "forge_introspect.json")
 	_ = os.Remove(output)
-	if _, err := opts.Run(ctx, dir, opts.Env, python, append([]string{"-I", script, output}, classes...)...); err != nil {
+	args := append([]string{"-I", script, output}, classes...)
+	if len(plugins) > 0 {
+		args = append(append(args, "--plugins"), plugins...)
+	}
+	if _, err := opts.Run(ctx, dir, opts.Env, python, args...); err != nil {
 		return nil, fmt.Errorf("read agent classes: %w", err)
 	}
 	out, err := os.ReadFile(output)
@@ -62,6 +76,12 @@ func introspect(ctx context.Context, opts LockOptions, dir, python string, class
 		}
 		if result.Error != "" {
 			return nil, fmt.Errorf("read agent class %s: %s", class, result.Error)
+		}
+	}
+	// A plugin that can't be read is left unchecked: launch reports it.
+	for key, result := range read {
+		if IsPluginKey(key) && result.Error != "" {
+			delete(read, key)
 		}
 	}
 	return read, nil
@@ -187,6 +207,8 @@ func (p *Package) WithIntrospection(read map[string]IntrospectedClass, sourceNee
 		}
 	}
 	problems = append(problems, sharedLaunchFieldProblems(p.Blueprint.Spec, entries, platform)...)
+	problems = append(problems, launchPropertyProblems(p.Blueprint.Spec, read)...)
+	problems = append(problems, pluginDependencyProblems(p.Blueprint.Spec, entries, platform, read)...)
 	agentNeeds, agentProblems := pluginNeeds(p.Blueprint.Spec, sourceNeeds)
 	problems = append(problems, agentProblems...)
 	if len(problems) > 0 {
@@ -352,11 +374,12 @@ func sharedLaunchFieldProblems(spec map[string]interface{}, entries []registry.A
 		if kind, _ := target["kind"].(string); kind != "agent_dependency" {
 			continue
 		}
-		agentID, _ := target["agent_id"].(string)
 		key, _ := target["dependency_key"].(string)
-		for _, need := range needsByClass[classByAgentID[agentID]] {
-			if need.Key == key && need.Shared() {
-				problems = append(problems, fmt.Sprintf("launch field %s binds %s for agent %s, but its class uses %s at guild or organization scope; a shared need is bound once for every agent, so remove the field", field, key, agentID, key))
+		for _, agentID := range TargetAgents(target) {
+			for _, need := range needsByClass[classByAgentID[agentID]] {
+				if need.Key == key && need.Shared() {
+					problems = append(problems, fmt.Sprintf("launch field %s binds %s for agent %s, but its class uses %s at guild or organization scope; a shared need is bound once for every agent, so remove the field", field, key, agentID, key))
+				}
 			}
 		}
 	}

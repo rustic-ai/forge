@@ -1,7 +1,6 @@
 package api
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -13,10 +12,10 @@ import (
 
 	"github.com/rustic-ai/forge/forge-go/guild"
 	"github.com/rustic-ai/forge/forge-go/guild/store"
+	"github.com/rustic-ai/forge/forge-go/helper/launchschema"
 	"github.com/rustic-ai/forge/forge-go/protocol"
 	"github.com/rustic-ai/forge/forge-go/registry"
 	"github.com/rustic-ai/forge/forge-go/supervisor"
-	jsonschema "github.com/santhosh-tekuri/jsonschema/v6"
 )
 
 func RegisterCatalogRoutes(mux *http.ServeMux, s store.Store) *Server {
@@ -274,41 +273,11 @@ func validateBlueprintSpecForCreate(spec map[string]interface{}, s store.Store, 
 // a field the person must fill in at launch (a cloud project, say) has none:
 // the launch checks the filled-in form against the whole schema.
 func withoutRequiredFields(schema map[string]interface{}) map[string]interface{} {
-	if _, ok := schema["required"]; !ok {
-		return schema
-	}
-	optional := make(map[string]interface{}, len(schema))
-	for key, value := range schema {
-		if key != "required" {
-			optional[key] = value
-		}
-	}
-	return optional
+	return launchschema.WithoutRequired(schema)
 }
 
 func validateAgainstSchema(schema map[string]interface{}, data map[string]interface{}) error {
-	schemaBytes, err := json.Marshal(schema)
-	if err != nil {
-		return fmt.Errorf("invalid schema: %w", err)
-	}
-
-	c := jsonschema.NewCompiler()
-	schemaDoc, err := jsonschema.UnmarshalJSON(bytes.NewReader(schemaBytes))
-	if err != nil {
-		return fmt.Errorf("invalid schema: %w", err)
-	}
-	if err := c.AddResource("schema.json", schemaDoc); err != nil {
-		return fmt.Errorf("invalid schema: %w", err)
-	}
-	sch, err := c.Compile("schema.json")
-	if err != nil {
-		return fmt.Errorf("invalid schema: %w", err)
-	}
-
-	if err := sch.Validate(data); err != nil {
-		return err
-	}
-	return nil
+	return launchschema.Validate(schema, data)
 }
 
 func handleGetBlueprint(s store.Store) http.HandlerFunc {
@@ -329,7 +298,7 @@ func handleGetBlueprint(s store.Store) http.HandlerFunc {
 			return
 		}
 
-		ReplyJSON(w, http.StatusOK, convertBlueprintToDetails(bp))
+		ReplyJSON(w, http.StatusOK, blueprintDetails(s, bp))
 	}
 }
 
@@ -459,7 +428,7 @@ func handleGetBlueprintForGuild(s store.Store) http.HandlerFunc {
 			ReplyError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
-		ReplyJSON(w, http.StatusOK, convertBlueprintToDetails(bp))
+		ReplyJSON(w, http.StatusOK, blueprintDetails(s, bp))
 	}
 }
 

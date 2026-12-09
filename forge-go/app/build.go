@@ -30,6 +30,7 @@ func Build(dir string, host *Host) (*Package, Report, error) {
 		return nil, Report{}, err
 	}
 	requireReleaseNotesSupport(&manifest, version.Version)
+	requireLaunchPresetsSupport(&manifest, version.Version)
 
 	entry := manifest.Blueprint.Entry
 	if entry == "" {
@@ -145,6 +146,7 @@ func Build(dir string, host *Host) (*Package, Report, error) {
 		return nil, Report{}, err
 	}
 	report := Check(pkg, host)
+	report.Errors = append(report.Errors, LaunchFormProblems(pkg.Manifest, pkg.Blueprint.Spec)...)
 	requirements := report.Requirements
 	pkg.Manifest.Requirements = &requirements
 	return pkg, report, nil
@@ -193,6 +195,7 @@ func readSourceManifest(root string) (Manifest, error) {
 	// Text pulled in with !code usually ends with a newline.
 	manifest.Listing.Description = strings.TrimSpace(manifest.Listing.Description)
 	manifest.Blueprint.Intro = strings.TrimSpace(manifest.Blueprint.Intro)
+	trimLaunchPresetText(manifest.Blueprint.LaunchPresets)
 	return manifest, nil
 }
 

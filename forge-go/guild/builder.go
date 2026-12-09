@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"slices"
+	"strconv"
 
 	"github.com/cbroglie/mustache"
 	"github.com/rustic-ai/forge/forge-go/helper/idgen"
@@ -350,6 +351,12 @@ func (b *GuildBuilder) applyDefaults() {
 // unlike BuildSpec it applies no defaults, merges no dependencies, and runs no
 // validation — it only resolves {{ }} placeholders. With an empty Configuration
 // it is a no-op, so callers can invoke it unconditionally.
+// ConfigurationRenderedProperty marks a guild spec whose agents and routes
+// Forge has already rendered with its configuration. Core's GuildBuilder
+// skips its own render of such a spec, since a second pass would replace a
+// {{name}} that a launch value contains.
+const ConfigurationRenderedProperty = "configuration_rendered"
+
 func RenderConfiguration(spec *protocol.GuildSpec) (*protocol.GuildSpec, error) {
 	b := GuildBuilderFromSpec(spec)
 	if b.err != nil {
@@ -427,6 +434,16 @@ func jsonEscapeTemplateValues(value interface{}) interface{} {
 			result[index] = jsonEscapeTemplateValues(entry)
 		}
 		return result
+	case float64:
+		// A launch configuration arrives as JSON, so every number is a float64,
+		// which mustache prints with an exponent from a million up (1e+06).
+		// Print the shortest exact decimal instead, as core does. Zero stays a
+		// number: mustache treats a float64 0 as empty in a section, and the
+		// string "0" as not empty.
+		if typed == 0 {
+			return value
+		}
+		return strconv.FormatFloat(typed, 'f', -1, 64)
 	default:
 		return value
 	}

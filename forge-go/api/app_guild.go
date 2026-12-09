@@ -21,6 +21,10 @@ type guildAppRecord struct {
 	Agents map[string]string `json:"agents"`
 	// Routes lists the ids of the route rows the app created.
 	Routes []string `json:"routes"`
+	// LaunchPreset and LaunchPresetTitle name the preset the chat started
+	// from. The title is kept when an update drops the id.
+	LaunchPreset      string `json:"launch_preset,omitempty"`
+	LaunchPresetTitle string `json:"launch_preset_title,omitempty"`
 }
 
 func (r *guildAppRecord) ref() *protocol.AppRef {
@@ -37,7 +41,34 @@ func (r *guildAppRecord) toProperty() map[string]interface{} {
 	for _, id := range r.Routes {
 		routes = append(routes, id)
 	}
-	return map[string]interface{}{"id": r.ID, "version": r.Version, "agents": agents, "routes": routes}
+	property := map[string]interface{}{"id": r.ID, "version": r.Version, "agents": agents, "routes": routes}
+	if r.LaunchPreset != "" {
+		property["launch_preset"] = r.LaunchPreset
+	}
+	if r.LaunchPresetTitle != "" {
+		property["launch_preset_title"] = r.LaunchPresetTitle
+	}
+	return property
+}
+
+// setLaunchPresetRecord records the preset a chat started from on the app
+// record pinGuildToApp wrote. An empty id with a title keeps only the title.
+func setLaunchPresetRecord(spec *protocol.GuildSpec, id, title string) {
+	if spec.Properties == nil {
+		return
+	}
+	record, ok := spec.Properties[guild.AppRecordKey].(map[string]interface{})
+	if !ok {
+		return
+	}
+	delete(record, "launch_preset")
+	delete(record, "launch_preset_title")
+	if id != "" {
+		record["launch_preset"] = id
+	}
+	if title != "" {
+		record["launch_preset_title"] = title
+	}
 }
 
 // readGuildAppRecord reads the record from guild properties, or nil.

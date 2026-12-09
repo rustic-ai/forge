@@ -118,7 +118,13 @@ var appPackCmd = &cobra.Command{
 		if pkg, err = pkg.WithIntrospection(result.Read, pkg.Manifest.Needs, platform); err != nil {
 			return fmt.Errorf("read agent classes: %w", err)
 		}
-		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Read needs and catalog entries from %d agent class(es).\n", len(result.Read))
+		classesRead := 0
+		for key := range result.Read {
+			if !app.IsPluginKey(key) {
+				classesRead++
+			}
+		}
+		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Read needs and catalog entries from %d agent class(es).\n", classesRead)
 		// With the classes' needs read, check again that no entry ships a
 		// resolver for one of them.
 		problems, _, err := app.ResolverPackageProblems(pkg, host)
