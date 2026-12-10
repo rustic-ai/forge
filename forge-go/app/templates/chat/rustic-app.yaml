@@ -25,7 +25,7 @@ listing:
   icon: assets/icon.svg
 
 engines:
-  forge: ">=0.10.0"
+  forge: ">=0.10.1"
 
 blueprint:
   entry: blueprint/guild.yaml

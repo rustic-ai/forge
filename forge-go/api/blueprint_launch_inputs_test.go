@@ -682,3 +682,81 @@ func TestProfileSelectionTemplateValuesListTheModelsByName(t *testing.T) {
 		t.Fatalf("models = %v, want %v (by name ignoring case, then key)", got, want)
 	}
 }
+
+// One launch field may bind the same need of several agents, such as one
+// memory store for two agents; each gets the chosen profile.
+func TestMaterializeOneFieldForSeveralAgents(t *testing.T) {
+	db, err := store.NewGormStore("sqlite", filepath.Join(t.TempDir(), "catalog.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	if err := db.RegisterAgent(&store.CatalogAgentEntry{
+		QualifiedClassName: "example.EmbeddingAgent",
+		AgentName:          "EmbeddingAgent",
+		AgentPropsSchema:   store.JSONB{"type": "object"},
+		MessageHandlers:    store.JSONB{},
+		AgentDependencies: store.JSONB{
+			"vectors": map[string]interface{}{"dependency_key": "vectors", "required_type": vectorsType},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	target := func(extra map[string]interface{}) map[string]interface{} {
+		out := map[string]interface{}{"kind": "agent_dependency", "dependency_key": "vectors"}
+		for key, value := range extra {
+			out[key] = value
+		}
+		return out
+	}
+	blueprint := func(target map[string]interface{}) *store.Blueprint {
+		return &store.Blueprint{Spec: store.JSONB{
+			"name": "Embedding Guild", "description": "test",
+			"configuration_schema": map[string]interface{}{
+				"type": "object",
+				"properties": map[string]interface{}{
+					"embedding_profile": map[string]interface{}{
+						"type": "string", dependencyAnnotationKey: map[string]interface{}{
+							"selection": "single", "required_type": vectorsType, "target": target,
+						},
+					},
+				},
+			},
+			"agents": []interface{}{
+				map[string]interface{}{"id": "first", "name": "First", "description": "test", "class_name": "example.EmbeddingAgent"},
+				map[string]interface{}{"id": "second", "name": "Second", "description": "test", "class_name": "example.EmbeddingAgent"},
+			},
+		}}
+	}
+	deptest.Presets(t, db, filepath.Join("testdata", "implementations"), testOrgID)
+	configuration := map[string]interface{}{"embedding_profile": "vectors_local"}
+
+	bp := blueprint(target(map[string]interface{}{"agent_ids": []interface{}{"first", "second"}}))
+	var spec protocol.GuildSpec
+	data, _ := json.Marshal(bp.Spec)
+	if err := spec.UnmarshalJSON(data); err != nil {
+		t.Fatal(err)
+	}
+	profiles, err := materializeBlueprintDependencySelections(db, bp, &spec, configuration, newProfileSource(db, testOrgID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, id := range []string{"first", "second"} {
+		if !reflect.DeepEqual(profiles[id], []string{"vectors_local"}) {
+			t.Fatalf("profiles[%s] = %#v", id, profiles[id])
+		}
+		if spec.Agents[i].DependencyMap["vectors"].ClassName != "com.example.resolvers.VectorsResolver" {
+			t.Fatalf("agent %s binding = %#v", id, spec.Agents[i].DependencyMap["vectors"])
+		}
+	}
+
+	for name, bad := range map[string]map[string]interface{}{
+		"both":      {"agent_id": "first", "agent_ids": []interface{}{"second"}},
+		"duplicate": {"agent_ids": []interface{}{"first", "first"}},
+		"unknown":   {"agent_ids": []interface{}{"first", "nobody"}},
+	} {
+		if err := validateBlueprintDependencyAnnotations(db, blueprint(target(bad))); err == nil {
+			t.Fatalf("%s: target %v was accepted", name, bad)
+		}
+	}
+}

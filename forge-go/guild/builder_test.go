@@ -1,6 +1,7 @@
 package guild_test
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -566,6 +567,54 @@ func TestRenderConfiguration_UsesExistingMustacheForPublicEntries(t *testing.T) 
 		if !strings.Contains(prompt, expected) {
 			t.Fatalf("rendered prompt %q does not contain %q", prompt, expected)
 		}
+	}
+}
+
+func TestRenderConfiguration_PrintsWholeNumbersWithoutExponent(t *testing.T) {
+	cases := map[string]string{
+		"1000000":  "1000000",
+		"16777216": "16777216",
+		"0.1":      "0.1",
+		"300.5":    "300.5",
+		"1e21":     "1000000000000000000000",
+		"0":        "0",
+	}
+	for raw, want := range cases {
+		var number interface{}
+		if err := json.Unmarshal([]byte(raw), &number); err != nil {
+			t.Fatal(err)
+		}
+		spec := &protocol.GuildSpec{
+			Configuration: map[string]interface{}{"n": number},
+			Agents: []protocol.AgentSpec{{
+				ID: "a", Name: "A", Description: "test", ClassName: "example.Agent",
+				Properties: map[string]interface{}{"limit": "{{n}}"},
+			}},
+		}
+		rendered, err := guild.RenderConfiguration(spec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := rendered.Agents[0].Properties["limit"]; got != want {
+			t.Errorf("%s rendered as %v, want %s", raw, got, want)
+		}
+	}
+}
+
+func TestRenderConfiguration_ZeroStaysEmptyInASection(t *testing.T) {
+	spec := &protocol.GuildSpec{
+		Configuration: map[string]interface{}{"n": float64(0)},
+		Agents: []protocol.AgentSpec{{
+			ID: "a", Name: "A", Description: "test", ClassName: "example.Agent",
+			Properties: map[string]interface{}{"note": "start{{#n}} shown{{/n}}"},
+		}},
+	}
+	rendered, err := guild.RenderConfiguration(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := rendered.Agents[0].Properties["note"]; got != "start" {
+		t.Errorf("section with zero rendered as %q, want %q", got, "start")
 	}
 }
 

@@ -45,6 +45,10 @@ func materializeBlueprintLaunchWith(
 	if install != nil {
 		appRef = &protocol.AppRef{ID: install.AppID, Version: install.Version}
 	}
+	preset, err := resolveLaunchPreset(install, req.LaunchPreset)
+	if err != nil {
+		return nil, err
+	}
 	specMap := map[string]interface{}{}
 	data, err := json.Marshal(blueprint.Spec)
 	if err != nil {
@@ -73,6 +77,9 @@ func materializeBlueprintLaunchWith(
 		if err := validateAgainstSchema(schema, merged); err != nil {
 			return nil, fmt.Errorf("configuration and/or schema invalid: %w", err)
 		}
+		if err := differentFromProblems(schema, merged); err != nil {
+			return nil, fmt.Errorf("configuration invalid: %w", err)
+		}
 		specMap["configuration"] = merged
 	}
 	delete(specMap, "configuration_schema")
@@ -95,6 +102,14 @@ func materializeBlueprintLaunchWith(
 	}
 	guildSpec = *rendered
 	guildSpec.Configuration = configuration
+	// Tell core the spec is rendered: rendering it again would replace a
+	// {{name}} a user typed into a free-text field.
+	if len(configuration) > 0 {
+		if guildSpec.Properties == nil {
+			guildSpec.Properties = map[string]interface{}{}
+		}
+		guildSpec.Properties[guild.ConfigurationRenderedProperty] = true
+	}
 	if req.GuildID != nil {
 		guildSpec.ID = *req.GuildID
 	}
@@ -116,6 +131,9 @@ func materializeBlueprintLaunchWith(
 	if appRef != nil {
 		if err := pinGuildToApp(&guildSpec, appRef, rawNames, keepIDs, dependencyProfiles); err != nil {
 			return nil, err
+		}
+		if preset != nil {
+			setLaunchPresetRecord(&guildSpec, preset.ID, preset.Title)
 		}
 	}
 	return &materializedBlueprintLaunch{

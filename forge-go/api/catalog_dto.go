@@ -3,6 +3,7 @@ package api
 import (
 	"time"
 
+	"github.com/rustic-ai/forge/forge-go/app"
 	"github.com/rustic-ai/forge/forge-go/guild/store"
 )
 
@@ -50,6 +51,12 @@ type BlueprintDetailsResponse struct {
 	Commands       []string    `json:"commands"`
 	StarterPrompts []string    `json:"starter_prompts"`
 	IntroMsg       *string     `json:"intro_msg"`
+	// LaunchQuestion and LaunchPresets come from the manifest of the app the
+	// blueprint was installed from; other blueprints have none.
+	LaunchQuestion string             `json:"launch_question,omitempty"`
+	LaunchPresets  []app.LaunchPreset `json:"launch_presets,omitempty"`
+	// LaunchLayout groups the launch form's fields for Customize.
+	LaunchLayout []LaunchSection `json:"launch_layout,omitempty"`
 }
 
 type BlueprintCategoryResponse struct {
@@ -104,6 +111,9 @@ type LaunchGuildFromBlueprintRequest struct {
 	PreflightID   string                 `json:"preflight_id"`
 	Fingerprint   string                 `json:"fingerprint"`
 	PreparationID string                 `json:"preparation_id"`
+	// LaunchPreset is the id of the preset the chat started from, if any.
+	// It is recorded on the guild's app record and changes nothing else.
+	LaunchPreset string `json:"launch_preset,omitempty"`
 }
 
 type AgentEntryResponse struct {

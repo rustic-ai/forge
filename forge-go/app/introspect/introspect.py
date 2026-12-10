@@ -1,11 +1,13 @@
 """Reads agent classes for forge app pack.
 
-Usage: introspect.py <output.json> <class>...
+Usage: introspect.py <output.json> <class>... [--plugins <plugin class>...]
 
 For each qualified class name given, imports the class and writes to the
 output file, as one JSON object keyed by class name: the class's AgentRegistry entry (the
 catalog fields) and, per dependency key, every scope a processor uses it at
-and its required type. Keys are de-duplicated in the registry entry, first
+and its required type. Each plugin class (a class an agent's properties name
+in "kind") is written under "plugin:<class>": its JSON schema and its default
+depends_on. Keys are de-duplicated in the registry entry, first
 wins, so the scopes are read from each processor's depends_on instead.
 
 The result goes to a file, not stdout, so a module that prints while it is
@@ -60,13 +62,33 @@ def read_class(qcn):
     return {"entry": entry.model_dump(mode="json"), "needs": needs}
 
 
-def main(output, classes):
+def read_plugin(qcn):
+    module_name, _, class_name = qcn.rpartition(".")
+    cls = getattr(importlib.import_module(module_name), class_name)
+    schema = cls.model_json_schema() if hasattr(cls, "model_json_schema") else None
+    depends_on = []
+    field = (getattr(cls, "model_fields", None) or {}).get("depends_on")
+    if field is not None:
+        depends_on = list(field.get_default(call_default_factory=True) or [])
+    return {"plugin_schema": schema, "plugin_depends_on": depends_on}
+
+
+def main(output, args):
+    classes, plugins = args, []
+    if "--plugins" in args:
+        at = args.index("--plugins")
+        classes, plugins = args[:at], args[at + 1 :]
     out = {}
     for qcn in classes:
         try:
             out[qcn] = read_class(qcn)
         except Exception as exc:  # reported per class
             out[qcn] = {"error": f"{type(exc).__name__}: {exc}"}
+    for qcn in plugins:
+        try:
+            out[f"plugin:{qcn}"] = read_plugin(qcn)
+        except Exception as exc:  # a plugin that can't be read is not checked
+            out[f"plugin:{qcn}"] = {"error": f"{type(exc).__name__}: {exc}"}
     with open(output, "w", encoding="utf-8") as handle:
         json.dump(out, handle)
 

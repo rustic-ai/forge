@@ -38,6 +38,10 @@ type GuildAppResponse struct {
 	// LastUpgrade is the chat's most recent finished update when it needs
 	// the creator's attention (rolled back, failed or needs attention).
 	LastUpgrade *AppGuildUpgradeResponse `json:"last_upgrade,omitempty"`
+	// LaunchPreset and LaunchPresetTitle name the preset the chat started
+	// from ("Started as Put something on trial").
+	LaunchPreset      string `json:"launch_preset,omitempty"`
+	LaunchPresetTitle string `json:"launch_preset_title,omitempty"`
 }
 
 func identityParams(r *http.Request) (string, string) {
@@ -73,6 +77,7 @@ func (s *Server) HandleGetGuildApp(w http.ResponseWriter, r *http.Request) {
 	}
 	if record != nil {
 		resp.AppID, resp.Version, resp.Updatable = record.ID, record.Version, true
+		resp.LaunchPreset, resp.LaunchPresetTitle = record.LaunchPreset, record.LaunchPresetTitle
 	} else {
 		resp.Reason = reason
 	}

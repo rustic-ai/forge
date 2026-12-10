@@ -177,6 +177,12 @@ type BlueprintSection struct {
 	Intro          string   `json:"intro,omitempty"`
 	StarterPrompts []string `json:"starter_prompts,omitempty"`
 	Commands       []string `json:"commands,omitempty"`
+	// LaunchQuestion is the question the launch dialog asks over the presets
+	// ("What would you like to do?"). Every preset title should finish it.
+	LaunchQuestion string `json:"launch_question,omitempty"`
+	// LaunchPresets are named sets of launch values offered as cards when a
+	// chat starts.
+	LaunchPresets []LaunchPreset `json:"launch_presets,omitempty"`
 	// AgentIcons maps an agent name to an icon path under assets/.
 	AgentIcons map[string]string `json:"agent_icons,omitempty"`
 }
@@ -249,6 +255,7 @@ func (m *Manifest) Validate() error {
 	default:
 		problems = append(problems, fmt.Sprintf("blueprint.exposure %q is not a catalog exposure (private, public, shared, organization, organization_and_children)", m.Blueprint.Exposure))
 	}
+	problems = append(problems, m.Blueprint.validateLaunchPresets()...)
 	for _, req := range m.Requires.Models {
 		if req.Capability == "" && req.ID == "" {
 			problems = append(problems, "requires.models entries need a capability or an id")

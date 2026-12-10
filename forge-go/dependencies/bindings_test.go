@@ -416,3 +416,28 @@ func TestResolvedNeedsReadKeysFromProperties(t *testing.T) {
 		t.Fatalf("an empty key property resolved: %v", err)
 	}
 }
+
+func TestDefaultProfileIsTheAppBindingThenTheOrgDefault(t *testing.T) {
+	catalog := testCatalog([]*Profile{
+		testProfile("org-llm", "com.example.org", "t.LLM", ""),
+		testProfile("app-llm", "com.example.app", "t.LLM", ""),
+	}, orgBinding("llm", "t.LLM", "org-llm"), appBinding("com.example.a", "llm", "t.LLM", "app-llm"))
+	need := registry.Need{Key: "llm", Type: "t.LLM"}
+
+	if got := catalog.DefaultProfile("com.example.a", need); got != "app-llm" {
+		t.Fatalf("app with a binding: %q", got)
+	}
+	if got := catalog.DefaultProfile("com.example.b", need); got != "org-llm" {
+		t.Fatalf("app without one: %q", got)
+	}
+	if got := catalog.DefaultProfile("", need); got != "org-llm" {
+		t.Fatalf("no app: %q", got)
+	}
+	// A binding that doesn't fit (another type) gives no default.
+	if got := catalog.DefaultProfile("com.example.b", registry.Need{Key: "llm", Type: "t.Other"}); got != "" {
+		t.Fatalf("type mismatch: %q", got)
+	}
+	if got := catalog.DefaultProfile("com.example.b", registry.Need{Key: "search", Type: "t.LLM"}); got != "" {
+		t.Fatalf("unbound key: %q", got)
+	}
+}

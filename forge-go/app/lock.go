@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/rustic-ai/forge/forge-go/helper/pluginspec"
 	"github.com/rustic-ai/forge/forge-go/lockedenv"
 	"github.com/rustic-ai/forge/forge-go/registry"
 )
@@ -52,7 +53,9 @@ type LockResult struct {
 type agentEnvironment struct {
 	classes []string
 	// agents are the names of the blueprint agents in this environment.
-	agents       []string
+	agents []string
+	// plugins are the plugin classes the agents' properties name.
+	plugins      []string
 	requirements []string
 }
 
@@ -316,12 +319,16 @@ func agentEnvironments(pkg *Package, host *Host) (environmentPlan, error) {
 		}
 		requirements := registry.AgentRequirements(&entry, stringList(agent["forge_extra_deps"]))
 		name, _ := agent["name"].(string)
+		var plugins []string
+		for _, plugin := range pluginspec.Find(agent["properties"]) {
+			plugins = append(plugins, plugin.Kind)
+		}
 		if path := localRequirement(requirements); path != "" {
 			plan.warnings = append(plan.warnings, fmt.Sprintf("%s uses a local dependency (%s), so it isn't locked", className, path))
-			local.add(requirements, className, name)
+			local.add(requirements, className, name, plugins)
 			continue
 		}
-		locked.add(requirements, className, name)
+		locked.add(requirements, className, name, plugins)
 	}
 	plan.locked, plan.local = locked.list(), local.list()
 	sort.Strings(plan.images)
@@ -338,7 +345,7 @@ func newEnvironmentGroups() *environmentGroups {
 	return &environmentGroups{byKey: map[string]*agentEnvironment{}}
 }
 
-func (g *environmentGroups) add(requirements []string, className, agentName string) {
+func (g *environmentGroups) add(requirements []string, className, agentName string, plugins []string) {
 	normalized := uniqueSorted(requirements)
 	key := strings.Join(normalized, "\x00")
 	environment, ok := g.byKey[key]
@@ -353,6 +360,11 @@ func (g *environmentGroups) add(requirements []string, className, agentName stri
 	if name := strings.TrimSpace(agentName); name != "" {
 		environment.agents = append(environment.agents, name)
 	}
+	for _, plugin := range plugins {
+		if !contains(environment.plugins, plugin) {
+			environment.plugins = append(environment.plugins, plugin)
+		}
+	}
 }
 
 func (g *environmentGroups) list() []agentEnvironment {
@@ -361,6 +373,7 @@ func (g *environmentGroups) list() []agentEnvironment {
 	for _, key := range g.keys {
 		environment := g.byKey[key]
 		sort.Strings(environment.classes)
+		sort.Strings(environment.plugins)
 		out = append(out, *environment)
 	}
 	return out
@@ -375,7 +388,13 @@ func introspectEnvironment(ctx context.Context, opts LockOptions, dir, venv stri
 			classes = append(classes, class)
 		}
 	}
-	found, err := introspect(ctx, opts, dir, venvPython(venv), classes)
+	var plugins []string
+	for _, plugin := range environment.plugins {
+		if !registry.IsPlatformClass(plugin) {
+			plugins = append(plugins, plugin)
+		}
+	}
+	found, err := introspect(ctx, opts, dir, venvPython(venv), classes, plugins)
 	if err != nil {
 		return err
 	}

@@ -872,6 +872,18 @@ export interface BlueprintDetailsResponse {
     'icon': string | null;
     'id': string;
     'intro_msg': string | null;
+    /**
+     * The launch form\'s fields grouped for Customize: chat-wide first, then one section per agent.
+     */
+    'launch_layout'?: Array<LaunchSection>;
+    /**
+     * Presets from the manifest of the app the blueprint was installed from.
+     */
+    'launch_presets'?: Array<LaunchPreset>;
+    /**
+     * The question the launch dialog asks over the presets.
+     */
+    'launch_question'?: string;
     'name': string;
     'organization_id': string | null;
     'spec': { [key: string]: any; };
@@ -1267,6 +1279,14 @@ export interface GuildApp {
     'can_update': boolean;
     'pending': GuildAppPending | null;
     'last_upgrade'?: AppGuildUpgrade;
+    /**
+     * The id of the preset the chat started from, while its app version still has it.
+     */
+    'launch_preset'?: string;
+    /**
+     * The title of the preset the chat started from (\"Started as ...\").
+     */
+    'launch_preset_title'?: string;
 }
 /**
  * A chat\'s update in flight.
@@ -1480,6 +1500,10 @@ export interface LaunchGuildFromBlueprintRequest {
     'fingerprint': string;
     'guild_id'?: string | null;
     'guild_name': string;
+    /**
+     * The id of the preset the chat starts from, recorded on the guild\'s app record.
+     */
+    'launch_preset'?: string;
     'org_id': string;
     'preflight_id': string;
     'preparation_id': string;
@@ -1502,6 +1526,10 @@ export interface LaunchPreflightRequest {
     'description'?: string | null;
     'guild_id': string;
     'guild_name': string;
+    /**
+     * The id of the preset the chat starts from. Send the same id at launch.
+     */
+    'launch_preset'?: string;
     'org_id': string;
     'user_id': string;
 }
@@ -1571,6 +1599,17 @@ export const LaunchPreparationResponsePhaseEnum = {
 
 export type LaunchPreparationResponsePhaseEnum = typeof LaunchPreparationResponsePhaseEnum[keyof typeof LaunchPreparationResponsePhaseEnum];
 
+/**
+ * A named set of launch values an app offers when a chat starts.
+ */
+export interface LaunchPreset {
+    'id': string;
+    'title': string;
+    'summary': string;
+    'recommended'?: boolean;
+    'values'?: { [key: string]: any; };
+    'ask'?: Array<string>;
+}
 export interface LaunchRequirement {
     'action'?: LaunchRequirementAction | null;
     'id': string;
@@ -1634,6 +1673,37 @@ export type LaunchRequirementSourceOriginEnum = typeof LaunchRequirementSourceOr
 export interface LaunchSecretActionRequest {
     'value': string;
 }
+/**
+ * One group of the launch form\'s Customize view: the chat-wide fields, one agent\'s, or a section the app declares in x-rustic-layout.sections.
+ */
+export interface LaunchSection {
+    'kind': LaunchSectionKindEnum;
+    /**
+     * \"chat\", the agent\'s id, or the declared section\'s id.
+     */
+    'id': string;
+    'agent_id'?: string;
+    /**
+     * The title the app gives the section, or the agent\'s name when it isn\'t a template. Empty when the agent\'s name is one launch field and the app gives no title: the section is then titled with that field\'s live value.
+     */
+    'title'?: string;
+    /**
+     * Set when the agent\'s name is exactly one launch field. Under a fixed title, its value leads the collapsed section\'s summary.
+     */
+    'title_field'?: string;
+    'description'?: string;
+    'expanded': boolean;
+    'fields': Array<string>;
+}
+
+export const LaunchSectionKindEnum = {
+    Chat: 'chat',
+    Agent: 'agent',
+    Section: 'section',
+} as const;
+
+export type LaunchSectionKindEnum = typeof LaunchSectionKindEnum[keyof typeof LaunchSectionKindEnum];
+
 export interface ListNodes200ResponseInner {
     'node_id': string | null;
     'total_capacity': ListNodes200ResponseInnerTotalCapacity;

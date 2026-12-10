@@ -420,27 +420,46 @@ func (r *resolver) walk(agent AgentInput, need registry.Need, via string, chain 
 	if spec, ok := r.in.GuildExplicit[need.Key]; ok && (spec.ProvidedType == "" || need.Type == "" || spec.ProvidedType == need.Type) {
 		return nil
 	}
-	var reasons []string
+	profile, level, reasons := r.catalog.boundProfile(r.appID, need)
+	if profile != nil {
+		return r.bind(agent, need, profile, level, via, chain)
+	}
+	r.markUnbound(agent, need, via, reasons)
+	return nil
+}
+
+// boundProfile is the profile the app's binding of the need gives it, else
+// the organization's default: the first that exists and fits. reasons say
+// why the bindings passed over don't fit.
+func (c *Catalog) boundProfile(appID string, need registry.Need) (profile *Profile, level string, reasons []string) {
 	for _, level := range []string{LevelApp, LevelOrg} {
-		if level == LevelApp && r.appID == "" {
+		if level == LevelApp && appID == "" {
 			continue
 		}
-		profileID, problem := r.catalog.bindingFor(level, r.appID, need)
+		profileID, problem := c.bindingFor(level, appID, need)
 		if problem == "" && profileID == "" {
 			continue
 		}
-		profile := (*Profile)(nil)
 		if problem == "" {
-			profile, problem = r.catalog.fit(profileID, need)
+			profile, problem = c.fit(profileID, need)
 		}
 		if problem != "" {
 			reasons = append(reasons, level+" binding: "+problem)
 			continue
 		}
-		return r.bind(agent, need, profile, level, via, chain)
+		return profile, level, reasons
 	}
-	r.markUnbound(agent, need, via, reasons)
-	return nil
+	return nil, "", reasons
+}
+
+// DefaultProfile is the profile an agent's need takes when nothing chosen
+// at launch binds it: the app's binding, else the organization's default,
+// when it fits. It is empty when neither does.
+func (c *Catalog) DefaultProfile(appID string, need registry.Need) string {
+	if profile, _, _ := c.boundProfile(appID, need); profile != nil {
+		return profile.ID
+	}
+	return ""
 }
 
 // bindLaunch binds a need to the profile chosen for it at launch. Only an

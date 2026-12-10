@@ -653,6 +653,27 @@ func (e LaunchRequirementSourceOrigin) Valid() bool {
 	}
 }
 
+// Defines values for LaunchSectionKind.
+const (
+	LaunchSectionKindAgent   LaunchSectionKind = "agent"
+	LaunchSectionKindChat    LaunchSectionKind = "chat"
+	LaunchSectionKindSection LaunchSectionKind = "section"
+)
+
+// Valid indicates whether the value is a known member of the LaunchSectionKind enum.
+func (e LaunchSectionKind) Valid() bool {
+	switch e {
+	case LaunchSectionKindAgent:
+		return true
+	case LaunchSectionKindChat:
+		return true
+	case LaunchSectionKindSection:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for PayloadTransformerStyle.
 const (
 	PayloadTransformerStyleContentBasedRouter PayloadTransformerStyle = "content_based_router"
@@ -1664,16 +1685,25 @@ type BlueprintCreate struct {
 
 // BlueprintDetailsResponse defines model for BlueprintDetailsResponse.
 type BlueprintDetailsResponse struct {
-	AuthorId       string                 `json:"author_id"`
-	CategoryId     *string                `json:"category_id"`
-	CategoryName   *string                `json:"category_name"`
-	Commands       []string               `json:"commands"`
-	CreatedAt      time.Time              `json:"created_at"`
-	Description    string                 `json:"description"`
-	Exposure       BlueprintExposure      `json:"exposure"`
-	Icon           *string                `json:"icon"`
-	Id             string                 `json:"id"`
-	IntroMsg       *string                `json:"intro_msg"`
+	AuthorId     string            `json:"author_id"`
+	CategoryId   *string           `json:"category_id"`
+	CategoryName *string           `json:"category_name"`
+	Commands     []string          `json:"commands"`
+	CreatedAt    time.Time         `json:"created_at"`
+	Description  string            `json:"description"`
+	Exposure     BlueprintExposure `json:"exposure"`
+	Icon         *string           `json:"icon"`
+	Id           string            `json:"id"`
+	IntroMsg     *string           `json:"intro_msg"`
+
+	// LaunchLayout The launch form's fields grouped for Customize: chat-wide first, then one section per agent.
+	LaunchLayout *[]LaunchSection `json:"launch_layout,omitempty"`
+
+	// LaunchPresets Presets from the manifest of the app the blueprint was installed from.
+	LaunchPresets *[]LaunchPreset `json:"launch_presets,omitempty"`
+
+	// LaunchQuestion The question the launch dialog asks over the presets.
+	LaunchQuestion *string                `json:"launch_question,omitempty"`
 	Name           string                 `json:"name"`
 	OrganizationId *string                `json:"organization_id"`
 	Spec           map[string]interface{} `json:"spec"`
@@ -2051,6 +2081,12 @@ type GuildApp struct {
 	LastUpgrade       *AppGuildUpgrade `json:"last_upgrade,omitempty"`
 	LatestBlueprintId *string          `json:"latest_blueprint_id,omitempty"`
 	LatestVersion     *string          `json:"latest_version,omitempty"`
+
+	// LaunchPreset The id of the preset the chat started from, while its app version still has it.
+	LaunchPreset *string `json:"launch_preset,omitempty"`
+
+	// LaunchPresetTitle The title of the preset the chat started from ("Started as ...").
+	LaunchPresetTitle *string          `json:"launch_preset_title,omitempty"`
 	Name              *string          `json:"name,omitempty"`
 	Pending           *GuildAppPending `json:"pending"`
 
@@ -2263,10 +2299,13 @@ type LaunchGuildFromBlueprintRequest struct {
 	Fingerprint   string                  `json:"fingerprint"`
 	GuildId       *string                 `json:"guild_id,omitempty"`
 	GuildName     string                  `json:"guild_name"`
-	OrgId         string                  `json:"org_id"`
-	PreflightId   string                  `json:"preflight_id"`
-	PreparationId string                  `json:"preparation_id"`
-	UserId        string                  `json:"user_id"`
+
+	// LaunchPreset The id of the preset the chat starts from, recorded on the guild's app record.
+	LaunchPreset  *string `json:"launch_preset,omitempty"`
+	OrgId         string  `json:"org_id"`
+	PreflightId   string  `json:"preflight_id"`
+	PreparationId string  `json:"preparation_id"`
+	UserId        string  `json:"user_id"`
 }
 
 // LaunchGuildReq defines model for LaunchGuildReq.
@@ -2299,8 +2338,11 @@ type LaunchPreflightRequest struct {
 	Description   *string                 `json:"description,omitempty"`
 	GuildId       string                  `json:"guild_id"`
 	GuildName     string                  `json:"guild_name"`
-	OrgId         string                  `json:"org_id"`
-	UserId        string                  `json:"user_id"`
+
+	// LaunchPreset The id of the preset the chat starts from. Send the same id at launch.
+	LaunchPreset *string `json:"launch_preset,omitempty"`
+	OrgId        string  `json:"org_id"`
+	UserId       string  `json:"user_id"`
 }
 
 // LaunchPreflightResponse defines model for LaunchPreflightResponse.
@@ -2356,6 +2398,16 @@ type LaunchPreparationResponsePhase string
 // LaunchPreparationResponseStatus defines model for LaunchPreparationResponse.Status.
 type LaunchPreparationResponseStatus string
 
+// LaunchPreset A named set of launch values an app offers when a chat starts.
+type LaunchPreset struct {
+	Ask         *[]string               `json:"ask,omitempty"`
+	Id          string                  `json:"id"`
+	Recommended *bool                   `json:"recommended,omitempty"`
+	Summary     string                  `json:"summary"`
+	Title       string                  `json:"title"`
+	Values      *map[string]interface{} `json:"values,omitempty"`
+}
+
 // LaunchRequirement defines model for LaunchRequirement.
 type LaunchRequirement struct {
 	Action        *LaunchRequirementAction  `json:"action,omitempty"`
@@ -2407,6 +2459,27 @@ type LaunchRequirementSourceOrigin string
 type LaunchSecretActionRequest struct {
 	Value []byte `json:"value"`
 }
+
+// LaunchSection One group of the launch form's Customize view: the chat-wide fields, one agent's, or a section the app declares in x-rustic-layout.sections.
+type LaunchSection struct {
+	AgentId     *string  `json:"agent_id,omitempty"`
+	Description *string  `json:"description,omitempty"`
+	Expanded    bool     `json:"expanded"`
+	Fields      []string `json:"fields"`
+
+	// Id "chat", the agent's id, or the declared section's id.
+	Id   string            `json:"id"`
+	Kind LaunchSectionKind `json:"kind"`
+
+	// Title The title the app gives the section, or the agent's name when it isn't a template. Empty when the agent's name is one launch field and the app gives no title: the section is then titled with that field's live value.
+	Title *string `json:"title,omitempty"`
+
+	// TitleField Set when the agent's name is exactly one launch field. Under a fixed title, its value leads the collapsed section's summary.
+	TitleField *string `json:"title_field,omitempty"`
+}
+
+// LaunchSectionKind defines model for LaunchSection.Kind.
+type LaunchSectionKind string
 
 // MediaLink defines model for MediaLink.
 type MediaLink struct {
