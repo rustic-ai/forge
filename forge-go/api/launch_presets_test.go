@@ -7,6 +7,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/rustic-ai/forge/forge-go/app"
+	"github.com/rustic-ai/forge/forge-go/dependencies"
 	"github.com/rustic-ai/forge/forge-go/guild"
 	"github.com/rustic-ai/forge/forge-go/guild/store"
 )
@@ -200,4 +201,40 @@ func TestLaunchMarksTheSpecRendered(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, true, launch.Spec.Properties[guild.ConfigurationRenderedProperty])
 	require.Equal(t, "Speaks as Judge {{second_name}}", launch.Spec.Agents[0].Description)
+}
+
+func TestWithDefaultProfilesNamesEachDependencyFieldsDefault(t *testing.T) {
+	field := func(key string) map[string]interface{} {
+		return map[string]interface{}{
+			"type": "string",
+			dependencyAnnotationKey: map[string]interface{}{
+				"selection": "single", "required_type": "t.LLM",
+				"target": map[string]interface{}{"kind": "agent_dependency", "agent_id": "a1", "dependency_key": key},
+			},
+		}
+	}
+	spec := store.JSONB{"configuration_schema": map[string]interface{}{
+		"type": "object",
+		"properties": map[string]interface{}{
+			"model":  field("llm"),
+			"search": field("search"),
+			"name":   map[string]interface{}{"type": "string"},
+		},
+	}}
+	catalog := &dependencies.Catalog{
+		OrgID:    "org",
+		Profiles: map[string]*dependencies.Profile{"org-llm": {ID: "org-llm", ProvidedType: "t.LLM"}},
+		Bindings: []store.DependencyBinding{{OrgID: "org", Level: dependencies.LevelOrg, Key: "llm", Type: "t.LLM", ProfileID: "org-llm"}},
+	}
+
+	got := withDefaultProfiles(spec, catalog, "com.example.a")
+	properties := got["configuration_schema"].(map[string]interface{})["properties"].(map[string]interface{})
+	annotation := func(field string) map[string]interface{} {
+		return properties[field].(map[string]interface{})[dependencyAnnotationKey].(map[string]interface{})
+	}
+	require.Equal(t, "org-llm", annotation("model")[defaultProfileKey])
+	require.NotContains(t, annotation("search"), defaultProfileKey, "nothing binds search")
+
+	stored := spec["configuration_schema"].(map[string]interface{})["properties"].(map[string]interface{})
+	require.NotContains(t, stored["model"].(map[string]interface{})[dependencyAnnotationKey], defaultProfileKey, "the stored spec is not changed")
 }

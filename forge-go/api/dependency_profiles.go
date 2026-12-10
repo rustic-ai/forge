@@ -209,6 +209,16 @@ func (s *Server) dependencyOrgID(r *http.Request) string {
 	return ""
 }
 
+// launchBindingOrg is the organization whose bindings decide a launch
+// form's default profiles: the front end's effective organization, else
+// the one the request names, else the local UI's.
+func (s *Server) launchBindingOrg(r *http.Request) string {
+	if org := requestBindingOrg(r); org != "" {
+		return org
+	}
+	return s.dependencyOrgID(r)
+}
+
 // requestOrgID is the organization a request names in its query
 // (organization_id or org_id).
 func requestOrgID(r *http.Request) string {

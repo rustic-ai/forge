@@ -214,7 +214,7 @@ func (s *Server) CreateBlueprint(c *gin.Context, _ contract.CreateBlueprintParam
 }
 
 func (s *Server) GetBlueprintById(c *gin.Context, blueprintID string, _ contract.GetBlueprintByIdParams) {
-	s.dispatch(c, handleGetBlueprint(s.store), map[string]string{"id": blueprintID})
+	s.dispatch(c, handleGetBlueprint(s.store, s.launchBindingOrg), map[string]string{"id": blueprintID})
 }
 
 func (s *Server) LaunchGuildFromBlueprint(c *gin.Context, blueprintID string, _ contract.LaunchGuildFromBlueprintParams) {
@@ -278,7 +278,7 @@ func (s *Server) GetBlueprintsByCategoryName(c *gin.Context, categoryName string
 }
 
 func (s *Server) GetBlueprintForGuild(c *gin.Context, guildID string, _ contract.GetBlueprintForGuildParams) {
-	s.dispatch(c, handleGetBlueprintForGuild(s.store), map[string]string{"guild_id": guildID})
+	s.dispatch(c, handleGetBlueprintForGuild(s.store, s.launchBindingOrg), map[string]string{"guild_id": guildID})
 }
 
 func (s *Server) GetUsersAddedToGuild(c *gin.Context, guildID string, _ contract.GetUsersAddedToGuildParams) {

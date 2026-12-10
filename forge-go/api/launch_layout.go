@@ -51,8 +51,8 @@ type launchLayoutAnnotation struct {
 	Order     []string `json:"order"`
 	Expanded  []string `json:"expanded"`
 	Collapsed []string `json:"collapsed"`
-	// Sections titles agents' sections ("First debater") and declares
-	// sections of the app's own ("Research"), by id: an agent's id titles
+	// Sections titles agents' sections (by their role in the app) and
+	// declares sections of the app's own, by id: an agent's id titles
 	// its section, any other id declares a section.
 	Sections []launchLayoutSection `json:"sections"`
 }
