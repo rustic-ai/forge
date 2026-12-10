@@ -24,7 +24,10 @@ func requireE2EForgeBin(t *testing.T) string {
 }
 
 func TestMain(m *testing.M) {
-	baseDir, err := os.MkdirTemp("", "forge-e2e-env-*")
+	// The folder name has a space, as macOS's "Application Support" (where
+	// Studio keeps Forge's home) does, so every path Forge hands to uv, uvx
+	// and Python in these tests has one too.
+	baseDir, err := os.MkdirTemp("", "forge e2e env-*")
 	if err == nil {
 		e2eBaseDir = baseDir
 		homeDir := filepath.Join(baseDir, "home")

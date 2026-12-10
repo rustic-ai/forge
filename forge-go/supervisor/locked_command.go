@@ -31,7 +31,7 @@ func resolveAgentCommand(ctx context.Context, entry *registry.AgentRegistryEntry
 		if err != nil {
 			return nil, fmt.Errorf("pin the platform packages for %s's extra packages: %w", agentSpec.ID, err)
 		}
-		return append([]string{cmd[0], "--constraints", constraints}, cmd[1:]...), nil
+		return append([]string{cmd[0], "--with-requirements", constraints}, cmd[1:]...), nil
 	}
 	ensure := lockedenv.Ensure
 	if entry.LockDropped {

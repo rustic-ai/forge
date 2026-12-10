@@ -98,7 +98,43 @@ const (
 	// and the platform's, without hashes) for installing resolver packages
 	// on top of them.
 	installedConstraints = "forge-constraints.txt"
+	// constraintsReference is a requirements file holding only a -c line
+	// that names installedConstraints beside it.
+	constraintsReference = "forge-constraints-ref.txt"
 )
+
+// referenceConstraints writes, beside constraints, a requirements file whose
+// only line constrains to it by its base name, and returns that file's path.
+// uv splits the value of -c and --constraints on whitespace, as it splits
+// UV_CONSTRAINT, so a path with a space (FORGE_HOME under macOS's
+// "Application Support") names files that don't exist. A -c line inside a
+// requirements file is read whole and resolved against that file's folder.
+func referenceConstraints(constraints string) (string, error) {
+	dir := filepath.Dir(constraints)
+	reference := filepath.Join(dir, constraintsReference)
+	content := []byte("-c " + filepath.Base(constraints) + "\n")
+	if existing, err := os.ReadFile(reference); err == nil && bytes.Equal(existing, content) {
+		return reference, nil
+	}
+	// Written aside and renamed, so a concurrent reader never sees it half
+	// written.
+	tmp, err := os.CreateTemp(dir, constraintsReference+".*")
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = os.Remove(tmp.Name()) }()
+	if _, err := tmp.Write(content); err != nil {
+		_ = tmp.Close()
+		return "", err
+	}
+	if err := tmp.Close(); err != nil {
+		return "", err
+	}
+	if err := os.Rename(tmp.Name(), reference); err != nil {
+		return "", err
+	}
+	return reference, nil
+}
 
 // constraintsFor builds a constraints file from the lock's entries and the
 // packages `uv pip freeze` lists as installed. Installed versions win; lines
@@ -521,7 +557,11 @@ func installConstrained(run func(args ...string) ([]byte, error), dir, python st
 	if err := os.WriteFile(constraints, constraintsFor(pinned, freeze, keep), 0o644); err != nil {
 		return err
 	}
-	out, err := run(append([]string{"pip", "install", "--quiet", "--python", python, "-c", constraints}, packages...)...)
+	reference, err := referenceConstraints(constraints)
+	if err != nil {
+		return err
+	}
+	out, err := run(append([]string{"pip", "install", "--quiet", "--python", python, "-r", reference}, packages...)...)
 	if err != nil && len(bytes.TrimSpace(out)) > 0 {
 		// uv reports a resolution failure on stderr, which runUV puts in
 		// the error; anything on stdout goes with it.
@@ -836,13 +876,24 @@ func PlatformDir() string {
 	return filepath.Join(forgepath.Resolve("envs"), platformPrefix+hex.EncodeToString(sum[:16]))
 }
 
-// PlatformConstraints returns a constraints file pinning the platform
-// packages and their dependencies at the versions a platform-only
-// environment installs (its `uv pip freeze`), building that environment
-// the first time. An agent without a lock installs the resolver packages of
-// its bindings under it, so they can't move the platform, as a locked
-// agent's can't.
+// PlatformConstraints returns a requirements file that constrains to the
+// versions a platform-only environment installs (its `uv pip freeze`): the
+// platform packages and their dependencies. It builds that environment the
+// first time. An agent without a lock installs the resolver packages of its
+// bindings under it, so they can't move the platform, as a locked agent's
+// can't. Pass it as a requirements file (uvx --with-requirements), never as
+// a constraints file: see referenceConstraints.
 func PlatformConstraints(ctx context.Context) (string, error) {
+	constraints, err := platformConstraintsFile(ctx)
+	if err != nil {
+		return "", err
+	}
+	return referenceConstraints(constraints)
+}
+
+// platformConstraintsFile returns the platform-only environment's
+// constraints file, building that environment the first time.
+func platformConstraintsFile(ctx context.Context) (string, error) {
 	constraints := filepath.Join(PlatformDir(), installedConstraints)
 	if _, err := os.Stat(constraints); err == nil {
 		return constraints, nil
