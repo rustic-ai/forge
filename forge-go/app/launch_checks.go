@@ -497,7 +497,7 @@ func hasComposition(schema map[string]interface{}) bool {
 func widerFieldProblems(where string, field, property map[string]interface{}) []string {
 	var problems []string
 	fieldType, propertyType := propertyType(field), propertyType(property)
-	if fieldType != "" && propertyType != "" && fieldType != propertyType && !(fieldType == "integer" && propertyType == "number") {
+	if fieldType != "" && propertyType != "" && fieldType != propertyType && (fieldType != "integer" || propertyType != "number") {
 		problems = append(problems, fmt.Sprintf("%s: the field is %s but the property is %s", where, fieldType, propertyType))
 	}
 	if limit, ok := number(property["minimum"]); ok {

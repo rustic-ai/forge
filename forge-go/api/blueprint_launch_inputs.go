@@ -378,24 +378,6 @@ func agentDeclaresNestedPluginDependency(agent map[string]interface{}, dependenc
 	return pluginspec.AgentDeclaresDependency(agent, dependencyKey)
 }
 
-func stringListContains(value interface{}, expected string) bool {
-	switch typed := value.(type) {
-	case []string:
-		for _, item := range typed {
-			if item == expected {
-				return true
-			}
-		}
-	case []interface{}:
-		for _, item := range typed {
-			if text, ok := item.(string); ok && text == expected {
-				return true
-			}
-		}
-	}
-	return false
-}
-
 func nestedPluginDependencyAnnotations(bp *store.Blueprint, agentID string) ([]blueprintDependencyAnnotation, error) {
 	schema, _ := bp.Spec["configuration_schema"].(map[string]interface{})
 	properties, _ := schema["properties"].(map[string]interface{})
