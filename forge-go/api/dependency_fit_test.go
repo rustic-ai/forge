@@ -39,7 +39,7 @@ func fitTestLock(t *testing.T, version string) protocol.AgentLock {
 	lockedenv.Run = func(_ context.Context, _ string, args, _ []string) ([]byte, error) {
 		joined := strings.Join(args, " ")
 		switch {
-		case strings.Contains(joined, " -c "):
+		case strings.Contains(joined, "forge-constraints-ref.txt"):
 			return []byte("No solution found when resolving dependencies: Because example-resolver needs httpx>=1, your requirements are unsatisfiable"), errors.New("exit status 1")
 		case args[0] == "venv":
 			return nil, os.MkdirAll(args[len(args)-1], 0o755)
@@ -80,7 +80,7 @@ func TestFitCheckDoesNotHoldANetworkFailureAgainstAChange(t *testing.T) {
 	lock := fitTestLock(t, "1.0.0")
 	previous := lockedenv.Run
 	lockedenv.Run = func(ctx context.Context, executable string, args, env []string) ([]byte, error) {
-		if strings.Contains(strings.Join(args, " "), " -c ") {
+		if strings.Contains(strings.Join(args, " "), "forge-constraints-ref.txt") {
 			return nil, errors.New("exit status 2: error: Failed to fetch: `https://pypi.org/simple/example-resolver/`: Could not connect, are you offline?")
 		}
 		return previous(ctx, executable, args, env)

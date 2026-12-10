@@ -8,6 +8,7 @@ import (
 	"errors"
 	"log/slog"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -603,7 +604,7 @@ func TestEnsureInstallsResolversConstrainedByTheLock(t *testing.T) {
 			constrained = call
 		}
 	}
-	if !strings.Contains(constrained, " -c ") {
+	if !strings.Contains(constrained, " -r ") || !strings.Contains(constrained, constraintsReference) {
 		t.Fatalf("resolver not installed under the lock's constraints: %q", constrained)
 	}
 
@@ -611,7 +612,7 @@ func TestEnsureInstallsResolversConstrainedByTheLock(t *testing.T) {
 	// says which packages don't fit.
 	other, fake := setup(t, testLock)
 	other.Resolvers = []string{"example-resolver==1.5.1"}
-	fake.failOn = " -c "
+	fake.failOn = constraintsReference
 	fake.failErr = "exit status 1: × No solution found when resolving dependencies: Because example-resolver==1.5.1 depends on httpx>=1 and you require httpx==0.28.1, we can conclude that your requirements are unsatisfiable."
 	_, err = Ensure(context.Background(), other, nil)
 	if err == nil || !strings.Contains(err.Error(), "don't fit the locked packages of ai.example.chat 1.0.0 or the platform") || !errors.Is(err, ErrResolversDontFit) {
@@ -625,7 +626,7 @@ func TestEnsureInstallsResolversConstrainedByTheLock(t *testing.T) {
 func TestResolverInstallFailingOnTheNetworkIsNotAConflict(t *testing.T) {
 	lock, fake := setup(t, testLock)
 	lock.Resolvers = []string{"example-resolver==1.5.1"}
-	fake.failOn = " -c "
+	fake.failOn = constraintsReference
 	fake.failErr = "exit status 2: error: Failed to fetch: `https://pypi.org/simple/example-resolver/`: Could not connect, are you offline? (dns error: failed to lookup address information)"
 	_, err := Ensure(context.Background(), lock, nil)
 	if err == nil || errors.Is(err, ErrResolversDontFit) || !strings.Contains(err.Error(), "Could not connect") {
@@ -727,7 +728,15 @@ func TestPlatformConstraintsPinThePlatformEnvironment(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	data, err := os.ReadFile(path)
+	// It names the constraints file beside it, for uvx --with-requirements.
+	reference, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := string(reference); got != "-c "+installedConstraints+"\n" {
+		t.Fatalf("reference = %q", got)
+	}
+	data, err := os.ReadFile(filepath.Join(filepath.Dir(path), installedConstraints))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -786,5 +795,44 @@ func TestEnsureOverriddenPinsWhatThePlatformNeeds(t *testing.T) {
 	fake.checkAlwaysErr = true
 	if _, err := EnsureOverridden(context.Background(), other, []string{"example-chat==2"}); err == nil || !strings.Contains(err.Error(), "inconsistent") {
 		t.Fatalf("an override that breaks the platform was built: %v", err)
+	}
+}
+
+// uv splits a -c or --constraints value on whitespace, so a FORGE_HOME with
+// a space (macOS's "Application Support") must reach it through the
+// reference file. Run against the real uv when it is installed: the
+// conflicting pin is refused only if uv read the constraints.
+func TestReferenceConstraintsSurvivesAPathWithASpace(t *testing.T) {
+	uv, err := exec.LookPath("uv")
+	if err != nil {
+		t.Skip("uv not installed")
+	}
+	dir := filepath.Join(t.TempDir(), "Application Support", "envs")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	constraints := filepath.Join(dir, installedConstraints)
+	if err := os.WriteFile(constraints, []byte("idna==3.7\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	reference, err := referenceConstraints(constraints)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again, err := referenceConstraints(constraints); err != nil || again != reference {
+		t.Fatalf("again = %s, %v", again, err)
+	}
+	requirements := filepath.Join(dir, "requirements.in")
+	if err := os.WriteFile(requirements, []byte("idna==3.8\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	compile := func(args ...string) string {
+		cmd := exec.Command(uv, append([]string{"pip", "compile", "--offline", "--no-header", "--quiet"}, args...)...)
+		cmd.Env = append(os.Environ(), "UV_CACHE_DIR="+filepath.Join(t.TempDir(), "cache"))
+		out, _ := cmd.CombinedOutput()
+		return string(out)
+	}
+	if out := compile(reference, requirements); !strings.Contains(out, "unsatisfiable") {
+		t.Fatalf("uv did not apply the constraints named by %s: %s", reference, out)
 	}
 }

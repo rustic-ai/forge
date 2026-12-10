@@ -116,7 +116,7 @@ func TestResolveAgentCommandConstrainsUnlockedExtraPackages(t *testing.T) {
 	calls := 0
 	platformConstraints = func(context.Context) (string, error) {
 		calls++
-		return "/forge/envs/platform-x/forge-constraints.txt", nil
+		return "/forge/envs/platform-x/forge-constraints-ref.txt", nil
 	}
 	entry := &registry.AgentRegistryEntry{Runtime: registry.RuntimeUVX, Package: "example-chat"}
 
@@ -124,12 +124,12 @@ func TestResolveAgentCommandConstrainsUnlockedExtraPackages(t *testing.T) {
 	// they resolve under the platform's installed versions.
 	cmd, err := resolveAgentCommand(context.Background(), entry, &protocol.AgentSpec{ID: "a1", ForgeExtraDeps: []string{"example-resolver==1.5.1"}})
 	require.NoError(t, err)
-	require.Equal(t, []string{"--constraints", "/forge/envs/platform-x/forge-constraints.txt"}, cmd[1:3])
+	require.Equal(t, []string{"--with-requirements", "/forge/envs/platform-x/forge-constraints-ref.txt"}, cmd[1:3])
 	require.Contains(t, strings.Join(cmd, " "), "--with example-resolver==1.5.1")
 
 	// Without extra packages nothing changes.
 	cmd, err = resolveAgentCommand(context.Background(), entry, &protocol.AgentSpec{ID: "a2"})
 	require.NoError(t, err)
-	require.NotContains(t, cmd, "--constraints")
+	require.NotContains(t, cmd, "--with-requirements")
 	require.Equal(t, 1, calls)
 }

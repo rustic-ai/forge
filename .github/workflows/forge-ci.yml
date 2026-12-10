@@ -38,6 +38,13 @@ jobs:
           cache: true
           cache-dependency-path: forge-go/go.sum
 
+      # Tests that check how uv reads Forge's paths run against the real uv,
+      # and skip themselves without it.
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v10.4.0
+        with:
+          version: "0.13.10"
+
       - name: Download Go modules
         run: |
           for attempt in 1 2 3; do
