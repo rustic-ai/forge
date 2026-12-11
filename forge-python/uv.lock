@@ -811,7 +811,7 @@ wheels = [
 
 [[package]]
 name = "rusticai-forge"
-version = "0.10.1"
+version = "0.10.2"
 source = { editable = "." }
 dependencies = [
     { name = "httpx" },
