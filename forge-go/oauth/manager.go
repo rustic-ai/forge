@@ -102,8 +102,10 @@ type ProviderStatus struct {
 	Scopes      []string   `json:"scopes"`
 	CallbackURL string     `json:"callbackUrl"`
 	ExpiresAt   *time.Time `json:"expiresAt,omitempty"`
-	// RequiresClientCredentials tells the UI whether to prompt for a client_id
-	// and client_secret. False for providers using Dynamic Client Registration.
+	// RequiresClientCredentials tells the UI whether to prompt for client
+	// credentials: a client_id, and a client_secret unless the provider uses
+	// PKCE. False for providers using Dynamic Client Registration and for those
+	// with a configured client_id.
 	RequiresClientCredentials bool `json:"requiresClientCredentials"`
 }
 
@@ -257,6 +259,11 @@ func (m *Manager) GetAuthURLForScopes(ctx context.Context, orgID, providerID, cl
 			usePKCE = true
 		}
 	} else {
+		// A configured client is a public one: it is used whatever the caller
+		// sent (CheckClientCredentials refuses credentials for it), with no secret.
+		if cfg.ClientID != "" {
+			clientID, clientSecret = cfg.ClientID, ""
+		}
 		ep, err := resolveEndpoint(providerID, cfg)
 		if err != nil {
 			return "", "", err
@@ -624,8 +631,8 @@ func (m *Manager) RequiresClientCredentials(id string) bool {
 // to start an auth flow fit the provider, with an error to show the caller when
 // they do not:
 //
-//   - a provider using Dynamic Client Registration registers its own client, so
-//     it must be sent none;
+//   - a provider using Dynamic Client Registration registers its own client, and
+//     one with a configured client_id uses that, so neither may be sent any;
 //   - any other provider needs a client_id, and a client_secret unless it uses
 //     PKCE. A public client — a desktop or native app (RFC 8252) — has no secret
 //     it could keep, and PKCE is what binds the authorization code to it.
@@ -640,9 +647,13 @@ func (m *Manager) CheckClientCredentials(id, clientID, clientSecret string) erro
 	clientID = strings.TrimSpace(clientID)
 	clientSecret = strings.TrimSpace(clientSecret)
 	switch {
-	case !cfg.RequiresClientCredentials():
+	case cfg.UseDCRP:
 		if clientID != "" || clientSecret != "" {
 			return errors.New("this provider uses dynamic client registration; do not send clientId or clientSecret")
+		}
+	case cfg.ClientID != "":
+		if clientID != "" || clientSecret != "" {
+			return errors.New("this provider's client is configured; do not send clientId or clientSecret")
 		}
 	case clientID == "":
 		return errors.New("clientId is required")

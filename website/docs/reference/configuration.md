@@ -78,7 +78,7 @@ Describes locally runnable model entries used by the model-fit/local-model subsy
 
 ### `oauth-providers.yaml`
 
-Declares OAuth providers available for agent delegated-auth flows. Each entry under `providers.<id>` supports `display_name`, `description`, `auth_url`, `token_url`, `scopes`, `redirect_url`, and `use_pkce` (defaults to `true`). `auth_url`/`token_url`/`redirect_url` support `${ENV}` interpolation.
+Declares OAuth providers available for agent delegated-auth flows. Each entry under `providers.<id>` supports `display_name`, `description`, `auth_url`, `token_url`, `scopes`, `redirect_url`, `use_pkce` (defaults to `true`), and `client_id`. `auth_url`/`token_url`/`redirect_url`/`client_id` support `${ENV}` interpolation.
 
 ```yaml
 providers:
@@ -92,7 +92,7 @@ providers:
     use_pkce: true
 ```
 
-Client ID/secret are **not** stored in this file — they're supplied per-request by the caller when starting an authorize flow. The secret is optional for a provider using PKCE, so a public client (a desktop or native app) can connect with only a client ID; with `use_pkce: false` it is required. If a provider is omitted from this file entirely, six well-known providers (`github`, `google`, `google-drive`, `slack`, `microsoft`, `notion`) still resolve `auth_url`/`token_url` from hardcoded known endpoints. Loaded from `FORGE_OAUTH_PROVIDERS_CONFIG` (default `conf/oauth-providers.yaml`). See [Secrets & OAuth](../features/secrets-oauth/) for the full flow.
+Client secrets are **never** stored in this file. Client credentials are supplied per-request by the caller when starting an authorize flow, unless the provider sets `client_id`: the client ID of an app registered as a public client (a desktop or native app, with no secret). Callers are then not asked for credentials and must not send any; it requires PKCE and cannot be combined with `use_dcrp`. Otherwise the secret is optional for a provider using PKCE, so a public client (a desktop or native app) can connect with only a client ID; with `use_pkce: false` it is required. If a provider is omitted from this file entirely, six well-known providers (`github`, `google`, `google-drive`, `slack`, `microsoft`, `notion`) still resolve `auth_url`/`token_url` from hardcoded known endpoints. Loaded from `FORGE_OAUTH_PROVIDERS_CONFIG` (default `conf/oauth-providers.yaml`). See [Secrets & OAuth](../features/secrets-oauth/) for the full flow.
 
 ### `forge-agent-registry.yaml`
 

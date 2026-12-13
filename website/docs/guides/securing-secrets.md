@@ -81,7 +81,8 @@ Set `FORGE_OAUTH_PROVIDERS_CONFIG` to use a non-default provider file and
 Code + PKCE and supports configured dynamic client registration. Providers
 that require client credentials ask for them when the user connects: a client
 ID, and a secret unless the provider uses PKCE, since a public client (a
-desktop or native app) has no secret it could keep. Those credentials are
+desktop or native app) has no secret it could keep. A provider can instead
+set `client_id` to such a public client, and users are not asked at all. Those credentials are
 retained with the token entry for refresh.
 
 Forge derives launch-remediation callback URLs from its configured public base
