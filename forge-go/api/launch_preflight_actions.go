@@ -187,13 +187,8 @@ func (s *Server) handleLaunchOAuthAction() http.HandlerFunc {
 		}
 		clientID := strings.TrimSpace(request.ClientID)
 		clientSecret := strings.TrimSpace(request.ClientSecret)
-		if s.oauthManager.RequiresClientCredentials(requirement.provider) {
-			if clientID == "" || clientSecret == "" {
-				ReplyError(w, http.StatusUnprocessableEntity, "clientId and clientSecret are required")
-				return
-			}
-		} else if clientID != "" || clientSecret != "" {
-			ReplyError(w, http.StatusUnprocessableEntity, "this provider uses dynamic client registration; do not send client credentials")
+		if err := s.oauthManager.CheckClientCredentials(requirement.provider, clientID, clientSecret); err != nil {
+			ReplyError(w, http.StatusUnprocessableEntity, err.Error())
 			return
 		}
 		redirectURL := s.publicBaseURL() + oauthRoutePrefix(r) + "/oauth/callback"

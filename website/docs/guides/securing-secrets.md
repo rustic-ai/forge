@@ -79,8 +79,10 @@ startup rather than silently disabling a catalog entry.
 Set `FORGE_OAUTH_PROVIDERS_CONFIG` to use a non-default provider file and
 `FORGE_OAUTH_TOKEN_STORE` to select the token store. Forge uses Authorization
 Code + PKCE and supports configured dynamic client registration. Providers
-that require a client ID and secret ask for them when the user connects; those
-credentials are retained with the token entry for refresh.
+that require client credentials ask for them when the user connects: a client
+ID, and a secret unless the provider uses PKCE, since a public client (a
+desktop or native app) has no secret it could keep. Those credentials are
+retained with the token entry for refresh.
 
 Forge derives launch-remediation callback URLs from its configured public base
 URL. Do not accept arbitrary callback overrides at the deployment edge. Set the

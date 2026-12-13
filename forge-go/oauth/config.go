@@ -65,9 +65,10 @@ type ProviderConfig struct {
 	UseDCRP bool `yaml:"use_dcrp" json:"useDcrp,omitempty"`
 }
 
-// RequiresClientCredentials reports whether the caller must supply a client_id
-// and client_secret when starting an auth flow. Providers using Dynamic Client
-// Registration register their own credentials and require none.
+// RequiresClientCredentials reports whether the caller must supply client
+// credentials when starting an auth flow: a client_id, and a client_secret
+// unless the provider uses PKCE. Providers using Dynamic Client Registration
+// register their own credentials and require none.
 func (p ProviderConfig) RequiresClientCredentials() bool {
 	return !p.UseDCRP
 }
