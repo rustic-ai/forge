@@ -21,8 +21,9 @@ type Leadership interface {
 	LeaderAddress() (addr string, live bool, err error)
 }
 
-// leaderRoutes are the endpoints that decide a placement or hold a reservation: launch
-// preparations, app upgrade runs, Relaunch and Retry.
+// leaderRoutes are the endpoints that decide a placement, hold a reservation, or use what only the
+// leader holds in memory: launch preflights and their secret and OAuth actions, launch
+// preparations and the launch that consumes one, OAuth flows, app upgrade runs, Relaunch and Retry.
 var leaderRoutes = []struct {
 	method string
 	path   *regexp.Regexp
@@ -32,10 +33,20 @@ var leaderRoutes = []struct {
 	{http.MethodPost, regexp.MustCompile(`^/api/guilds/[^/]+/upgrade$`)},
 	{http.MethodPost, regexp.MustCompile(`^/api/guilds/[^/]+/upgrades/[^/]+/apply$`)},
 	{http.MethodDelete, regexp.MustCompile(`^/api/guilds/[^/]+/upgrades/[^/]+$`)},
+	{http.MethodPost, regexp.MustCompile(`^/catalog/blueprints/[^/]+/guilds/preflight$`)},
+	{http.MethodPost, regexp.MustCompile(`^/catalog/launch-preflights/[^/]+/requirements/[^/]+/(secret|oauth)$`)},
 	{http.MethodPost, regexp.MustCompile(`^/catalog/blueprints/[^/]+/guilds/preparations$`)},
 	{http.MethodGet, regexp.MustCompile(`^/catalog/launch-preparations/[^/]+$`)},
 	{http.MethodDelete, regexp.MustCompile(`^/catalog/launch-preparations/[^/]+$`)},
+	{http.MethodPost, regexp.MustCompile(`^/catalog/blueprints/[^/]+/guilds$`)},
+	// A pending OAuth flow lives where it was started, so the flow's start and its callback both
+	// go to the leader.
+	{http.MethodPost, regexp.MustCompile(`^/oauth/organizations/[^/]+/providers/[^/]+/authorize$`)},
+	{http.MethodGet, regexp.MustCompile(`^/oauth/callback$`)},
 }
+
+// contractMountPrefix is where the contract's routes are also mounted for Rustic UI (buildRouter).
+const contractMountPrefix = "/rustic"
 
 // WithLeadership makes the server forward what only the leader decides, and run app upgrade
 // recovery only while it leads.
@@ -49,6 +60,9 @@ func (s *Server) leads() bool { return s.leadership == nil || s.leadership.IsLea
 
 func isLeaderRoute(r *http.Request) bool {
 	path := strings.TrimSuffix(r.URL.Path, "/")
+	if strings.HasPrefix(path, contractMountPrefix+"/") {
+		path = strings.TrimPrefix(path, contractMountPrefix)
+	}
 	for _, route := range leaderRoutes {
 		if r.Method == route.method && route.path.MatchString(path) {
 			return true

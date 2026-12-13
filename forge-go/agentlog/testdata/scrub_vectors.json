@@ -1,0 +1,90 @@
+[
+  {
+    "input": "Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.abc123def456",
+    "expected": "Authorization: <secret> <secret>"
+  },
+  {
+    "input": "auth Basic dXNlcjpwYXNzd29yZA==",
+    "expected": "auth Basic <secret>"
+  },
+  {
+    "input": "connecting to redis://forge:s3cretpass@cache:6379/0",
+    "expected": "connecting to redis://<secret>@cache:6379/0"
+  },
+  {
+    "input": "Looking in indexes: https://pypi-token1234@pypi.example.com/simple",
+    "expected": "Looking in indexes: https://<secret>@pypi.example.com/simple"
+  },
+  {
+    "input": "index https://__token__:pypi-AgEIcHlwaS5vcmc@upload.pypi.org/legacy/",
+    "expected": "index https://<secret>@upload.pypi.org/legacy/"
+  },
+  {
+    "input": "OPENAI_API_KEY=sk-proj-abcdef1234567890",
+    "expected": "OPENAI_API_KEY=<secret>"
+  },
+  {
+    "input": "{\"api_key\": \"sk-live-1234567890abcdef\", \"model\": \"gpt\"}",
+    "expected": "{\"api_key\": \"<secret>\", \"model\": \"gpt\"}"
+  },
+  {
+    "input": "password: hunter2hunter2",
+    "expected": "password: <secret>"
+  },
+  {
+    "input": "token='abc' and secret=\"x1y2z3\"",
+    "expected": "token='<secret>' and secret=\"<secret>\""
+  },
+  {
+    "input": "session_id=<secret> already scrubbed",
+    "expected": "session_id=<secret> already scrubbed"
+  },
+  {
+    "input": "digest 0123456789abcdef0123456789abcdef01234567 done",
+    "expected": "digest <secret> done"
+  },
+  {
+    "input": "jwt eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U",
+    "expected": "jwt <secret>"
+  },
+  {
+    "input": "key sk1234567890abcdefghijklmnop end",
+    "expected": "key <secret> end"
+  },
+  {
+    "input": "a word abcdefghijklmnopqrstuvwxyzabcdef is all letters",
+    "expected": "a word abcdefghijklmnopqrstuvwxyzabcdef is all letters"
+  },
+  {
+    "input": "number 123456789012345678901234567890 is all digits",
+    "expected": "number 123456789012345678901234567890 is all digits"
+  },
+  {
+    "input": "base64 QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVoxMjM0NTY= pad",
+    "expected": "base64 <secret> pad"
+  },
+  {
+    "input": "padded QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVoxMjM0NTY=x tail",
+    "expected": "padded <secret>=x tail"
+  },
+  {
+    "input": "mixed-case-word-run aaaaaaaaaaaaaaaaaaaa1bbbbbbb.c",
+    "expected": "mixed-case-word-run <secret>.c"
+  },
+  {
+    "input": "INFO uvicorn running on 127.0.0.1:8000 (Press CTRL+C to quit)",
+    "expected": "INFO uvicorn running on 127.0.0.1:8000 (Press CTRL+C to quit)"
+  },
+  {
+    "input": "Traceback (most recent call last): ValueError: bad input 42",
+    "expected": "Traceback (most recent call last): ValueError: bad input 42"
+  },
+  {
+    "input": "unclosed \"token=abc123",
+    "expected": "unclosed \"token=<secret>"
+  },
+  {
+    "input": "prefix-abcdefghijklmnopqrstuvwxyz1234 joined",
+    "expected": "<secret> joined"
+  }
+]

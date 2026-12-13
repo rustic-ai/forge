@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/rustic-ai/forge/forge-go/agentlog"
 	"github.com/rustic-ai/forge/forge-go/dependencies"
 	"github.com/rustic-ai/forge/forge-go/guild/store"
 	"github.com/rustic-ai/forge/forge-go/helper/envvars"
@@ -179,6 +180,7 @@ func newControlQueueHandler(
 	listener.OnSpawn = handler.handleSpawn
 	listener.OnStop = handler.handleStop
 	listener.OnPrepareRuntime = handler.handlePrepareRuntime
+	listener.OnLog = handler.handleLog
 
 	return handler
 }
@@ -197,7 +199,7 @@ func (h *ControlQueueHandler) handlePrepareRuntime(ctx context.Context, req *pro
 	defer done()
 	ctx = prepareCtx
 	if h.dependencyPrewarmer == nil {
-		h.sendError(ctx, req.RequestID, "dependency preparation is unavailable on this worker")
+		h.sendPrepareFailure(ctx, req, errors.New("dependency preparation is unavailable on this worker"))
 		return
 	}
 	metadata := dependencies.Metadata{
@@ -224,13 +226,24 @@ func (h *ControlQueueHandler) handlePrepareRuntime(ctx context.Context, req *pro
 		err = fmt.Errorf("unsupported runtime preparation kind %q", req.Kind)
 	}
 	if err != nil {
-		h.sendError(ctx, req.RequestID, err.Error())
+		h.sendPrepareFailure(ctx, req, err)
 		return
 	}
 	if err := h.responder.SendResponse(ctx, req.RequestID, &protocol.PrepareRuntimeResponse{
 		RequestID: req.RequestID, Success: true, NodeID: h.nodeID, Cached: cached,
 	}); err != nil {
 		slog.Error("failed to send runtime preparation response", "request_id", req.RequestID, "error", err)
+	}
+}
+
+// sendPrepareFailure answers a failed preparation with its failure, classified, and the error's text
+// as before, which an older server reads.
+func (h *ControlQueueHandler) sendPrepareFailure(ctx context.Context, req *protocol.PrepareRuntimeRequest, err error) {
+	if err := h.responder.SendResponse(ctx, req.RequestID, &protocol.PrepareRuntimeResponse{
+		RequestID: req.RequestID, Success: false, NodeID: h.nodeID,
+		Error: err.Error(), Failure: prepareFailure(req.Kind, err),
+	}); err != nil {
+		slog.Error("failed to send runtime preparation failure", "request_id", req.RequestID, "error", err)
 	}
 }
 
@@ -465,6 +478,7 @@ func (h *ControlQueueHandler) handleSpawn(ctx context.Context, req *protocol.Spa
 		metadata := dependencies.Metadata{
 			GuildID: req.GuildID, AgentID: req.AgentSpec.ID, OrganizationID: orgID, RequestID: req.RequestID,
 		}
+		preparing.enter(launchevents.StagePackages)
 		prepareErr := h.dependencyPrewarmer.PreparePython(ctx)
 		if prepareErr == nil {
 			if req.AgentSpec.ID == req.GuildID+"#manager_agent" {
@@ -509,8 +523,12 @@ func (h *ControlQueueHandler) handleSpawn(ctx context.Context, req *protocol.Spa
 	}
 
 	slog.Info("handleSpawn: launch built OK", "agent_id", req.AgentSpec.ID, "launch_id", launch.LaunchID, "env_count", len(launch.Env))
+	// The values Forge injects never leave the node in the launch's lines.
+	agentlog.Default.SetSecrets(logKeyOf(req), agentlog.SecretValues(launch.Env))
 
-	err = sup.Launch(supervisor.WithBeforeExec(ctx, preparing.stop), req.GuildID, &req.AgentSpec, h.registry, launch)
+	launchCtx := supervisor.WithBeforePull(supervisor.WithBeforeExec(ctx, preparing.stop),
+		func() { preparing.enter(launchevents.StageImage) })
+	err = sup.Launch(launchCtx, req.GuildID, &req.AgentSpec, h.registry, launch)
 	preparing.stop()
 	if err != nil {
 		if alreadyManaged, ok := asAlreadyManaged(err, req.GuildID, req.AgentSpec.ID); ok {

@@ -32,6 +32,30 @@ func (e AgentLaunchFailureLifecycle) Valid() bool {
 	}
 }
 
+// Defines values for AgentLogResponseReason.
+const (
+	NoLaunch     AgentLogResponseReason = "no_launch"
+	NodeGone     AgentLogResponseReason = "node_gone"
+	NotRetained  AgentLogResponseReason = "not_retained"
+	NotSupported AgentLogResponseReason = "not_supported"
+)
+
+// Valid indicates whether the value is a known member of the AgentLogResponseReason enum.
+func (e AgentLogResponseReason) Valid() bool {
+	switch e {
+	case NoLaunch:
+		return true
+	case NodeGone:
+		return true
+	case NotRetained:
+		return true
+	case NotSupported:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for AppAgentInfoSource.
 const (
 	AppAgentInfoSourceApp    AppAgentInfoSource = "app"
@@ -931,6 +955,32 @@ type AgentLaunchFailure struct {
 
 // AgentLaunchFailureLifecycle defines model for AgentLaunchFailure.Lifecycle.
 type AgentLaunchFailureLifecycle string
+
+// AgentLogLine One line of an agent's log: its output, or the node's own line about its launch.
+type AgentLogLine struct {
+	At time.Time `json:"at"`
+
+	// NodeId The node that ran the attempt the line is from
+	NodeId *string `json:"node_id,omitempty"`
+
+	// Source agent_stdout, agent_stderr, or forge for the node's own line
+	Source string `json:"source"`
+	Text   string `json:"text"`
+}
+
+// AgentLogResponse An agent's recent lines, oldest first, from the nodes that ran its launch, scrubbed of secrets on the node.
+type AgentLogResponse struct {
+	// Dropped Older lines not returned
+	Dropped  *int           `json:"dropped,omitempty"`
+	LaunchId *string        `json:"launch_id,omitempty"`
+	Lines    []AgentLogLine `json:"lines"`
+
+	// Reason Why there are no lines, when there are none
+	Reason *AgentLogResponseReason `json:"reason,omitempty"`
+}
+
+// AgentLogResponseReason Why there are no lines, when there are none
+type AgentLogResponseReason string
 
 // AgentNameWithIcon defines model for AgentNameWithIcon.
 type AgentNameWithIcon struct {
@@ -2361,10 +2411,14 @@ type LaunchPreflightResponse struct {
 // LaunchPreflightResponseStatus defines model for LaunchPreflightResponse.Status.
 type LaunchPreflightResponseStatus string
 
-// LaunchPreparationError defines model for LaunchPreparationError.
+// LaunchPreparationError Why a preparation failed. A failure of its units lists them: message is the first failed unit's, and terminal is true when every failed unit's cause is final. Units appear while the run continues, without their lines; lines are sent once the status is failed.
 type LaunchPreparationError struct {
 	Code    string `json:"code"`
 	Message string `json:"message"`
+
+	// Terminal True when every failed unit's cause is final, so retrying won't help; set when units are listed
+	Terminal *bool                     `json:"terminal,omitempty"`
+	Units    *[]PreparationUnitFailure `json:"units,omitempty"`
 }
 
 // LaunchPreparationRequest Exact blueprint launch intent to prepare before launch.
@@ -2381,21 +2435,34 @@ type LaunchPreparationRequest struct {
 
 // LaunchPreparationResponse defines model for LaunchPreparationResponse.
 type LaunchPreparationResponse struct {
-	CachedUnits    int                             `json:"cached_units"`
-	CompletedUnits int                             `json:"completed_units"`
-	Error          *LaunchPreparationError         `json:"error,omitempty"`
-	ExpiresAt      time.Time                       `json:"expires_at"`
-	Fingerprint    string                          `json:"fingerprint"`
-	Id             string                          `json:"id"`
-	Phase          LaunchPreparationResponsePhase  `json:"phase"`
-	Status         LaunchPreparationResponseStatus `json:"status"`
-	TotalUnits     int                             `json:"total_units"`
+	CachedUnits    int `json:"cached_units"`
+	CompletedUnits int `json:"completed_units"`
+
+	// Error Why a preparation failed. A failure of its units lists them: message is the first failed unit's, and terminal is true when every failed unit's cause is final. Units appear while the run continues, without their lines; lines are sent once the status is failed.
+	Error     *LaunchPreparationError `json:"error,omitempty"`
+	ExpiresAt time.Time               `json:"expires_at"`
+
+	// FailedUnits Units that failed, blocked ones included; with completed_units, the run's progress
+	FailedUnits *int   `json:"failed_units,omitempty"`
+	Fingerprint string `json:"fingerprint"`
+
+	// GeneratedAt When the server produced this response; retrying.retry_in_s counts from it
+	GeneratedAt *time.Time                     `json:"generated_at,omitempty"`
+	Id          string                         `json:"id"`
+	Phase       LaunchPreparationResponsePhase `json:"phase"`
+
+	// Retrying A unit waiting to be tried again after a temporary failure.
+	Retrying *PreparationRetrying `json:"retrying,omitempty"`
+
+	// Status Stays preparing while failed units are recorded and the others continue; failed once the run ends with any unit failed
+	Status     LaunchPreparationResponseStatus `json:"status"`
+	TotalUnits int                             `json:"total_units"`
 }
 
 // LaunchPreparationResponsePhase defines model for LaunchPreparationResponse.Phase.
 type LaunchPreparationResponsePhase string
 
-// LaunchPreparationResponseStatus defines model for LaunchPreparationResponse.Status.
+// LaunchPreparationResponseStatus Stays preparing while failed units are recorded and the others continue; failed once the run ends with any unit failed
 type LaunchPreparationResponseStatus string
 
 // LaunchPreset A named set of launch values an app offers when a chat starts.
@@ -2586,6 +2653,13 @@ type Message_Topics struct {
 	union json.RawMessage
 }
 
+// NodeVersion A node's Forge and uv versions, from its record.
+type NodeVersion struct {
+	ForgeVersion string  `json:"forge_version"`
+	NodeId       string  `json:"node_id"`
+	UvVersion    *string `json:"uv_version,omitempty"`
+}
+
 // OAuthDisconnectResponse defines model for OAuthDisconnectResponse.
 type OAuthDisconnectResponse struct {
 	Disconnected bool   `json:"disconnected"`
@@ -2619,6 +2693,56 @@ type PayloadTransformer struct {
 
 // PayloadTransformerStyle defines model for PayloadTransformer.Style.
 type PayloadTransformerStyle string
+
+// PreparationRetrying A unit waiting to be tried again after a temporary failure.
+type PreparationRetrying struct {
+	Agents []PreparationUnitAgent `json:"agents"`
+
+	// Attempt The attempt that comes next
+	Attempt int     `json:"attempt"`
+	Cause   *string `json:"cause,omitempty"`
+
+	// Kind python_runtime or agent_environment
+	Kind        string `json:"kind"`
+	MaxAttempts int    `json:"max_attempts"`
+	Reason      string `json:"reason"`
+
+	// RetryInS Seconds from generated_at until the next attempt
+	RetryInS int `json:"retry_in_s"`
+}
+
+// PreparationUnitAgent An agent a preparation unit prepares for.
+type PreparationUnitAgent struct {
+	AgentId   string `json:"agent_id"`
+	AgentName string `json:"agent_name"`
+}
+
+// PreparationUnitFailure A failed unit of a launch preparation: Python on a node, or an agent environment shared by every agent with its key.
+type PreparationUnitFailure struct {
+	// Agents Empty for Python
+	Agents []PreparationUnitAgent `json:"agents"`
+
+	// Blocked Not tried: its node's Python failed
+	Blocked *bool `json:"blocked,omitempty"`
+
+	// Cause The launch failure cause, such as dependency_unresolvable or forge_misconfigured
+	Cause  *string `json:"cause,omitempty"`
+	EnvKey *string `json:"env_key,omitempty"`
+
+	// Kind python_runtime or agent_environment
+	Kind string `json:"kind"`
+
+	// Lines The tail of the tool's output, scrubbed of secrets; sent once the preparation has failed
+	Lines *[]string `json:"lines,omitempty"`
+
+	// Message The stage and the line naming the problem
+	Message string `json:"message"`
+	NodeId  string `json:"node_id"`
+
+	// Reason The launch failure reason, such as dependency_install_failed
+	Reason   string `json:"reason"`
+	Terminal bool   `json:"terminal"`
+}
 
 // Priority Priority levels for messages.
 type Priority int
@@ -2857,7 +2981,13 @@ type RoutingSlipOutput struct {
 // RusticCapabilitiesResponse defines model for RusticCapabilitiesResponse.
 type RusticCapabilitiesResponse struct {
 	Capabilities []string `json:"capabilities"`
-	Version      string   `json:"version"`
+
+	// ForgeVersion This Forge's version
+	ForgeVersion *string `json:"forge_version,omitempty"`
+
+	// Nodes The versions of the nodes with a live record
+	Nodes   *[]NodeVersion `json:"nodes,omitempty"`
+	Version string         `json:"version"`
 }
 
 // SaveDependencyProfileRequest defines model for SaveDependencyProfileRequest.
@@ -3124,6 +3254,12 @@ type GetFileForAgentParams struct {
 	Sqldb    *string `form:"sqldb,omitempty" json:"sqldb,omitempty"`
 }
 
+// GetAgentLogParams defines parameters for GetAgentLog.
+type GetAgentLogParams struct {
+	LaunchId *string `form:"launch_id,omitempty" json:"launch_id,omitempty"`
+	Limit    *int    `form:"limit,omitempty" json:"limit,omitempty"`
+}
+
 // GetGuildAppParams defines parameters for GetGuildApp.
 type GetGuildAppParams struct {
 	// UserId The caller; updating needs the chat's creator.
@@ -3367,6 +3503,14 @@ type GetBlueprintByIdParams struct {
 // LaunchGuildFromBlueprintParams defines parameters for LaunchGuildFromBlueprint.
 type LaunchGuildFromBlueprintParams struct {
 	Sqldb *string `form:"sqldb,omitempty" json:"sqldb,omitempty"`
+}
+
+// CreateLaunchPreparation503JSONResponseBody1 defines parameters for CreateLaunchPreparation.
+type CreateLaunchPreparation503JSONResponseBody1 map[string]interface{}
+
+// CreateLaunchPreparation503JSONResponseBody defines parameters for CreateLaunchPreparation.
+type CreateLaunchPreparation503JSONResponseBody struct {
+	union json.RawMessage
 }
 
 // GetBlueprintAgentIconsParams defines parameters for GetBlueprintAgentIcons.
@@ -4685,6 +4829,68 @@ func (t *ValidationError_Loc_Item) UnmarshalJSON(b []byte) error {
 	return err
 }
 
+// AsLaunchPreparationResponse returns the union data inside the CreateLaunchPreparation503JSONResponseBody as a LaunchPreparationResponse
+func (t CreateLaunchPreparation503JSONResponseBody) AsLaunchPreparationResponse() (LaunchPreparationResponse, error) {
+	var body LaunchPreparationResponse
+	err := json.Unmarshal(t.union, &body)
+	return body, err
+}
+
+// FromLaunchPreparationResponse overwrites any union data inside the CreateLaunchPreparation503JSONResponseBody as the provided LaunchPreparationResponse
+func (t *CreateLaunchPreparation503JSONResponseBody) FromLaunchPreparationResponse(v LaunchPreparationResponse) error {
+	b, err := json.Marshal(v)
+	t.union = b
+	return err
+}
+
+// MergeLaunchPreparationResponse performs a merge with any union data inside the CreateLaunchPreparation503JSONResponseBody, using the provided LaunchPreparationResponse
+func (t *CreateLaunchPreparation503JSONResponseBody) MergeLaunchPreparationResponse(v LaunchPreparationResponse) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
+// AsCreateLaunchPreparation503JSONResponseBody1 returns the union data inside the CreateLaunchPreparation503JSONResponseBody as a CreateLaunchPreparation503JSONResponseBody1
+func (t CreateLaunchPreparation503JSONResponseBody) AsCreateLaunchPreparation503JSONResponseBody1() (CreateLaunchPreparation503JSONResponseBody1, error) {
+	var body CreateLaunchPreparation503JSONResponseBody1
+	err := json.Unmarshal(t.union, &body)
+	return body, err
+}
+
+// FromCreateLaunchPreparation503JSONResponseBody1 overwrites any union data inside the CreateLaunchPreparation503JSONResponseBody as the provided CreateLaunchPreparation503JSONResponseBody1
+func (t *CreateLaunchPreparation503JSONResponseBody) FromCreateLaunchPreparation503JSONResponseBody1(v CreateLaunchPreparation503JSONResponseBody1) error {
+	b, err := json.Marshal(v)
+	t.union = b
+	return err
+}
+
+// MergeCreateLaunchPreparation503JSONResponseBody1 performs a merge with any union data inside the CreateLaunchPreparation503JSONResponseBody, using the provided CreateLaunchPreparation503JSONResponseBody1
+func (t *CreateLaunchPreparation503JSONResponseBody) MergeCreateLaunchPreparation503JSONResponseBody1(v CreateLaunchPreparation503JSONResponseBody1) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
+func (t CreateLaunchPreparation503JSONResponseBody) MarshalJSON() ([]byte, error) {
+	b, err := t.union.MarshalJSON()
+	return b, err
+}
+
+func (t *CreateLaunchPreparation503JSONResponseBody) UnmarshalJSON(b []byte) error {
+	err := t.union.UnmarshalJSON(b)
+	return err
+}
+
 // ServerInterface represents all server handlers.
 type ServerInterface interface {
 	// HealthCheckHealthGet Health Check
@@ -4726,6 +4932,9 @@ type ServerInterface interface {
 	// GetFileForAgent Get File For Agent
 	// (GET /api/guilds/{guild_id}/agents/{agent_id}/files/{filename})
 	GetFileForAgent(c *gin.Context, guildId string, agentId string, filename string, params GetFileForAgentParams)
+	// GetAgentLog Get Agent Log
+	// (GET /api/guilds/{guild_id}/agents/{agent_id}/log)
+	GetAgentLog(c *gin.Context, guildId string, agentId string, params GetAgentLogParams)
 	// RemoveGuildAgent Remove Guild Agent
 	// (POST /api/guilds/{guild_id}/agents/{agent_id}/remove)
 	RemoveGuildAgent(c *gin.Context, guildId string, agentId string)
@@ -5549,6 +5758,59 @@ func (siw *ServerInterfaceWrapper) GetFileForAgent(c *gin.Context) {
 	}
 
 	siw.Handler.GetFileForAgent(c, guildId, agentId, filename, params)
+}
+
+// GetAgentLog operation middleware
+func (siw *ServerInterfaceWrapper) GetAgentLog(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "guild_id" -------------
+	var guildId string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "guild_id", c.Param("guild_id"), &guildId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter guild_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// ------------- Path parameter "agent_id" -------------
+	var agentId string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "agent_id", c.Param("agent_id"), &agentId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter agent_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params GetAgentLogParams
+
+	// ------------- Optional query parameter "launch_id" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "launch_id", c.Request.URL.Query(), &params.LaunchId, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter launch_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// ------------- Optional query parameter "limit" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "limit", c.Request.URL.Query(), &params.Limit, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter limit: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.GetAgentLog(c, guildId, agentId, params)
 }
 
 // RemoveGuildAgent operation middleware
@@ -9161,6 +9423,7 @@ func RegisterHandlersWithOptions(router gin.IRouter, si ServerInterface, options
 	router.POST(options.BaseURL+"/api/guilds/:guild_id/agents/:agent_id/files/", wrapper.UploadFileForAgent)
 	router.DELETE(options.BaseURL+"/api/guilds/:guild_id/agents/:agent_id/files/:filename", wrapper.DeleteAgentFile)
 	router.GET(options.BaseURL+"/api/guilds/:guild_id/agents/:agent_id/files/:filename", wrapper.GetFileForAgent)
+	router.GET(options.BaseURL+"/api/guilds/:guild_id/agents/:agent_id/log", wrapper.GetAgentLog)
 	router.POST(options.BaseURL+"/api/guilds/:guild_id/agents/:agent_id/remove", wrapper.RemoveGuildAgent)
 	router.GET(options.BaseURL+"/api/guilds/:guild_id/app", wrapper.GetGuildApp)
 	router.GET(options.BaseURL+"/api/guilds/:guild_id/files/", wrapper.ListFilesForGuild)

@@ -18,6 +18,7 @@ import (
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/propagation"
 
+	"github.com/rustic-ai/forge/forge-go/agentlog"
 	"github.com/rustic-ai/forge/forge-go/filesystem"
 	"github.com/rustic-ai/forge/forge-go/helper/envvars"
 	"github.com/rustic-ai/forge/forge-go/infraevents"
@@ -170,7 +171,7 @@ func (p *ProcessSupervisor) Launch(ctx context.Context, guildID string, agentSpe
 	p.agents[key] = agent
 	if err != nil {
 		p.mu.Unlock()
-		return failLaunch(agent, launchevents.ReasonInternalError, fmt.Errorf("failed to write launch manifest for agent %s: %w", agentSpec.ID, err))
+		return failLaunch(agent, launchevents.ReasonInternalError, fileLaunchError(fmt.Errorf("failed to write launch manifest for agent %s: %w", agentSpec.ID, err)))
 	}
 	agent.LaunchFile = manifestPath
 	p.mu.Unlock()
@@ -238,7 +239,7 @@ func (p *ProcessSupervisor) startProcess(ctx context.Context, guildID string, ag
 			"error":  err.Error(),
 			"reason": "workdir_prepare_failed",
 		})
-		return failLaunch(agent, launchevents.ReasonInternalError, fmt.Errorf("failed to prepare working directory for agent %s: %w", agent.ID, err))
+		return failLaunch(agent, launchevents.ReasonInternalError, fileLaunchError(fmt.Errorf("failed to prepare working directory for agent %s: %w", agent.ID, err)))
 	}
 
 	cmd.Dir = workDir
@@ -249,7 +250,7 @@ func (p *ProcessSupervisor) startProcess(ctx context.Context, guildID string, ag
 			_ = p.emitProcessEvent(ctx, guildID, agent.ID, "agent.process.start_failed", infraevents.SeverityError, "agent process start failed", nil, map[string]any{
 				"reason": "missing_messaging_backend",
 			})
-			return failLaunch(agent, launchevents.ReasonInternalError, fmt.Errorf("supervisor-zmq transport requires a messaging backend"))
+			return failLaunch(agent, launchevents.ReasonInternalError, misconfigured(fmt.Errorf("supervisor-zmq transport requires a messaging backend")))
 		}
 
 		bridge, err := NewAgentMessagingBridge(ctx, guildID, agent.ID, workDir, p.msgBackend)
@@ -258,7 +259,7 @@ func (p *ProcessSupervisor) startProcess(ctx context.Context, guildID string, ag
 				"error":  err.Error(),
 				"reason": "bridge_create_failed",
 			})
-			return failLaunch(agent, launchevents.ReasonInternalError, fmt.Errorf("failed to create agent messaging bridge: %w", err))
+			return failLaunch(agent, launchevents.ReasonInternalError, bridgeLaunchError(fmt.Errorf("failed to create agent messaging bridge: %w", err)))
 		}
 
 		env, err = applySupervisorTransportEnv(env, bridge, agent.messagingProps)
@@ -268,7 +269,7 @@ func (p *ProcessSupervisor) startProcess(ctx context.Context, guildID string, ag
 				"error":  err.Error(),
 				"reason": "transport_env_config_failed",
 			})
-			return failLaunch(agent, launchevents.ReasonInternalError, fmt.Errorf("failed to configure supervisor transport env: %w", err))
+			return failLaunch(agent, launchevents.ReasonInternalError, misconfigured(fmt.Errorf("failed to configure supervisor transport env: %w", err)))
 		}
 		p.setBridge(guildID, agent.ID, bridge)
 	}
@@ -331,8 +332,8 @@ func (p *ProcessSupervisor) startProcess(ctx context.Context, guildID string, ag
 
 	logger := slog.With("agent_id", agent.ID, "guild_id", guildID, "node_id", p.statusNodeID())
 
-	go drainAgentOutput(stdoutPipe, logger, slog.LevelInfo, "agent_stdout")
-	go drainAgentOutput(stderrPipe, logger, slog.LevelError, "agent_stderr")
+	go drainAgentOutput(stdoutPipe, logger, slog.LevelInfo, "agent_stdout", agentlog.Default.Writer(agent.logKey(), agentlog.SourceStdout))
+	go drainAgentOutput(stderrPipe, logger, slog.LevelError, "agent_stderr", agentlog.Default.Writer(agent.logKey(), agentlog.SourceStderr))
 
 	_ = applyResourceLimits(cmd.Process.Pid, agentSpec)
 
@@ -478,7 +479,7 @@ func (p *ProcessSupervisor) monitorProcess(guildID string, agent *ManagedAgent, 
 			p.terminationKillWait,
 		); cleanupErr != nil {
 			agent.setLastError(cleanupErr)
-			agent.Fail(string(launchevents.ReasonInternalError))
+			agent.Fail(launchevents.ReasonInternalError, "", cleanupErr.Error())
 			_ = p.emitProcessEvent(ctx, guildID, agent.ID, "agent.process.failed", infraevents.SeverityError, "agent process tree survived launcher exit", nil, map[string]any{
 				"error":            cleanupErr.Error(),
 				"process_group_id": processGroupID,
@@ -495,17 +496,18 @@ func (p *ProcessSupervisor) monitorProcess(guildID string, agent *ManagedAgent, 
 
 	launchID := agent.GetLaunchID()
 	result, _ := readLaunchResult(agent.WorkDir, launchID)
-	if reason, terminal := terminalStartupFailure(result); terminal {
+	if startup, terminal := terminalStartupFailure(result); terminal {
+		reason := startup.Reason
 		// The runner found a failure no restart clears (a bad spec, a missing class or
 		// credential): stop here and report it, unless the agent already did.
 		agent.setLastError(fmt.Errorf("agent startup failed: %s", reason))
-		agent.Fail(string(reason))
+		agent.Fail(reason, startup.Cause, fmt.Sprintf("agent startup failed (%s)", reason))
 		removeLaunchFile(agent.LaunchFile)
 		_ = p.emitProcessEvent(ctx, guildID, agent.ID, "agent.process.failed", infraevents.SeverityError, "agent process failed during startup", nil, map[string]any{
 			"exit_code": exitCode,
 			"reason":    string(reason),
 		})
-		p.reporter().forLaunch(agent.Attempt, agent.Generation).failed(ctx, guildID, agent.ID, launchID, reason, fmt.Sprintf("agent startup failed (%s), exit code %s", reason, exitCode), !result.Reported, nil)
+		p.reporter().forLaunch(agent.Attempt, agent.Generation).failed(ctx, guildID, agent.ID, launchID, reason, startup.Cause, fmt.Sprintf("agent startup failed (%s), exit code %s", reason, exitCode), !result.Reported, nil)
 		return
 	}
 
@@ -525,13 +527,13 @@ func (p *ProcessSupervisor) monitorProcess(guildID string, agent *ManagedAgent, 
 
 	delay := ComputeBackoff(agent.RestartCount)
 	if delay == 0 {
-		agent.Fail(string(launchevents.ReasonCrashLoop))
+		agent.Fail(launchevents.ReasonCrashLoop, "", "agent kept exiting before it stayed up")
 		removeLaunchFile(agent.LaunchFile)
 		_ = p.emitProcessEvent(ctx, guildID, agent.ID, "agent.process.failed", infraevents.SeverityError, "agent process failed after retry exhaustion", &agent.RestartCount, map[string]any{
 			"exit_code": exitCode,
 		})
 		attempt := agent.RestartCount
-		p.reporter().forLaunch(agent.Attempt, agent.Generation).failed(ctx, guildID, agent.ID, launchID, launchevents.ReasonCrashLoop, fmt.Sprintf("agent exited %d times before it stayed up; last exit code %s", attempt-1, exitCode), true, &attempt)
+		p.reporter().forLaunch(agent.Attempt, agent.Generation).failed(ctx, guildID, agent.ID, launchID, launchevents.ReasonCrashLoop, "", fmt.Sprintf("agent exited %d times before it stayed up; last exit code %s", attempt-1, exitCode), true, &attempt)
 		return
 	}
 	if result != nil && result.Phase == string(launchevents.PhaseFailed) {
@@ -539,7 +541,7 @@ func (p *ProcessSupervisor) monitorProcess(guildID string, agent *ManagedAgent, 
 		if reason == "" {
 			reason = launchevents.ReasonAgentInitFailed
 		}
-		p.reporter().retrying(ctx, guildID, agent.ID, launchID, reason, fmt.Sprintf("agent startup failed (%s); restarting", reason), agent.RestartCount, delay)
+		p.reporter().retrying(ctx, guildID, agent.ID, launchID, reason, launchevents.ReadCauseOrNone(result.Cause), fmt.Sprintf("agent startup failed (%s); restarting", reason), agent.RestartCount, delay)
 	}
 
 	slog.Info("agent crashed, restarting", "agent_id", agent.ID, "delay", delay, "attempt", agent.RestartCount)
@@ -556,13 +558,13 @@ func (p *ProcessSupervisor) monitorProcess(guildID string, agent *ManagedAgent, 
 					return // stopped or fenced while it restarted; the stop owns the rest
 				}
 				slog.Error("failed to restart process-managed agent", "guild_id", guildID, "agent_id", agent.ID, "error", err)
-				agent.Fail(string(LaunchFailureReason(err, launchevents.ReasonExecFailed)))
+				agent.Fail(LaunchFailureReason(err, launchevents.ReasonExecFailed), LaunchFailureCause(err), err.Error())
 				removeLaunchFile(agent.LaunchFile)
 				_ = p.emitProcessEvent(ctx, guildID, agent.ID, "agent.process.failed", infraevents.SeverityError, "agent process failed during restart", &agent.RestartCount, map[string]any{
 					"error": err.Error(),
 				})
 				attempt := agent.RestartCount
-				p.reporter().forLaunch(agent.Attempt, agent.Generation).failed(ctx, guildID, agent.ID, launchID, LaunchFailureReason(err, launchevents.ReasonExecFailed), err.Error(), true, &attempt)
+				p.reporter().forLaunch(agent.Attempt, agent.Generation).failed(ctx, guildID, agent.ID, launchID, LaunchFailureReason(err, launchevents.ReasonExecFailed), LaunchFailureCause(err), err.Error(), true, &attempt)
 			}
 		}
 	case <-agent.stopCh:

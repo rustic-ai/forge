@@ -107,7 +107,7 @@ func TestProcessSupervisor_ListsAFailedLaunchWithItsReason(t *testing.T) {
 	sup := newFenceTestSupervisor(t, nil)
 	agent := NewManagedAgent("g1", "a1")
 	agent.LaunchID, agent.Generation = "L1", 2
-	agent.Fail("crash_loop")
+	agent.Fail("crash_loop", "", "")
 	sup.mu.Lock()
 	sup.agents[scopedAgentKey("g1", "a1")] = agent
 	sup.mu.Unlock()

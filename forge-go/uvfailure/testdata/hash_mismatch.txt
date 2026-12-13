@@ -1,0 +1,10 @@
+Using Python 3.13.15 environment at: <tmp>/venv
+Resolved 1 package in 2ms
+  × Failed to download `badhash==1.0`
+  ╰─▶ Hash mismatch for `badhash==1.0`
+
+      Expected:
+        sha256:0000000000000000000000000000000000000000000000000000000000000000
+
+      Computed:
+        sha256:374bb4fe1a39f88d9b64fd60181cde9bd7d7e6bcbac5c22a02da48bd9ccc9420

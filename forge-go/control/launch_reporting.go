@@ -9,11 +9,13 @@ import (
 	"sync"
 	"time"
 
+	"github.com/rustic-ai/forge/forge-go/agentlog"
 	"github.com/rustic-ai/forge/forge-go/helper/envvars"
 	"github.com/rustic-ai/forge/forge-go/launchevents"
 	"github.com/rustic-ai/forge/forge-go/nodestate"
 	"github.com/rustic-ai/forge/forge-go/protocol"
 	"github.com/rustic-ai/forge/forge-go/supervisor"
+	"github.com/rustic-ai/forge/forge-go/uvfailure"
 )
 
 // StatePreparing is the status of a launch whose dependencies or image are being prepared.
@@ -101,23 +103,31 @@ func (h *ControlQueueHandler) reportLaunchFailure(ctx context.Context, req *prot
 func (h *ControlQueueHandler) reportLaunchFailureNeeding(ctx context.Context, req *protocol.SpawnRequest, reason launchevents.Reason, cause error, needs []launchevents.CredentialNeed, infraMessage, legacyReason, responseError string) {
 	message := responseError
 	if cause != nil {
-		message = cause.Error()
+		message = failureMessage(cause)
 	}
-	terminal := failureIsTerminal(req, reason)
-	// Listed failed, with its reason, until the node receives its stop, so the leader learns the
-	// failure from the inventory too.
-	h.markFailed(req, string(reason))
+	launchCause := supervisor.LaunchFailureCause(cause)
+	h.logFailure(req, reason, message, cause)
+	terminal := failureIsTerminal(req, reason, launchCause)
+	cut := launchevents.CutMessage(message)
+	fingerprint := launchevents.Fingerprint(reason, launchCause, message)
+	// Listed failed, with its reason and cause, until the node receives its stop, so the leader
+	// learns the failure from the inventory too.
+	h.markFailed(req, failedLaunch{
+		reason: string(reason), cause: launchCause, terminal: terminal, message: cut, fingerprint: fingerprint,
+	})
 	if h.statusStore != nil {
 		status := h.launchStatus(req, "failed")
 		status.Reason = string(reason)
 		status.Terminal = terminal
-		status.Message = truncate(message, 500)
+		status.Message = cut
+		status.Cause = string(launchCause)
+		status.Fingerprint = fingerprint
 		status.MissingCredentials = needs
 		if _, err := h.statusStore.PutStatusGuarded(ctx, req.GuildID, req.AgentSpec.ID, status, supervisor.StatusTTL); err != nil {
 			slog.Warn("handleSpawn: failed to write failed status", "agent_id", req.AgentSpec.ID, "error", err)
 		}
 	}
-	event := launchevents.Failed(req.GuildID, req.AgentSpec.ID, req.LaunchID, reason, message)
+	event := launchevents.FailedWith(req.GuildID, req.AgentSpec.ID, req.LaunchID, reason, launchCause, message)
 	event.Terminal = terminal
 	event.MissingCredentials = needs
 	h.publishLaunchEvent(ctx, event)
@@ -136,15 +146,70 @@ func (h *ControlQueueHandler) reportLaunchFailureNeeding(ctx context.Context, re
 	}
 }
 
+// logAnswerTTL is how long a node's answer to a log request waits to be read.
+const logAnswerTTL = 10 * time.Second
+
+// handleLog answers a log request from this node's book, when it holds lines for the launch: a node
+// without them stays silent, since the asker waits on one reply per node it asked.
+func (h *ControlQueueHandler) handleLog(ctx context.Context, req *protocol.LogRequest) {
+	if req.RequestID == "" || req.GuildID == "" || req.AgentID == "" {
+		return
+	}
+	// The book is keyed by guild and agent, so only this guild's agent is reachable.
+	result, found := agentlog.Default.Lines(agentlog.Key{GuildID: req.GuildID, AgentID: req.AgentID, LaunchID: req.LaunchID}, req.Limit)
+	if !found {
+		return
+	}
+	lines := make([]protocol.LogLine, len(result.Lines))
+	for i, l := range result.Lines {
+		lines[i] = protocol.LogLine{At: l.At, Source: l.Source, Text: l.Text}
+	}
+	if err := h.responder.SendResponseFor(ctx, req.RequestID, &protocol.LogResponse{
+		RequestID: req.RequestID, NodeID: h.nodeID, LaunchID: result.LaunchID,
+		Lines: lines, Dropped: result.Dropped, Ended: result.Ended,
+	}, logAnswerTTL); err != nil {
+		slog.Warn("could not answer a log request", "request_id", req.RequestID, "error", err)
+	}
+}
+
+// logKeyOf names a spawn's launch in the node's book of lines.
+func logKeyOf(req *protocol.SpawnRequest) agentlog.Key {
+	return agentlog.Key{GuildID: req.GuildID, AgentID: req.AgentSpec.ID, LaunchID: req.LaunchID}
+}
+
+// logFailure writes a failure in the handler to the launch's lines, which then end: the message,
+// and for a failed install uv's whole output, since a failed install starts no process whose
+// output would say why. Each launch waiting on a preparation gets its outcome this way.
+func (h *ControlQueueHandler) logFailure(req *protocol.SpawnRequest, reason launchevents.Reason, message string, cause error) {
+	key := logKeyOf(req)
+	agentlog.Default.Append(key, agentlog.SourceForge, fmt.Sprintf("launch failed (%s): %s", reason, message))
+	var uvErr *uvfailure.Error
+	if errors.As(cause, &uvErr) && uvErr.Output != "" {
+		agentlog.Default.Append(key, agentlog.SourceForge, "uv's output:")
+		agentlog.Default.AppendText(key, agentlog.SourceForge, uvErr.Output)
+	}
+	agentlog.Default.End(key)
+}
+
 // failureIsTerminal reports whether a launch failure on this node ends the launch. A missing agent
 // class is this node's fact only when the scheduler placed the launch (an attempt is set): another
 // node may have the class, so the scheduler decides, and reports the launch terminal once no
 // untried node is left.
-func failureIsTerminal(req *protocol.SpawnRequest, reason launchevents.Reason) bool {
+func failureIsTerminal(req *protocol.SpawnRequest, reason launchevents.Reason, cause launchevents.Cause) bool {
 	if reason == launchevents.ReasonAgentClassNotFound && req.Attempt > 0 {
 		return false
 	}
-	return launchevents.IsTerminal(reason)
+	return launchevents.Verdict(reason, cause)
+}
+
+// failureMessage is the message a failure is reported with: the line naming the problem when the
+// error carries one (a uv failure), else the error's text.
+func failureMessage(err error) string {
+	var uvErr *uvfailure.Error
+	if errors.As(err, &uvErr) && uvErr.FailureLine(uvfailure.StagePackages) != "" {
+		return uvErr.FailureLine(uvfailure.StagePackages)
+	}
+	return err.Error()
 }
 
 // handleAlreadyManaged answers a spawn of an agent this node already runs. The same launch and
@@ -235,12 +300,45 @@ type preparationWatch struct {
 	once sync.Once
 	quit chan struct{}
 	done chan struct{}
+
+	mu      sync.Mutex
+	current string // the stage under way: launchevents.StagePackages or StageImage
+	stopped bool   // stop was called: no stage is published after it
+	publish func(string)
+}
+
+// enter publishes a preparing event as soon as a stage starts (launch-verdicts-and-agent-status.md,
+// "Stages"), and the watcher's later events carry it. Entering the stage under way does nothing.
+func (p *preparationWatch) enter(stage string) {
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	if p.stopped || p.current == stage {
+		p.mu.Unlock()
+		return
+	}
+	p.current = stage
+	publish := p.publish
+	p.mu.Unlock()
+	if publish != nil {
+		publish(stage)
+	}
+}
+
+func (p *preparationWatch) stage() string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.current
 }
 
 func (p *preparationWatch) stop() {
 	if p == nil {
 		return
 	}
+	p.mu.Lock()
+	p.stopped = true
+	p.mu.Unlock()
 	p.once.Do(func() {
 		close(p.quit)
 		<-p.done
@@ -252,6 +350,16 @@ func (h *ControlQueueHandler) watchPreparing(ctx context.Context, req *protocol.
 	watch := &preparationWatch{quit: make(chan struct{}), done: make(chan struct{})}
 	guildID, agentID, launchID := req.GuildID, req.AgentSpec.ID, req.LaunchID
 	started := time.Now()
+	preparingEvent := func(now time.Time, stage string) launchevents.Event {
+		event := launchevents.Progress(guildID, agentID, launchID, launchevents.PhasePreparing, preparingMessage(stage))
+		event.Detail["elapsed_seconds"] = int(now.Sub(started).Seconds())
+		if stage != "" {
+			s := stage
+			event.PreparingStage = &s
+		}
+		return event
+	}
+	watch.publish = func(stage string) { h.publishLaunchEvent(ctx, preparingEvent(time.Now(), stage)) }
 	go func() {
 		defer close(watch.done)
 		ticker := time.NewTicker(after)
@@ -269,15 +377,23 @@ func (h *ControlQueueHandler) watchPreparing(ctx context.Context, req *protocol.
 				h.markPreparing(req)
 				if lastEvent.IsZero() || now.Sub(lastEvent) >= eventEvery {
 					lastEvent = now
-					event := launchevents.Progress(guildID, agentID, launchID, launchevents.PhasePreparing,
-						"preparing the agent's dependencies")
-					event.Detail["elapsed_seconds"] = int(now.Sub(started).Seconds())
-					h.publishLaunchEvent(ctx, event)
+					h.publishLaunchEvent(ctx, preparingEvent(now, watch.stage()))
 				}
 			}
 		}
 	}()
 	return watch
+}
+
+// preparingMessage is the message of a preparing event in a stage.
+func preparingMessage(stage string) string {
+	switch stage {
+	case launchevents.StagePackages:
+		return "installing the agent's packages"
+	case launchevents.StageImage:
+		return "downloading the agent's image"
+	}
+	return "preparing the agent's dependencies"
 }
 
 func (h *ControlQueueHandler) preparingTimings() (after, eventEvery time.Duration) {
@@ -289,13 +405,6 @@ func (h *ControlQueueHandler) preparingTimings() (after, eventEvery time.Duratio
 		eventEvery = h.preparingEventEvery
 	}
 	return
-}
-
-func truncate(s string, n int) string {
-	if len(s) <= n {
-		return s
-	}
-	return s[:n]
 }
 
 // asAlreadyManaged recognizes a supervisor's refusal of a launch of an agent it already runs,

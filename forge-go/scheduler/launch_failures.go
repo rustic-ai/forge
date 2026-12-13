@@ -72,25 +72,65 @@ func (r *Reconciler) applyFailedStatus(ctx context.Context, p AgentPlacement, st
 	if message == "" {
 		message = fmt.Sprintf("agent launch failed on node %s (%s)", status.NodeID, reason)
 	}
-	if reason == launchevents.ReasonAgentClassNotFound {
-		// One node lacking the class says nothing of the others in a mixed cluster: try a node
-		// this launch has not been on. Only when none is left is the failure terminal.
-		if r.placeOnUntriedNode(ctx, p, status, message) {
-			return true
-		}
-		r.failLaunch(ctx, p, reason, message)
-		return true
-	}
-	if status.Terminal {
-		r.failLaunch(ctx, p, reason, message, status.MissingCredentials...)
-		return true
+	f := launchFailure{
+		Reason: reason, Cause: launchevents.ReadCause(status.Cause), Message: message, Fingerprint: status.Fingerprint,
 	}
 	from := p.DispatchedAt
 	if from.IsZero() {
 		from = time.Now()
 	}
-	r.retryOrFailFrom(ctx, p, reason, message, from)
+	r.applyObservedFailure(ctx, p, f, status.Terminal, status.NodeID, from, status.MissingCredentials...)
 	return true
+}
+
+// applyObservedFailure acts on a failure a node observed, from its status or its record, by one
+// rule (launch-verdicts-and-agent-status.md, "Failure verdicts"): agent_class_not_found tries a node
+// the launch hasn't been on; a failure whose verdict is final ends the launch; an unclassified
+// failure that repeats the last observed one unchanged ends it too; any other is retried.
+func (r *Reconciler) applyObservedFailure(ctx context.Context, p AgentPlacement, f launchFailure, nodeTerminal bool, nodeID string, from time.Time, needs ...launchevents.CredentialNeed) {
+	if f.Reason == launchevents.ReasonAgentClassNotFound {
+		// One node lacking the class says nothing of the others in a mixed cluster: try a node
+		// this launch has not been on. Only when none is left is the failure terminal.
+		if r.placeOnUntriedNode(ctx, p, nodeID, f.Message) {
+			return
+		}
+		r.failLaunchWith(ctx, p, f, needs...)
+		return
+	}
+	if failureVerdict(f, nodeTerminal) {
+		r.failLaunchWith(ctx, p, f, needs...)
+		return
+	}
+	if repeatsLastFailure(p, f) {
+		slog.Default().Info("The launch failed the same way twice: ending it",
+			"guild", p.GuildID, "agent", p.AgentID, "launch_id", p.LaunchID, "reason", f.Reason, "cause", f.Cause)
+		r.failLaunchWith(ctx, p, f, needs...)
+		return
+	}
+	r.retryOrFailWith(ctx, p, f, from)
+}
+
+// failureVerdict is whether an observed failure ends its launch: its cause decides when its node
+// classified it; otherwise the node's verdict, or the reason's for a node that gave none.
+func failureVerdict(f launchFailure, nodeTerminal bool) bool {
+	if f.Cause != "" && f.Cause != launchevents.CauseUnknown {
+		return launchevents.Verdict(f.Reason, f.Cause)
+	}
+	return nodeTerminal || launchevents.IsTerminal(f.Reason)
+}
+
+// repeatsLastFailure is the repeated-failure rule: an observed failure with no cause, or an unknown
+// one, that has the same fingerprint as the launch's last observed failure. Classified temporary
+// causes keep their retries (repeating is what an outage does), and a failure without a
+// fingerprint (from a node that doesn't classify) is never judged by it.
+func repeatsLastFailure(p AgentPlacement, f launchFailure) bool {
+	if f.Fingerprint == "" || p.LastFailure == "" || launchevents.IsSilence(f.Reason) {
+		return false
+	}
+	if f.Cause != "" && f.Cause != launchevents.CauseUnknown {
+		return false
+	}
+	return p.LastFailure == f.Fingerprint
 }
 
 // backoff is the least time between the start of attempt n and the start of attempt n+1.
@@ -118,6 +158,12 @@ func (r *Reconciler) retryOrFail(ctx context.Context, p AgentPlacement, reason l
 	r.retryOrFailFrom(ctx, p, reason, message, from)
 }
 
+// retryOrFailFrom retries or ends a launch after a failure the leader inferred (silence, a node
+// gone), which has no cause.
+func (r *Reconciler) retryOrFailFrom(ctx context.Context, p AgentPlacement, reason launchevents.Reason, message string, from time.Time) {
+	r.retryOrFailWith(ctx, p, silenceFailure(reason, message), from)
+}
+
 // retryOrFailFrom schedules the next attempt of a launch no earlier than the backoff after from,
 // or, when the attempt budget is spent, ends the launch with the last reason as terminal.
 //
@@ -125,19 +171,24 @@ func (r *Reconciler) retryOrFail(ctx context.Context, p AgentPlacement, reason l
 // answered with a resend: the same launch and generation, to the placement's node only, which
 // answers it as already running if it holds it. Any other failure is observed and is answered
 // with a re-placement: a new generation, on any node.
-func (r *Reconciler) retryOrFailFrom(ctx context.Context, p AgentPlacement, reason launchevents.Reason, message string, from time.Time) {
+func (r *Reconciler) retryOrFailWith(ctx context.Context, p AgentPlacement, f launchFailure, from time.Time) {
 	if r.endedByStop(ctx, p) {
 		return
 	}
+	reason, message := f.Reason, f.Message
 	if p.Attempts >= r.config.MaxAttempts {
 		// The final failure names the last observed reason among the attempts, if there is one,
 		// so a launch that was ever observed to fail stays failed.
 		if isSilence(reason) && p.LastObservedReason != "" {
-			reason = launchevents.Reason(p.LastObservedReason)
+			f.Reason = launchevents.Reason(p.LastObservedReason)
+			if f.Cause == "" {
+				f.Cause = launchevents.ReadCause(p.LastCause)
+			}
 		}
 		slog.Default().Error("Agent launch exceeded max attempts, marking failed",
-			"guild", p.GuildID, "agent", p.AgentID, "launch_id", p.LaunchID, "attempts", p.Attempts, "reason", reason)
-		r.failLaunch(ctx, p, reason, fmt.Sprintf("%s (gave up after %d attempts)", message, p.Attempts))
+			"guild", p.GuildID, "agent", p.AgentID, "launch_id", p.LaunchID, "attempts", p.Attempts, "reason", f.Reason)
+		f.Message = fmt.Sprintf("%s (gave up after %d attempts)", message, p.Attempts)
+		r.failLaunchWith(ctx, p, f)
 		return
 	}
 
@@ -149,16 +200,16 @@ func (r *Reconciler) retryOrFailFrom(ctx context.Context, p AgentPlacement, reas
 
 	// A lost node is silence, but the launch can't be resent to it: it is re-placed.
 	if !isSilence(reason) || reason == launchevents.ReasonNodeLost {
-		if r.replace(ctx, p, nil, retryAt, reason, message) {
-			r.publishRetrying(ctx, p, reason, message, retryAt)
+		if r.replace(ctx, p, nil, retryAt, f) {
+			r.publishRetrying(ctx, p, f, retryAt)
 		}
 		return
 	}
-	if !r.placementMap.MarkRetryWait(p.GuildID, p.AgentID, p.LaunchID, retryAt, string(reason), message) {
+	if !r.placementMap.MarkRetryWait(p.GuildID, p.AgentID, p.LaunchID, retryAt, f) {
 		return
 	}
 	// Effects follow their write: the event goes out once the backoff is recorded.
-	r.publishRetrying(ctx, p, reason, message, retryAt)
+	r.publishRetrying(ctx, p, f, retryAt)
 	slog.Default().Info("Agent launch attempt went unanswered, resending after backoff",
 		"guild", p.GuildID, "agent", p.AgentID, "launch_id", p.LaunchID, "generation", p.Generation,
 		"attempt", p.Attempts, "reason", reason, "retry_at", retryAt)
@@ -176,15 +227,15 @@ func isSilence(reason launchevents.Reason) bool { return launchevents.IsSilence(
 // same write; the reconciler places it once retryAt has passed, on a node not in tried (nil keeps
 // the placement's). The acted-on failure of the old generation is cleared. It reports whether the
 // placement was replaced.
-func (r *Reconciler) replace(ctx context.Context, p AgentPlacement, tried []string, retryAt time.Time, reason launchevents.Reason, message string) bool {
-	entry, ok := r.placementMap.Replace(p.GuildID, p.AgentID, p.LaunchID, tried, retryAt, string(reason), message)
+func (r *Reconciler) replace(ctx context.Context, p AgentPlacement, tried []string, retryAt time.Time, f launchFailure) bool {
+	entry, ok := r.placementMap.Replace(p.GuildID, p.AgentID, p.LaunchID, tried, retryAt, f)
 	if !ok {
 		return false
 	}
 	r.clearFailedStatus(ctx, p)
 	slog.Default().Info("Placing the launch again with a new generation",
 		"guild", p.GuildID, "agent", p.AgentID, "launch_id", p.LaunchID, "generation", entry.Generation,
-		"previous_generation", p.Generation, "reason", reason, "retry_at", retryAt)
+		"previous_generation", p.Generation, "reason", f.Reason, "cause", f.Cause, "retry_at", retryAt)
 	return true
 }
 
@@ -212,7 +263,9 @@ func (r *Reconciler) resendOrReplace(ctx context.Context, p AgentPlacement) {
 		}
 	}
 	if _, known := r.latestRecord(p.NodeID); p.NodeID == "" || !known || !r.registry.IsRegistered(p.NodeID) {
-		r.replace(ctx, p, nil, time.Now(), launchevents.Reason(p.LastReason), p.LastMessage)
+		r.replace(ctx, p, nil, time.Now(), launchFailure{
+			Reason: launchevents.Reason(p.LastReason), Cause: launchevents.ReadCause(p.LastCause), Message: p.LastMessage,
+		})
 		return
 	}
 	// A resend after silence keeps the launch and its generation, and counts an attempt; a push
@@ -239,11 +292,16 @@ func (r *Reconciler) clearFailedStatus(ctx context.Context, p AgentPlacement) {
 // failLaunch ends one launch: the placement is marked failed and, once per launch, a terminal
 // AgentLaunchEvent(failed) is published. A failed guild manager also puts its guild in error.
 func (r *Reconciler) failLaunch(ctx context.Context, p AgentPlacement, reason launchevents.Reason, message string, needs ...launchevents.CredentialNeed) {
-	entry, changed := r.placementMap.FailLaunch(p.GuildID, p.AgentID, p.LaunchID, string(reason), message)
+	r.failLaunchWith(ctx, p, silenceFailure(reason, message), needs...)
+}
+
+// failLaunchWith ends one launch with a failure, keeping its cause on the placement and the event.
+func (r *Reconciler) failLaunchWith(ctx context.Context, p AgentPlacement, f launchFailure, needs ...launchevents.CredentialNeed) {
+	entry, changed := r.placementMap.FailLaunch(p.GuildID, p.AgentID, p.LaunchID, f)
 	if !changed {
 		return
 	}
-	event := launchevents.Failed(entry.GuildID, entry.AgentID, entry.LaunchID, reason, message)
+	event := launchevents.FailedWith(entry.GuildID, entry.AgentID, entry.LaunchID, f.Reason, f.Cause, f.Message)
 	event.Terminal = true
 	event.MissingCredentials = needs
 	attempt, maxAttempts := entry.Attempts, r.config.MaxAttempts
@@ -309,13 +367,13 @@ func (r *Reconciler) reportManagerFailure(ctx context.Context, p AgentPlacement,
 // new generation, on a healthy node it has not been placed on yet, publishing a non-terminal
 // retrying event once that write commits. It returns false, having done nothing, when no such node
 // is left.
-func (r *Reconciler) placeOnUntriedNode(ctx context.Context, p AgentPlacement, status *supervisor.AgentStatusJSON, message string) bool {
+func (r *Reconciler) placeOnUntriedNode(ctx context.Context, p AgentPlacement, failedNodeID string, message string) bool {
 	var req protocol.SpawnRequest
 	if len(p.Payload) == 0 || json.Unmarshal(p.Payload, &req) != nil {
 		return false
 	}
 	tried := append([]string(nil), p.TriedNodes...)
-	for _, nodeID := range []string{p.NodeID, status.NodeID} {
+	for _, nodeID := range []string{p.NodeID, failedNodeID} {
 		if nodeID != "" && !slices.Contains(tried, nodeID) {
 			tried = append(tried, nodeID)
 		}
@@ -324,15 +382,16 @@ func (r *Reconciler) placeOnUntriedNode(ctx context.Context, p AgentPlacement, s
 	if err != nil {
 		return false
 	}
-	if !r.replace(ctx, p, tried, time.Now(), launchevents.ReasonAgentClassNotFound, message) {
+	classMissing := launchFailure{Reason: launchevents.ReasonAgentClassNotFound, Message: message}
+	if !r.replace(ctx, p, tried, time.Now(), classMissing) {
 		return false
 	}
 	// The failure is acted on: it must not be read as the next node's.
 	r.clearStatusOfLaunch(ctx, p)
 	slog.Default().Info("Agent class missing on its node, placing the launch on another node",
 		"guild", p.GuildID, "agent", p.AgentID, "launch_id", p.LaunchID, "tried", tried, "node", nodeID)
-	r.publishRetrying(ctx, p, launchevents.ReasonAgentClassNotFound,
-		fmt.Sprintf("%s; trying node %s", message, nodeID), time.Now())
+	classMissing.Message = fmt.Sprintf("%s; trying node %s", message, nodeID)
+	r.publishRetrying(ctx, p, classMissing, time.Now())
 	if err := r.DispatchAccepted(ctx, p.GuildID, p.AgentID); err != nil {
 		slog.Default().Warn("Launch on another node deferred", "guild", p.GuildID, "agent", p.AgentID, "error", err)
 	}
@@ -351,13 +410,21 @@ func (r *Reconciler) clearStatusOfLaunch(ctx context.Context, p AgentPlacement) 
 	_, _ = r.statusStore.DeleteStatusGuarded(ctx, p.GuildID, p.AgentID, p.LaunchID, status.Generation)
 }
 
-func (r *Reconciler) publishRetrying(ctx context.Context, p AgentPlacement, reason launchevents.Reason, message string, retryAt time.Time) {
+func (r *Reconciler) publishRetrying(ctx context.Context, p AgentPlacement, f launchFailure, retryAt time.Time) {
 	if r.publisher == nil || p.LaunchID == "" {
 		return
 	}
-	event := launchevents.Progress(p.GuildID, p.AgentID, p.LaunchID, launchevents.PhaseRetrying, message)
-	reasonCopy := reason
+	event := launchevents.Progress(p.GuildID, p.AgentID, p.LaunchID, launchevents.PhaseRetrying, f.Message)
+	reasonCopy := f.Reason
 	event.Reason = &reasonCopy
+	event.Cause = launchevents.CausePtr(f.Cause)
+	// The receiver times the retry by its own clock (launch-verdicts-and-agent-status.md, "Times
+	// in the view").
+	retryIn := time.Until(retryAt).Seconds()
+	if retryIn < 0 {
+		retryIn = 0
+	}
+	event.RetryInS = &retryIn
 	attempt, maxAttempts := p.Attempts, r.config.MaxAttempts
 	next := retryAt.UTC().Format(launchTimeLayout)
 	event.Attempt = &attempt

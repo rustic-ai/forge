@@ -25,6 +25,11 @@ type AgentStatusJSON struct {
 	Reason   string `json:"reason,omitempty"`
 	Terminal bool   `json:"terminal,omitempty"`
 	Message  string `json:"message,omitempty"`
+	// Cause says what went wrong, when the node classified the failure; Terminal is then its
+	// verdict. Fingerprint identifies the failure for the repeated-failure rule
+	// (launchevents.Fingerprint); a node that doesn't classify writes neither.
+	Cause       string `json:"cause,omitempty"`
+	Fingerprint string `json:"fingerprint,omitempty"`
 	// MissingCredentials names the credentials a credential_missing failure could not find.
 	MissingCredentials []launchevents.CredentialNeed `json:"missing_credentials,omitempty"`
 }

@@ -116,18 +116,23 @@ def write_launch_result(
     phase: str,
     reason: Optional[str] = None,
     reported: bool = False,
+    cause: Optional[str] = None,
 ) -> None:
     """Tell the supervisor how this launch ended, in ``.forge/launch-result-<launch_id>.json``.
 
     A terminal startup failure stops the supervisor's restarts; ``reported`` says whether the
     agent published the failure itself, so the supervisor publishes it only if it did not.
+    ``cause`` says what went wrong; the supervisor takes the verdict from it when it is set.
     """
     if not launch_id:
         return
     try:
         directory = Path(LAUNCH_RESULT_DIR)
         directory.mkdir(mode=0o700, exist_ok=True)
-        payload = json.dumps({"phase": phase, "reason": reason, "reported": reported})
+        result = {"phase": phase, "reason": reason, "reported": reported}
+        if cause:
+            result["cause"] = cause
+        payload = json.dumps(result)
         fd, tmp = tempfile.mkstemp(dir=directory, prefix=".launch-result-")
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             handle.write(payload)
@@ -272,11 +277,14 @@ def main():
     except Exception as e:
         logger.critical(f"Forge Agent Runner crashed: {e}", exc_info=True)
         if wrapper is not None and wrapper.launch_failure_reason is not None:
+            # An older core has no cause; the supervisor then decides from the reason.
+            cause = getattr(wrapper, "launch_failure_cause", None)
             write_launch_result(
                 launch_id,
                 "failed",
                 wrapper.launch_failure_reason.value,
                 wrapper.launch_failure_reported,
+                cause=cause.value if cause is not None else None,
             )
         elif wrapper is None:
             # The launch config itself is unusable: no restart will fix it.

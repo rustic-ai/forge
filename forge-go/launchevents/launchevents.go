@@ -164,19 +164,24 @@ type CredentialNeed struct {
 
 // Event is AgentLaunchEvent.
 type Event struct {
-	GuildID     string         `json:"guild_id"`
-	AgentID     string         `json:"agent_id"`
-	LaunchID    string         `json:"launch_id"`
-	Phase       Phase          `json:"phase"`
-	Reason      *Reason        `json:"reason"`
-	Terminal    bool           `json:"terminal"`
-	Message     string         `json:"message"`
-	Attempt     *int           `json:"attempt"`
-	MaxAttempts *int           `json:"max_attempts"`
-	NextRetryAt *string        `json:"next_retry_at"`
-	Detail      map[string]any `json:"detail"`
-	At          string         `json:"at"`
-	Source      string         `json:"source"`
+	GuildID     string  `json:"guild_id"`
+	AgentID     string  `json:"agent_id"`
+	LaunchID    string  `json:"launch_id"`
+	Phase       Phase   `json:"phase"`
+	Reason      *Reason `json:"reason"`
+	Cause       *Cause  `json:"cause,omitempty"`
+	Terminal    bool    `json:"terminal"`
+	Message     string  `json:"message"`
+	Attempt     *int    `json:"attempt"`
+	MaxAttempts *int    `json:"max_attempts"`
+	NextRetryAt *string `json:"next_retry_at"`
+	// RetryInS is how long until the retry, so a receiver times it by its own clock.
+	RetryInS *float64 `json:"retry_in_s,omitempty"`
+	// PreparingStage says what a preparing launch is doing: StagePackages or StageImage.
+	PreparingStage *string        `json:"preparing_stage,omitempty"`
+	Detail         map[string]any `json:"detail"`
+	At             string         `json:"at"`
+	Source         string         `json:"source"`
 
 	MissingCredentials []CredentialNeed `json:"missing_credentials,omitempty"`
 }
@@ -185,6 +190,7 @@ type Event struct {
 type Failure struct {
 	LaunchID    string  `json:"launch_id"`
 	Reason      Reason  `json:"reason"`
+	Cause       *Cause  `json:"cause,omitempty"`
 	Terminal    bool    `json:"terminal"`
 	Lifecycle   string  `json:"lifecycle"`
 	Message     string  `json:"message"`
@@ -208,7 +214,7 @@ func FailureFrom(event Event) Failure {
 		lifecycle = "crashed"
 	}
 	return Failure{
-		LaunchID: event.LaunchID, Reason: reason, Terminal: event.Terminal, Lifecycle: lifecycle,
+		LaunchID: event.LaunchID, Reason: reason, Cause: event.Cause, Terminal: event.Terminal, Lifecycle: lifecycle,
 		Message: event.Message, Attempt: event.Attempt, MaxAttempts: event.MaxAttempts,
 		NextRetryAt: event.NextRetryAt, At: event.At, Source: event.Source,
 		MissingCredentials: event.MissingCredentials,
@@ -217,31 +223,51 @@ func FailureFrom(event Event) Failure {
 
 // Failed builds a failure event; terminal follows the reason unless forced.
 func Failed(guildID, agentID, launchID string, reason Reason, message string) Event {
+	return FailedWith(guildID, agentID, launchID, reason, "", message)
+}
+
+// FailedWith builds a failure event with its cause; terminal is the Verdict.
+func FailedWith(guildID, agentID, launchID string, reason Reason, cause Cause, message string) Event {
 	r := reason
 	return Event{
 		GuildID: guildID, AgentID: agentID, LaunchID: launchID, Phase: PhaseFailed,
-		Reason: &r, Terminal: IsTerminal(reason), Message: truncate(message, 500),
+		Reason: &r, Cause: CausePtr(cause), Terminal: Verdict(reason, cause), Message: CutMessage(message),
 		Detail: map[string]any{}, At: Now(), Source: Source,
 	}
 }
+
+// CausePtr is cause as an optional field: nil for no cause.
+func CausePtr(cause Cause) *Cause {
+	if cause == "" {
+		return nil
+	}
+	c := cause
+	return &c
+}
+
+// Preparing stages (PreparingStage).
+const (
+	StagePackages = "packages"
+	StageImage    = "image"
+)
+
+// Scope of a retrying event published by a node restarting a crashed process: its attempts count
+// the node's restarts, not the launch's.
+const (
+	DetailScope      = "scope"
+	ScopeNodeRestart = "node_restart"
+)
 
 // Progress builds a non-failure event (preparing, started, ready).
 func Progress(guildID, agentID, launchID string, phase Phase, message string) Event {
 	return Event{
 		GuildID: guildID, AgentID: agentID, LaunchID: launchID, Phase: phase,
-		Message: truncate(message, 500), Detail: map[string]any{}, At: Now(), Source: Source,
+		Message: CutMessage(message), Detail: map[string]any{}, At: Now(), Source: Source,
 	}
 }
 
 // Now formats the current time the way core's models serialize datetimes (isoformat, UTC).
 func Now() string { return time.Now().UTC().Format("2006-01-02T15:04:05.000000+00:00") }
-
-func truncate(s string, n int) string {
-	if len(s) <= n {
-		return s
-	}
-	return s[:n]
-}
 
 // HeartbeatStatus is HeartbeatStatus.
 type HeartbeatStatus string
@@ -269,6 +295,8 @@ type HealthReport struct {
 	Agents      map[string]Heartbeat `json:"agents"`
 	UserAgents  []string             `json:"user_agents"`
 	GuildHealth HeartbeatStatus      `json:"guild_health"`
+	// GeneratedAt is when the report was built, by its builder's clock.
+	GeneratedAt string `json:"generated_at,omitempty"`
 }
 
 // RetryRequest is RetryAgentLaunchRequest.
@@ -340,6 +368,9 @@ func (p *Publisher) Publish(ctx context.Context, event Event) error {
 func (p *Publisher) PublishHealthReport(ctx context.Context, guildID, senderID string, report HealthReport) error {
 	if report.UserAgents == nil {
 		report.UserAgents = []string{}
+	}
+	if report.GeneratedAt == "" {
+		report.GeneratedAt = Now()
 	}
 	return p.send(ctx, guildID, GuildStatusTopic, senderID, HealthReportFormat, report, protocol.PriorityNormal)
 }

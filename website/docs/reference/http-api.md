@@ -16,10 +16,24 @@ With several server replicas, only the one holding the leader lease decides plac
 | POST | `/api/guilds/{id}/upgrade` |
 | POST | `/api/guilds/{id}/upgrades/{upgrade_id}/apply` |
 | DELETE | `/api/guilds/{id}/upgrades/{upgrade_id}` |
+| POST | `/catalog/blueprints/{id}/guilds/preflight` |
+| POST | `/catalog/launch-preflights/{id}/requirements/{requirement_id}/secret` |
+| POST | `/catalog/launch-preflights/{id}/requirements/{requirement_id}/oauth` |
 | POST | `/catalog/blueprints/{id}/guilds/preparations` |
 | GET, DELETE | `/catalog/launch-preparations/{id}` |
+| POST | `/catalog/blueprints/{id}/guilds` |
+| POST | `/oauth/organizations/{org_id}/providers/{provider_id}/authorize` |
+| GET | `/oauth/callback` |
 
-A follower answers `503 Service Unavailable` with `Retry-After: 5` instead when no replica holds a live lease, when the leader cannot be reached, or when the request was already forwarded once (it carries `X-Forge-Forwarded-By-Follower`). A single server takes the lease at start and serves them itself.
+The same routes under `/rustic`, where the contract is also mounted, are forwarded too. Launch preflights, launch preparations and pending OAuth flows live in the leader's memory, which is why the routes that use them go to the leader.
+
+A follower answers `503 Service Unavailable` with `Retry-After: 5` instead when no replica holds a live lease, when the leader cannot be reached, or when the request was already forwarded once (it carries `X-Forge-Forwarded-By-Follower`). A single server takes the lease at start and serves them itself. A forwarded launch answered `503` may still have created the guild before the leader went away: look the guild up by the `guild_id` you chose before launching again.
+
+### Launch preparation failures
+
+`GET /catalog/launch-preparations/{id}` keeps `status` at `preparing` while failed units are recorded and the others continue, and turns `failed` once the run ends with any unit failed. Every failed unit (Python on a node, or an agent environment with the agents that share it) is listed in `error.units`, with its `reason`, `cause`, `terminal`, `message` and, once the status is `failed`, `lines`, the tail of uv's output scrubbed of secrets. `error.message` is the first failed unit's message and `error.terminal` is true when every failed unit's cause is final. Temporary causes are retried on the launch schedule; while a unit waits, `retrying` gives the attempt and `retry_in_s`, counted from `generated_at`. The response answers only the user and organization that created the preparation (`X-Forge-Effective-User`, `X-Forge-Effective-Org`), and is capped at 512 KB.
+
+A `503` from creating or reading a preparation is either forwarding's, with `Retry-After`, or, when creating, a preparation that couldn't be set up (no capable node), whose body is a failed preparation and which has no `Retry-After`.
 
 ## Guild routes
 
@@ -31,6 +45,21 @@ Guild routes persist a `protocol.GuildSpec`, bootstrap the store rows, and enque
 | GET | `/api/guilds/{id}` | `HandleGetGuild` | 200 / 404 | Returns the persisted guild spec plus `status` |
 | POST | `/api/guilds/{id}/relaunch` | `HandleRelaunchGuild` | 200 / 400 / 404 | Re-enqueues the GMA if the manager agent isn't already running; replies `{"is_relaunching": <bool>}` |
 | POST | `/manager/guilds/ensure` | `HandleManagerEnsureGuild` | 200 | One of several `/manager/*` metastore round-trips from the Python `GuildManagerAgent` |
+
+### GET /api/guilds/{guild_id}/agents/{agent_id}/log
+
+One agent's recent lines: its stdout and stderr, and the node's own lines about its launch (source `forge`), oldest first. Any replica answers (`api/agent_log.go`). It asks only the nodes that may hold them: the nodes of the launch's attempts on its placement row, else the nodes whose record lists the launch, else every node with a live record. Each node gets a `log` request on its control queue with a reply id of its own, and the replica waits up to 3 s. A node keeps the last 500 lines of each launch for an hour after the launch ends, and removes the launch's secret values and secret-like strings from each line before keeping it. A node whose record lacks the `agent_log` capability isn't asked.
+
+| Query | Default | Notes |
+|---|---|---|
+| `launch_id` | the agent's current launch | an earlier launch's lines while a node still keeps them |
+| `limit` | 200 | at most 500 |
+
+The response is `{launch_id, lines: [{at, source, text, node_id}], dropped, reason}`. With no lines, `reason` says why: `no_launch` (the agent has none yet), `node_gone` (no node of the launch holds a lease), `not_retained` (no node still keeps them) or `not_supported` (its nodes predate the endpoint).
+
+The guild's creator may read any agent's lines, and so may a user whose own agent (`upa-{user}`) is in the guild. A user agent's lines go only to that user. Others get `403`; an agent that isn't in the guild gets `404`.
+
+`GET /capabilities` names, besides the capabilities, this Forge's `forge_version` and each live node's `forge_version` and `uv_version`, for issue reports.
 
 ### POST /api/guilds
 
@@ -257,6 +286,8 @@ WebSockets are Forge's real-time client edge, split into two socket kinds per gu
 |---|---|---|
 | usercomms | `GET /ws/guilds/:id/usercomms/:user_id/:user_name` | `GET /rustic/ws/:ws_id/usercomms` |
 | syscomms | `GET /ws/guilds/:id/syscomms/:user_id` | `GET /rustic/ws/:ws_id/syscomms` |
+
+The canonical `usercomms` route refuses (`403`) a `user_id` that isn't the authenticated caller: the socket starts that user's own agent, whose traffic is that user's alone. A request with no caller identity at all is let through as before.
 
 The proxy-compat routes require a bootstrap session: `GET /rustic/guilds/:guild_id/ws?user=<name>` returns `{"wsId": "..."}`, a short-lived (30-minute) mapping from `ws_id` to `guildID`/`userID`/`user`. The `usercomms`/`syscomms` proxy routes then dereference that `ws_id`.
 

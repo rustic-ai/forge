@@ -3,6 +3,7 @@ package store
 import (
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"gorm.io/gorm"
@@ -29,7 +30,13 @@ type PlacementRow struct {
 	// LastObserved is the last observed (not silence) failure reason among the attempts, which a
 	// final failure names.
 	LastObserved string `gorm:"size:64"`
-	TriedNodes   string `gorm:"type:text"` // comma-separated
+	// LastCause is the last failed attempt's cause; LastFailure the fingerprint of the last observed
+	// failure, which the repeated-failure rule compares.
+	LastCause   string `gorm:"size:64"`
+	LastFailure string `gorm:"type:text"`
+	TriedNodes  string `gorm:"type:text"` // comma-separated
+	// AttemptNodes are the nodes the launch's attempts were sent to, oldest first, comma-separated.
+	AttemptNodes string `gorm:"type:text"`
 	Payload      []byte
 	AcceptedAt   time.Time
 	DispatchedAt time.Time
@@ -66,6 +73,9 @@ type PlacementStore interface {
 	DeleteAllPlacements(token int64) error
 	// ListPlacements reads every placement row.
 	ListPlacements() ([]PlacementRow, error)
+	// GetPlacement reads one agent's placement row: of the launch named, or without one the live
+	// row, else the newest. Reserved rows aren't placements of a launch and are never returned.
+	GetPlacement(guildID, agentID, launchID string) (PlacementRow, bool, error)
 	// SaveReservation writes a reserved row (no launch) expiring ttl from the database's now, and
 	// returns that expiry.
 	SaveReservation(token int64, row PlacementRow, ttl time.Duration) (time.Time, error)
@@ -187,6 +197,26 @@ func (s *gormStore) DeleteAllPlacements(token int64) error {
 	return s.fenced(token, func(tx *gorm.DB) error {
 		return tx.Session(&gorm.Session{AllowGlobalUpdate: true}).Delete(&PlacementRow{}).Error
 	})
+}
+
+func (s *gormStore) GetPlacement(guildID, agentID, launchID string) (PlacementRow, bool, error) {
+	q := s.db.Where("guild_id = ? AND agent_id = ? AND state <> ?", guildID, agentID, PlacementReserved)
+	if launchID != "" {
+		q = q.Where("launch_id = ?", launchID)
+	}
+	var rows []PlacementRow
+	if err := q.Order("updated_at DESC").Find(&rows).Error; err != nil {
+		return PlacementRow{}, false, err
+	}
+	if len(rows) == 0 {
+		return PlacementRow{}, false, nil
+	}
+	for _, row := range rows {
+		if strings.Contains(livePlacementStates, "'"+row.State+"'") {
+			return row, true, nil
+		}
+	}
+	return rows[0], true, nil
 }
 
 func (s *gormStore) ListPlacements() ([]PlacementRow, error) {

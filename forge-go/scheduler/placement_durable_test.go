@@ -90,7 +90,7 @@ func TestDurablePlacements_EveryChangeIsWrittenUnderTheToken(t *testing.T) {
 	assert.Equal(t, int64(1), d.rows["g1:a1"].NodeEpoch)
 	require.NoError(t, pm.MarkRunningOn("g1", "a1", "L1", "inc-n1", 1))
 	assert.Equal(t, "running", d.rows["g1:a1"].State)
-	_, ok := pm.Replace("g1", "a1", "L1", nil, time.Now(), "exec_failed", "")
+	_, ok := pm.Replace("g1", "a1", "L1", nil, time.Now(), launchFailure{Reason: "exec_failed"})
 	require.True(t, ok)
 	assert.Equal(t, int64(2), d.rows["g1:a1"].Generation, "a re-placement mints in its row's write")
 	require.NoError(t, pm.Remove("g1", "a1"))
@@ -108,13 +108,13 @@ func TestDurablePlacements_ARefusedWriteLeavesTheMap(t *testing.T) {
 
 	_, err := pm.MarkDispatched("g1", "a1", "L1", p.Generation, "n1", protocol.CommandStamp{}, true, SpawnAccepted)
 	assert.True(t, errors.Is(err, store.ErrNotLeader))
-	_, replaced := pm.Replace("g1", "a1", "L1", nil, time.Now(), "exec_failed", "")
+	_, replaced := pm.Replace("g1", "a1", "L1", nil, time.Now(), launchFailure{Reason: "exec_failed"})
 	assert.False(t, replaced)
 	assert.Equal(t, int64(1), d.generations["g1:a1"], "a refused re-placement mints nothing")
 	entry, ok := pm.Find("g1", "a1")
 	require.True(t, ok)
 	assert.Equal(t, SpawnAccepted, entry.State, "the refused dispatch is not in the map")
-	_, failed := pm.FailLaunch("g1", "a1", "L1", "x", "y")
+	_, failed := pm.FailLaunch("g1", "a1", "L1", launchFailure{Reason: "x", Message: "y"})
 	assert.False(t, failed)
 	assert.Error(t, pm.Remove("g1", "a1"))
 	_, ok = pm.Find("g1", "a1")
@@ -220,3 +220,28 @@ func TestDurablePlacements_LoadKeepsTombstones(t *testing.T) {
 }
 
 func noBackoff(int) time.Duration { return 0 }
+
+// A new leader deletes the reserved rows of preparations it doesn't hold, at the start of its term,
+// so they don't hold capacity until they expire; it keeps the ones it holds.
+func TestDurableReservations_NewLeaderDropsPreparationsItDoesntHold(t *testing.T) {
+	m := NewPreparedPlacementMap()
+	f := &fakeReservations{}
+	m.SetDurable(f, func() int64 { return 4 })
+	m.SetHeld(func(id string) bool { return id == "kept" })
+	m.Load([]store.PlacementRow{
+		{GuildID: "g1", AgentID: "a1", State: store.PlacementReserved, NodeID: "n1", PreparationID: "lost"},
+		{GuildID: "g1", AgentID: "a2", State: store.PlacementReserved, NodeID: "n1", PreparationID: "lost"},
+		{GuildID: "g2", AgentID: "a1", State: store.PlacementReserved, NodeID: "n1", PreparationID: "kept"},
+	})
+	assert.Equal(t, []string{"prep:lost"}, f.deleted, "each lost preparation is deleted once")
+	_, ok := m.Find("g1", "a1")
+	assert.False(t, ok)
+	_, ok = m.Find("g2", "a1")
+	assert.True(t, ok)
+
+	// A refused delete keeps the rows, which still hold their capacity.
+	f.refuse = store.ErrNotLeader
+	m.Load([]store.PlacementRow{{GuildID: "g1", AgentID: "a1", State: store.PlacementReserved, NodeID: "n1", PreparationID: "lost"}})
+	_, ok = m.Find("g1", "a1")
+	assert.True(t, ok)
+}

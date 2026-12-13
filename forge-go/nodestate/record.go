@@ -51,6 +51,13 @@ type RunningLaunch struct {
 	Reason     string    `json:"reason,omitempty"`
 	PID        int       `json:"pid,omitempty"`
 	Since      time.Time `json:"since"`
+	// For a failed launch from a node that classifies failures (CapabilityLaunchCauses): the cause,
+	// the node's verdict, the message (extracted, at most launchevents.MessageLimit bytes) and the
+	// fingerprint the repeated-failure rule compares.
+	Cause       string `json:"cause,omitempty"`
+	Terminal    bool   `json:"terminal,omitempty"`
+	Message     string `json:"message,omitempty"`
+	Fingerprint string `json:"fingerprint,omitempty"`
 }
 
 // RefusedLaunch is a launch the node refused because it runs the agent under another launch. It is
@@ -81,6 +88,7 @@ type NodeRecord struct {
 	// restart never starts").
 	Epoch                   int64           `json:"epoch,omitempty"`
 	ForgeVersion            string          `json:"forge_version"`
+	UVVersion               string          `json:"uv_version,omitempty"`
 	Capabilities            []string        `json:"capabilities"`
 	Capacity                Capacity        `json:"capacity"`
 	ReadyDependencyProfiles []string        `json:"ready_dependency_profiles"`

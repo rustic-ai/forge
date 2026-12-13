@@ -102,7 +102,10 @@ func placementRow(e AgentPlacement) store.PlacementRow {
 		LastReason:      e.LastReason,
 		LastMessage:     e.LastMessage,
 		LastObserved:    e.LastObservedReason,
+		LastCause:       e.LastCause,
+		LastFailure:     e.LastFailure,
 		TriedNodes:      strings.Join(e.TriedNodes, ","),
+		AttemptNodes:    strings.Join(e.AttemptNodes, ","),
 		Payload:         e.Payload,
 		AcceptedAt:      e.AcceptedAt.UTC(),
 		DispatchedAt:    e.DispatchedAt.UTC(),
@@ -113,9 +116,12 @@ func placementRow(e AgentPlacement) store.PlacementRow {
 }
 
 func placementFromRow(r store.PlacementRow) AgentPlacement {
-	var tried []string
+	var tried, attemptNodes []string
 	if r.TriedNodes != "" {
 		tried = strings.Split(r.TriedNodes, ",")
+	}
+	if r.AttemptNodes != "" {
+		attemptNodes = strings.Split(r.AttemptNodes, ",")
 	}
 	return AgentPlacement{
 		GuildID: r.GuildID, AgentID: r.AgentID, LaunchID: r.LaunchID,
@@ -129,7 +135,10 @@ func placementFromRow(r store.PlacementRow) AgentPlacement {
 		LastReason:         r.LastReason,
 		LastMessage:        r.LastMessage,
 		LastObservedReason: r.LastObserved,
+		LastCause:          r.LastCause,
+		LastFailure:        r.LastFailure,
 		TriedNodes:         tried,
+		AttemptNodes:       attemptNodes,
 		AcceptedAt:         nonZero(r.AcceptedAt),
 		DispatchedAt:       nonZero(r.DispatchedAt),
 		AckedAt:            nonZero(r.AckedAt),
@@ -214,6 +223,8 @@ func resetToRunningLocked(entry *AgentPlacement, incarnation string, epoch int64
 	entry.Payload = withAttempt(entry.Payload, 0)
 	entry.RetryAt, entry.FailedAt, entry.PreparingSince = time.Time{}, time.Time{}, time.Time{}
 	entry.LastReason, entry.LastMessage, entry.LastObservedReason = "", "", ""
+	entry.LastCause, entry.LastFailure = "", ""
+	entry.Payload = withField(entry.Payload, "last_failure", nil)
 	entry.NodeIncarnation, entry.NodeEpoch = incarnation, epoch
 }
 

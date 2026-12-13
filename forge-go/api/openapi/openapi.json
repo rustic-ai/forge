@@ -1,6 +1,86 @@
 {
   "components": {
     "schemas": {
+      "AgentLogLine": {
+        "type": "object",
+        "title": "AgentLogLine",
+        "description": "One line of an agent's log: its output, or the node's own line about its launch.",
+        "required": [
+          "at",
+          "source",
+          "text"
+        ],
+        "properties": {
+          "at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "source": {
+            "type": "string",
+            "description": "agent_stdout, agent_stderr, or forge for the node's own line"
+          },
+          "text": {
+            "type": "string"
+          },
+          "node_id": {
+            "type": "string",
+            "description": "The node that ran the attempt the line is from"
+          }
+        }
+      },
+      "AgentLogResponse": {
+        "type": "object",
+        "title": "AgentLogResponse",
+        "description": "An agent's recent lines, oldest first, from the nodes that ran its launch, scrubbed of secrets on the node.",
+        "required": [
+          "lines"
+        ],
+        "properties": {
+          "launch_id": {
+            "type": "string"
+          },
+          "lines": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AgentLogLine"
+            }
+          },
+          "dropped": {
+            "type": "integer",
+            "description": "Older lines not returned"
+          },
+          "reason": {
+            "type": "string",
+            "enum": [
+              "no_launch",
+              "node_gone",
+              "not_retained",
+              "not_supported"
+            ],
+            "description": "Why there are no lines, when there are none"
+          }
+        }
+      },
+      "NodeVersion": {
+        "type": "object",
+        "title": "NodeVersion",
+        "description": "A node's Forge and uv versions, from its record.",
+        "required": [
+          "node_id",
+          "forge_version"
+        ],
+        "properties": {
+          "node_id": {
+            "type": "string"
+          },
+          "forge_version": {
+            "type": "string"
+          },
+          "uv_version": {
+            "type": "string"
+          }
+        }
+      },
       "AppStoreRef": {
         "type": "object",
         "title": "AppStoreRef",
@@ -3953,7 +4033,13 @@
         "type": "object"
       },
       "LaunchPreparationError": {
-        "properties": {"code": {"type": "string"}, "message": {"type": "string"}},
+        "description": "Why a preparation failed. A failure of its units lists them: message is the first failed unit's, and terminal is true when every failed unit's cause is final. Units appear while the run continues, without their lines; lines are sent once the status is failed.",
+        "properties": {
+          "code": {"type": "string"},
+          "message": {"type": "string"},
+          "terminal": {"type": "boolean", "description": "True when every failed unit's cause is final, so retrying won't help; set when units are listed"},
+          "units": {"type": "array", "items": {"$ref": "#/components/schemas/PreparationUnitFailure"}}
+        },
         "required": ["code", "message"],
         "type": "object"
       },
@@ -3961,15 +4047,55 @@
         "properties": {
           "id": {"type": "string"},
           "fingerprint": {"type": "string"},
-          "status": {"enum": ["queued", "preparing", "ready", "failed", "canceled"], "type": "string"},
+          "status": {"enum": ["queued", "preparing", "ready", "failed", "canceled"], "type": "string", "description": "Stays preparing while failed units are recorded and the others continue; failed once the run ends with any unit failed"},
           "phase": {"enum": ["python_runtime", "agent_environments", "complete"], "type": "string"},
           "completed_units": {"type": "integer"},
+          "failed_units": {"type": "integer", "description": "Units that failed, blocked ones included; with completed_units, the run's progress"},
           "total_units": {"type": "integer"},
           "cached_units": {"type": "integer"},
           "expires_at": {"format": "date-time", "type": "string"},
+          "generated_at": {"format": "date-time", "type": "string", "description": "When the server produced this response; retrying.retry_in_s counts from it"},
+          "retrying": {"$ref": "#/components/schemas/PreparationRetrying"},
           "error": {"$ref": "#/components/schemas/LaunchPreparationError"}
         },
         "required": ["id", "fingerprint", "status", "phase", "completed_units", "total_units", "cached_units", "expires_at"],
+        "type": "object"
+      },
+      "PreparationUnitAgent": {
+        "description": "An agent a preparation unit prepares for.",
+        "properties": {"agent_id": {"type": "string"}, "agent_name": {"type": "string"}},
+        "required": ["agent_id", "agent_name"],
+        "type": "object"
+      },
+      "PreparationUnitFailure": {
+        "description": "A failed unit of a launch preparation: Python on a node, or an agent environment shared by every agent with its key.",
+        "properties": {
+          "kind": {"type": "string", "description": "python_runtime or agent_environment"},
+          "node_id": {"type": "string"},
+          "env_key": {"type": "string"},
+          "agents": {"type": "array", "items": {"$ref": "#/components/schemas/PreparationUnitAgent"}, "description": "Empty for Python"},
+          "reason": {"type": "string", "description": "The launch failure reason, such as dependency_install_failed"},
+          "cause": {"type": "string", "description": "The launch failure cause, such as dependency_unresolvable or forge_misconfigured"},
+          "terminal": {"type": "boolean"},
+          "message": {"type": "string", "description": "The stage and the line naming the problem"},
+          "lines": {"type": "array", "items": {"type": "string"}, "description": "The tail of the tool's output, scrubbed of secrets; sent once the preparation has failed"},
+          "blocked": {"type": "boolean", "description": "Not tried: its node's Python failed"}
+        },
+        "required": ["kind", "node_id", "agents", "reason", "terminal", "message"],
+        "type": "object"
+      },
+      "PreparationRetrying": {
+        "description": "A unit waiting to be tried again after a temporary failure.",
+        "properties": {
+          "kind": {"type": "string", "description": "python_runtime or agent_environment"},
+          "agents": {"type": "array", "items": {"$ref": "#/components/schemas/PreparationUnitAgent"}},
+          "reason": {"type": "string"},
+          "cause": {"type": "string"},
+          "attempt": {"type": "integer", "description": "The attempt that comes next"},
+          "max_attempts": {"type": "integer"},
+          "retry_in_s": {"type": "integer", "description": "Seconds from generated_at until the next attempt"}
+        },
+        "required": ["kind", "agents", "reason", "attempt", "max_attempts", "retry_in_s"],
         "type": "object"
       },
       "LaunchRequirementAction": {
@@ -5472,7 +5598,9 @@
       "RusticCapabilitiesResponse": {
         "properties": {
           "capabilities": {"items": {"type": "string"}, "type": "array"},
-          "version": {"type": "string"}
+          "version": {"type": "string"},
+          "forge_version": {"type": "string", "description": "This Forge's version"},
+          "nodes": {"type": "array", "items": {"$ref": "#/components/schemas/NodeVersion"}, "description": "The versions of the nodes with a live record"}
         },
         "required": ["version", "capabilities"],
         "type": "object"
@@ -8478,6 +8606,108 @@
         }
       }
     },
+    "/api/guilds/{guild_id}/agents/{agent_id}/log": {
+      "get": {
+        "operationId": "getAgentLog",
+        "summary": "Get Agent Log",
+        "description": "An agent's recent lines (the last 500 per launch, kept an hour after the launch ends), from the nodes that ran the launch, through any server replica. Without launch_id it answers for the agent's current launch, or with no lines and reason no_launch when it has none. Readable by the guild's creator and by a user whose own agent is in the guild; a user agent's lines only by its own user.",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "guild_id",
+            "required": true,
+            "schema": {
+              "title": "Guild Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "agent_id",
+            "required": true,
+            "schema": {
+              "title": "Agent Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "launch_id",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 500,
+              "default": 200
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentLogResponse"
+                }
+              }
+            },
+            "description": "The agent's lines"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "description": "The caller may not read this agent's log"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "description": "Guild or agent not found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "description": "Invalid limit"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "description": "The control plane is unavailable"
+          }
+        }
+      }
+    },
     "/api/guilds/{guild_id}/agents/{agent_id}/remove": {
       "post": {
         "operationId": "removeGuildAgent",
@@ -9845,8 +10075,10 @@
         "responses": {
           "200": {"description": "Existing preparation", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/LaunchPreparationResponse"}}}},
           "202": {"description": "Preparation accepted", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/LaunchPreparationResponse"}}}},
-          "412": {"description": "Preflight is stale"},
-          "422": {"description": "Validation Error", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/HTTPValidationError"}}}}
+          "403": {"description": "The user may not launch this blueprint"},
+          "412": {"description": "Preflight is stale: the body is the current preflight, with its requirements"},
+          "422": {"description": "Validation Error", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/HTTPValidationError"}}}},
+          "503": {"description": "Unavailable. Forwarded to a leader that isn't answering, or while no replica leads: the body is an error and Retry-After is set. Preparation couldn't be set up (no capable node): the body is a failed preparation and Retry-After is not set.", "headers": {"Retry-After": {"description": "Seconds to wait before retrying; only when no leader answered", "schema": {"type": "integer"}}}, "content": {"application/json": {"schema": {"oneOf": [{"$ref": "#/components/schemas/LaunchPreparationResponse"}, {"type": "object", "additionalProperties": true}]}}}}
         },
         "summary": "Create Launch Preparation",
         "tags": ["blueprints", "guilds"]
@@ -9856,7 +10088,12 @@
       "get": {
         "operationId": "getLaunchPreparation",
         "parameters": [{"in": "path", "name": "preparation_id", "required": true, "schema": {"type": "string"}}],
-        "responses": {"200": {"description": "Preparation status", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/LaunchPreparationResponse"}}}}, "404": {"description": "Not found"}},
+        "responses": {
+          "200": {"description": "Preparation status", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/LaunchPreparationResponse"}}}},
+          "403": {"description": "The preparation belongs to another user or organization (X-Forge-Effective-User, X-Forge-Effective-Org)"},
+          "404": {"description": "Not found: never created, expired, or lost with a leader change"},
+          "503": {"description": "Forwarded to a leader that isn't answering, or while no replica leads; Retry-After is set", "headers": {"Retry-After": {"description": "Seconds to wait before retrying", "schema": {"type": "integer"}}}, "content": {"application/json": {"schema": {"type": "object", "additionalProperties": true}}}}
+        },
         "summary": "Get Launch Preparation",
         "tags": ["guilds"]
       },

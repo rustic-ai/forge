@@ -45,7 +45,7 @@ func TestManagedAgent_AFencedLaunchStaysFencedUntilItsStop(t *testing.T) {
 	for _, s := range []AgentState{StateRunning, StateRestarting, StateStopped} {
 		m.SetState(s)
 	}
-	m.Fail("crash_loop")
+	m.Fail("crash_loop", "", "")
 	if got := m.GetState(); got != StateFenced {
 		t.Fatalf("state after the fence = %s, want fenced", got)
 	}
@@ -70,7 +70,7 @@ func TestManagedAgent_FailedOnlyWithItsReason(t *testing.T) {
 	if got := m.GetState(); got == StateFailed {
 		t.Fatal("SetState does not fail a launch; Fail does, with its reason")
 	}
-	m.Fail("agent_class_not_found")
+	m.Fail("agent_class_not_found", "", "")
 	info := m.info()
 	if info.State != StateFailed || info.Reason != "agent_class_not_found" {
 		t.Fatalf("listed as %s (%q), want failed with its reason", info.State, info.Reason)

@@ -55,6 +55,15 @@ type AgentPlacement struct {
 	// LastObservedReason is the last observed (not silence) failure among the launch's attempts:
 	// a final failure names it, so a launch ever observed to fail stays failed.
 	LastObservedReason string
+	// LastCause is the cause of the last failed attempt; the leader's own events carry it.
+	LastCause string
+	// LastFailure is the fingerprint of the last observed failure (reason, cause, normalized
+	// message). Only an observed failure sets it, so silence between two identical failures
+	// doesn't hide that they repeat (the repeated-failure rule).
+	LastFailure string
+	// AttemptNodes are the nodes the launch's attempts were sent to, oldest first: an attempt's log
+	// lines are on its node.
+	AttemptNodes []string
 	// NodeIncarnation and NodeEpoch are the node record's incarnation and epoch the launch was last
 	// sent under, or that last listed it (agent-state-authority.md, "Every send is stamped").
 	NodeIncarnation string
@@ -254,6 +263,7 @@ func (p *PlacementMap) MarkDispatched(guildID, agentID, launchID string, generat
 	}
 	entry.State = SpawnDispatched
 	entry.NodeID = nodeID
+	entry.AttemptNodes = withAttemptNode(entry.AttemptNodes, nodeID)
 	entry.NodeIncarnation, entry.NodeEpoch = stamp.NodeIncarnation, stamp.NodeEpoch
 	entry.DispatchedAt, entry.PlacedAt = now, now
 	entry.RetryAt = time.Time{}
@@ -261,6 +271,52 @@ func (p *PlacementMap) MarkDispatched(guildID, agentID, launchID string, generat
 		return AgentPlacement{}, err
 	}
 	return entry, nil
+}
+
+// maxAttemptNodes bounds the nodes a placement remembers for its attempts' logs.
+const maxAttemptNodes = 8
+
+// withAttemptNode records the node of an attempt, once per run of attempts on one node.
+func withAttemptNode(nodes []string, nodeID string) []string {
+	if nodeID == "" || (len(nodes) > 0 && nodes[len(nodes)-1] == nodeID) {
+		return nodes
+	}
+	nodes = append(append([]string(nil), nodes...), nodeID)
+	if len(nodes) > maxAttemptNodes {
+		nodes = nodes[len(nodes)-maxAttemptNodes:]
+	}
+	return nodes
+}
+
+// launchFailure is one failed attempt: its reason, its cause when its node classified it, its
+// message, and for an observed failure its fingerprint (launchevents.Fingerprint).
+type launchFailure struct {
+	Reason      launchevents.Reason
+	Cause       launchevents.Cause
+	Message     string
+	Fingerprint string
+}
+
+// silenceFailure is a failure inferred from silence, or a placement no node could take: it has no
+// cause and no fingerprint.
+func silenceFailure(reason launchevents.Reason, message string) launchFailure {
+	return launchFailure{Reason: reason, Message: message}
+}
+
+// recordFailureLocked writes an attempt's failure on the entry. Only an observed failure moves the
+// fingerprint and the last observed reason.
+func recordFailureLocked(entry *AgentPlacement, f launchFailure) {
+	entry.LastReason = string(f.Reason)
+	entry.LastMessage = f.Message
+	entry.LastCause = string(f.Cause)
+	if f.Fingerprint != "" {
+		entry.LastFailure = f.Fingerprint
+		// Kept in the spawn payload too, beside the attempt number.
+		entry.Payload = withField(entry.Payload, "last_failure", f.Fingerprint)
+	}
+	if f.Reason != "" && !launchevents.IsSilence(f.Reason) {
+		entry.LastObservedReason = string(f.Reason)
+	}
 }
 
 func stateIn(state SpawnState, states []SpawnState) bool {
@@ -296,7 +352,7 @@ func (p *PlacementMap) Requeue(guildID, agentID, launchID string, generation int
 // minted in the same fenced write: the reconciler places it again once retryAt has passed, on any
 // node but the tried ones. Attempts and the launch are kept. Like FailLaunch it only acts on the
 // given launch, and returns the entry and whether it did.
-func (p *PlacementMap) Replace(guildID, agentID, launchID string, tried []string, retryAt time.Time, reason, message string) (AgentPlacement, bool) {
+func (p *PlacementMap) Replace(guildID, agentID, launchID string, tried []string, retryAt time.Time, f launchFailure) (AgentPlacement, bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	entry, ok := p.placements[placementKey(guildID, agentID)]
@@ -305,15 +361,11 @@ func (p *PlacementMap) Replace(guildID, agentID, launchID string, tried []string
 	}
 	entry.State = SpawnAccepted
 	entry.NodeID, entry.NodeIncarnation, entry.NodeEpoch = "", "", 0
-	if !launchevents.IsSilence(launchevents.Reason(reason)) {
-		entry.LastObservedReason = reason
-	}
 	if tried != nil {
 		entry.TriedNodes = tried
 	}
 	entry.RetryAt = retryAt
-	entry.LastReason = reason
-	entry.LastMessage = message
+	recordFailureLocked(&entry, f)
 	entry.PreparingSince = time.Time{}
 	replaced, err := p.commitMintedLocked(guildID, agentID, false, func(generation int64) AgentPlacement {
 		e := entry
@@ -327,7 +379,7 @@ func (p *PlacementMap) Replace(guildID, agentID, launchID string, tried []string
 // FailLaunch marks the placement of one launch failed with its reason. It is a compare-and-swap
 // on the launch: it does nothing, and returns false, when the placement is gone, already failed,
 // or serves another launch. It returns the failed entry.
-func (p *PlacementMap) FailLaunch(guildID, agentID, launchID, reason, message string) (AgentPlacement, bool) {
+func (p *PlacementMap) FailLaunch(guildID, agentID, launchID string, f launchFailure) (AgentPlacement, bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
@@ -342,8 +394,7 @@ func (p *PlacementMap) FailLaunch(guildID, agentID, launchID, reason, message st
 	entry.State = SpawnFailed
 	entry.FailedAt = time.Now()
 	entry.RetryAt = time.Time{}
-	entry.LastReason = reason
-	entry.LastMessage = message
+	recordFailureLocked(&entry, f)
 	if err := p.commitLocked(key, &entry); err != nil {
 		return AgentPlacement{}, false
 	}
@@ -352,7 +403,7 @@ func (p *PlacementMap) FailLaunch(guildID, agentID, launchID, reason, message st
 
 // MarkRetryWait holds the placement of one launch until retryAt, recording why its attempt
 // failed. Like FailLaunch it only acts on the given launch, and returns whether it did.
-func (p *PlacementMap) MarkRetryWait(guildID, agentID, launchID string, retryAt time.Time, reason, message string) bool {
+func (p *PlacementMap) MarkRetryWait(guildID, agentID, launchID string, retryAt time.Time, f launchFailure) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
@@ -363,8 +414,7 @@ func (p *PlacementMap) MarkRetryWait(guildID, agentID, launchID string, retryAt 
 	}
 	entry.State = SpawnRetryWait
 	entry.RetryAt = retryAt
-	entry.LastReason = reason
-	entry.LastMessage = message
+	recordFailureLocked(&entry, f)
 	return p.commitLocked(key, &entry) == nil
 }
 

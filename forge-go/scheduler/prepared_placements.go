@@ -25,6 +25,9 @@ type PreparedPlacementMap struct {
 	// leader token before the map takes it, so a new leader keeps it.
 	durable DurableReservations
 	token   func() int64
+	// held reports whether this replica holds a preparation in memory; set, a new leader drops
+	// the reserved rows of every preparation it doesn't hold.
+	held func(preparationID string) bool
 }
 
 // DurableReservations is the placements table's reserved rows.
@@ -41,14 +44,33 @@ func (m *PreparedPlacementMap) SetDurable(durable DurableReservations, token fun
 	m.durable, m.token = durable, token
 }
 
+// SetHeld tells the map which preparations this replica holds. Preparations live in the leader's
+// memory, so a new leader can't finish one it doesn't hold, and its reservations would only hold
+// capacity until they expire (launch-preparation-failures.md, "A leader change").
+func (m *PreparedPlacementMap) SetHeld(held func(preparationID string) bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.held = held
+}
+
 // Load replaces the cache with the reserved rows, as a new leader does at the start of its term.
+// The rows of a preparation this replica doesn't hold are deleted instead.
 func (m *PreparedPlacementMap) Load(rows []store.PlacementRow) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.placements = map[string]PreparedPlacement{}
+	dropped := map[string]bool{}
 	for _, row := range rows {
 		if row.State != store.PlacementReserved {
 			continue
+		}
+		if m.held != nil && !m.held(row.PreparationID) {
+			if _, tried := dropped[row.PreparationID]; !tried {
+				dropped[row.PreparationID] = m.dropReservationsLocked(row.PreparationID)
+			}
+			if dropped[row.PreparationID] {
+				continue
+			}
 		}
 		var capacity ResourceCapacity
 		_ = json.Unmarshal(row.Payload, &capacity)
@@ -57,6 +79,20 @@ func (m *PreparedPlacementMap) Load(rows []store.PlacementRow) {
 			NodeID: row.NodeID, Capacity: capacity, ExpiresAt: row.ExpiresAt,
 		}
 	}
+}
+
+// dropReservationsLocked deletes a preparation's reserved rows, reporting whether they are gone. A
+// refused delete keeps them in the cache, as they still hold their capacity.
+func (m *PreparedPlacementMap) dropReservationsLocked(preparationID string) bool {
+	if m.durable == nil {
+		return true
+	}
+	if err := m.durable.DeleteReservations(m.token(), preparationID); err != nil {
+		slog.Warn("dropping a lost preparation's reservations refused", "preparation_id", preparationID, "error", err)
+		return false
+	}
+	slog.Info("dropped the reservations of a preparation this leader doesn't hold", "preparation_id", preparationID)
+	return true
 }
 
 func NewPreparedPlacementMap() *PreparedPlacementMap {

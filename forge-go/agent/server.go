@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -277,6 +278,12 @@ func StartServer(ctx context.Context, cfg *ServerConfig) error {
 	// leader token (agent-state-authority.md, "Placements are durable").
 	scheduler.GlobalPlacementMap.SetDurable(db, elector.Token)
 	scheduler.GlobalPreparedPlacementMap.SetDurable(db, elector.Token)
+	// Preparations live in the HTTP server's memory: a term that starts before it exists holds none.
+	var preparations atomic.Pointer[api.Server]
+	scheduler.GlobalPreparedPlacementMap.SetHeld(func(preparationID string) bool {
+		server := preparations.Load()
+		return server != nil && server.HoldsLaunchPreparation(preparationID)
+	})
 	intakeTransport, ok := controlPlane.(control.IntakeTransport)
 	if !ok {
 		return fmt.Errorf("control plane %T can't keep requests until their writes commit", controlPlane)
@@ -497,7 +504,9 @@ func StartServer(ctx context.Context, cfg *ServerConfig) error {
 		WithModelFit("", nil).
 		WithLaunchPreparationControl(controlPlane).
 		WithLeadership(serverLeadership{elector: leading, db: db}).
-		WithLeaderDecisions(reconciler)
+		WithLeaderDecisions(reconciler).
+		WithAgentLog(reconciler)
+	preparations.Store(httpServer)
 	if err := httpServer.ValidateConfiguration(); err != nil {
 		return err
 	}

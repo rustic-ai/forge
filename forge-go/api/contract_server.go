@@ -49,6 +49,10 @@ func (s *Server) AuthorizeLaunchOAuth(c *gin.Context, preflightID string, requir
 	s.dispatch(c, s.handleLaunchOAuthAction(), map[string]string{"preflight_id": preflightID, "requirement_id": requirementID})
 }
 
+func (s *Server) GetAgentLog(c *gin.Context, guildID string, agentID string, _ contract.GetAgentLogParams) {
+	s.dispatch(c, s.handleGetAgentLog, map[string]string{"guild_id": guildID, "agent_id": agentID})
+}
+
 func (s *Server) Healthz(c *gin.Context) {
 	ReplyJSON(c.Writer, http.StatusOK, map[string]string{"status": "ok"})
 }

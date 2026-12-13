@@ -4,6 +4,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/rustic-ai/forge/forge-go/agentlog"
 	"github.com/rustic-ai/forge/forge-go/launchevents"
 )
 
@@ -50,6 +51,9 @@ type ManagedAgent struct {
 
 	// failReason is the reason of a failed launch, listed with it in the node's inventory.
 	failReason string
+	// failCause and failMessage are the failed launch's cause and message, listed with it.
+	failCause   launchevents.Cause
+	failMessage string
 	// stateSince is when the agent entered its current state.
 	stateSince time.Time
 
@@ -105,6 +109,15 @@ func (m *ManagedAgent) SetState(state AgentState) {
 func (m *ManagedAgent) setStateLocked(state AgentState) {
 	m.State = state
 	m.stateSince = time.Now().UTC()
+	if ended(state) {
+		// The launch's lines are kept for their retention from here.
+		agentlog.Default.End(m.logKey())
+	}
+}
+
+// logKey names this launch's lines in the node's book.
+func (m *ManagedAgent) logKey() agentlog.Key {
+	return agentlog.Key{GuildID: m.GuildID, AgentID: m.ID, LaunchID: m.LaunchID}
 }
 
 // MarkStopped is the stop's own transition, the one way out of failed and fenced.
@@ -116,13 +129,13 @@ func (m *ManagedAgent) MarkStopped() {
 
 // Fail ends a live launch as failed, with its reason, in one step: the inventory never lists the
 // failure without it.
-func (m *ManagedAgent) Fail(reason string) {
+func (m *ManagedAgent) Fail(reason launchevents.Reason, cause launchevents.Cause, message string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if ended(m.State) {
 		return
 	}
-	m.failReason = reason
+	m.failReason, m.failCause, m.failMessage = string(reason), cause, message
 	m.setStateLocked(StateFailed)
 }
 
@@ -193,6 +206,11 @@ func (m *ManagedAgent) info() ManagedLaunchInfo {
 	}
 	if m.State == StateFailed {
 		info.Reason = m.failReason
+		info.Cause = m.failCause
+		info.Message = launchevents.CutMessage(m.failMessage)
+		reason := launchevents.Reason(m.failReason)
+		info.Terminal = launchevents.Verdict(reason, m.failCause)
+		info.Fingerprint = launchevents.Fingerprint(reason, m.failCause, m.failMessage)
 	}
 	return info
 }
@@ -300,8 +318,9 @@ func (m *ManagedAgent) setLastError(err error) {
 // and the error returned carries the reason for the caller to report.
 func failLaunch(agent *ManagedAgent, reason launchevents.Reason, err error) error {
 	reason = LaunchFailureReason(err, reason)
+	cause := LaunchFailureCause(err)
 	agent.setLastError(err)
-	agent.Fail(string(reason))
+	agent.Fail(reason, cause, err.Error())
 	removeLaunchFile(agent.LaunchFile)
-	return newLaunchError(reason, err)
+	return newLaunchErrorWith(reason, cause, err)
 }

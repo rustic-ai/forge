@@ -81,7 +81,7 @@ func TestMarkDispatched_RefusesAPlacementThatChanged(t *testing.T) {
 	t.Run("another generation", func(t *testing.T) {
 		pm := NewPlacementMap()
 		p := accept(t, pm, "g1", "a1", launchA)
-		_, ok := pm.Replace("g1", "a1", launchA, nil, time.Now(), "exec_failed", "")
+		_, ok := pm.Replace("g1", "a1", launchA, nil, time.Now(), launchFailure{Reason: "exec_failed"})
 		require.True(t, ok)
 		_, err := pm.MarkDispatched("g1", "a1", launchA, p.Generation, "node1", stamp, true, SpawnAccepted)
 		assert.ErrorIs(t, err, ErrPlacementChanged)

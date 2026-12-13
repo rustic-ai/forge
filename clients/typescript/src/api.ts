@@ -144,6 +144,46 @@ export const AgentLaunchFailureLifecycleEnum = {
 
 export type AgentLaunchFailureLifecycleEnum = typeof AgentLaunchFailureLifecycleEnum[keyof typeof AgentLaunchFailureLifecycleEnum];
 
+/**
+ * One line of an agent\'s log: its output, or the node\'s own line about its launch.
+ */
+export interface AgentLogLine {
+    'at': string;
+    /**
+     * agent_stdout, agent_stderr, or forge for the node\'s own line
+     */
+    'source': string;
+    'text': string;
+    /**
+     * The node that ran the attempt the line is from
+     */
+    'node_id'?: string;
+}
+/**
+ * An agent\'s recent lines, oldest first, from the nodes that ran its launch, scrubbed of secrets on the node.
+ */
+export interface AgentLogResponse {
+    'launch_id'?: string;
+    'lines': Array<AgentLogLine>;
+    /**
+     * Older lines not returned
+     */
+    'dropped'?: number;
+    /**
+     * Why there are no lines, when there are none
+     */
+    'reason'?: AgentLogResponseReasonEnum;
+}
+
+export const AgentLogResponseReasonEnum = {
+    NoLaunch: 'no_launch',
+    NodeGone: 'node_gone',
+    NotRetained: 'not_retained',
+    NotSupported: 'not_supported',
+} as const;
+
+export type AgentLogResponseReasonEnum = typeof AgentLogResponseReasonEnum[keyof typeof AgentLogResponseReasonEnum];
+
 export interface AgentNameWithIcon {
     'agent_name': string;
     'icon': string;
@@ -1001,6 +1041,11 @@ export interface CreateBoardRequest {
     'is_private'?: boolean | null;
     'name': string;
 }
+/**
+ * @type CreateLaunchPreparation503Response
+ */
+export type CreateLaunchPreparation503Response = LaunchPreparationResponse | { [key: string]: any; };
+
 export interface CreateSecretRequest {
     'name': string;
     /**
@@ -1553,9 +1598,17 @@ export const LaunchPreflightResponseStatusEnum = {
 
 export type LaunchPreflightResponseStatusEnum = typeof LaunchPreflightResponseStatusEnum[keyof typeof LaunchPreflightResponseStatusEnum];
 
+/**
+ * Why a preparation failed. A failure of its units lists them: message is the first failed unit\'s, and terminal is true when every failed unit\'s cause is final. Units appear while the run continues, without their lines; lines are sent once the status is failed.
+ */
 export interface LaunchPreparationError {
     'code': string;
     'message': string;
+    /**
+     * True when every failed unit\'s cause is final, so retrying won\'t help; set when units are listed
+     */
+    'terminal'?: boolean;
+    'units'?: Array<PreparationUnitFailure>;
 }
 /**
  * Exact blueprint launch intent to prepare before launch.
@@ -1573,12 +1626,24 @@ export interface LaunchPreparationRequest {
 export interface LaunchPreparationResponse {
     'id': string;
     'fingerprint': string;
+    /**
+     * Stays preparing while failed units are recorded and the others continue; failed once the run ends with any unit failed
+     */
     'status': LaunchPreparationResponseStatusEnum;
     'phase': LaunchPreparationResponsePhaseEnum;
     'completed_units': number;
+    /**
+     * Units that failed, blocked ones included; with completed_units, the run\'s progress
+     */
+    'failed_units'?: number;
     'total_units': number;
     'cached_units': number;
     'expires_at': string;
+    /**
+     * When the server produced this response; retrying.retry_in_s counts from it
+     */
+    'generated_at'?: string;
+    'retrying'?: PreparationRetrying;
     'error'?: LaunchPreparationError;
 }
 
@@ -1778,6 +1843,14 @@ export interface Message {
 export interface NodeHeartbeatRequest {
     'ready_dependency_profiles'?: Array<string>;
 }
+/**
+ * A node\'s Forge and uv versions, from its record.
+ */
+export interface NodeVersion {
+    'node_id': string;
+    'forge_version': string;
+    'uv_version'?: string;
+}
 export interface NumCpus {
 }
 export interface NumGpus {
@@ -1818,6 +1891,70 @@ export type PayloadTransformerStyleEnum = typeof PayloadTransformerStyleEnum[key
  */
 export type PredicatesValue = CelPredicate | JSONataPredicate | TypeEqualsPredicate;
 
+/**
+ * A unit waiting to be tried again after a temporary failure.
+ */
+export interface PreparationRetrying {
+    /**
+     * python_runtime or agent_environment
+     */
+    'kind': string;
+    'agents': Array<PreparationUnitAgent>;
+    'reason': string;
+    'cause'?: string;
+    /**
+     * The attempt that comes next
+     */
+    'attempt': number;
+    'max_attempts': number;
+    /**
+     * Seconds from generated_at until the next attempt
+     */
+    'retry_in_s': number;
+}
+/**
+ * An agent a preparation unit prepares for.
+ */
+export interface PreparationUnitAgent {
+    'agent_id': string;
+    'agent_name': string;
+}
+/**
+ * A failed unit of a launch preparation: Python on a node, or an agent environment shared by every agent with its key.
+ */
+export interface PreparationUnitFailure {
+    /**
+     * python_runtime or agent_environment
+     */
+    'kind': string;
+    'node_id': string;
+    'env_key'?: string;
+    /**
+     * Empty for Python
+     */
+    'agents': Array<PreparationUnitAgent>;
+    /**
+     * The launch failure reason, such as dependency_install_failed
+     */
+    'reason': string;
+    /**
+     * The launch failure cause, such as dependency_unresolvable or forge_misconfigured
+     */
+    'cause'?: string;
+    'terminal': boolean;
+    /**
+     * The stage and the line naming the problem
+     */
+    'message': string;
+    /**
+     * The tail of the tool\'s output, scrubbed of secrets; sent once the preparation has failed
+     */
+    'lines'?: Array<string>;
+    /**
+     * Not tried: its node\'s Python failed
+     */
+    'blocked'?: boolean;
+}
 /**
  * Priority levels for messages.
  */
@@ -1957,6 +2094,14 @@ export interface RoutingSlipOutput {
 export interface RusticCapabilitiesResponse {
     'capabilities': Array<string>;
     'version': string;
+    /**
+     * This Forge\'s version
+     */
+    'forge_version'?: string;
+    /**
+     * The versions of the nodes with a live record
+     */
+    'nodes'?: Array<NodeVersion>;
 }
 export interface SaveDependencyProfileRequest {
     'display_name'?: string;
@@ -6672,6 +6817,54 @@ export const DefaultApiAxiosParamCreator = function (configuration?: Configurati
             };
         },
         /**
+         * An agent\'s recent lines (the last 500 per launch, kept an hour after the launch ends), from the nodes that ran the launch, through any server replica. Without launch_id it answers for the agent\'s current launch, or with no lines and reason no_launch when it has none. Readable by the guild\'s creator and by a user whose own agent is in the guild; a user agent\'s lines only by its own user.
+         * @summary Get Agent Log
+         * @param {string} guildId 
+         * @param {string} agentId 
+         * @param {string | null} [launchId] 
+         * @param {number} [limit] 
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        getAgentLog: async (guildId: string, agentId: string, launchId?: string | null, limit?: number, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'guildId' is not null or undefined
+            assertParamExists('getAgentLog', 'guildId', guildId)
+            // verify required parameter 'agentId' is not null or undefined
+            assertParamExists('getAgentLog', 'agentId', agentId)
+            const localVarPath = `/api/guilds/{guild_id}/agents/{agent_id}/log`
+                .replace('{guild_id}', encodeURIComponent(String(guildId)))
+                .replace('{agent_id}', encodeURIComponent(String(agentId)));
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'GET', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            if (launchId !== undefined) {
+                localVarQueryParameter['launch_id'] = launchId;
+            }
+
+            if (limit !== undefined) {
+                localVarQueryParameter['limit'] = limit;
+            }
+
+            localVarHeaderParameter['Accept'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
          * 
          * @summary Get Agents
          * @param {string | null} [agentClass] 
@@ -8108,6 +8301,22 @@ export const DefaultApiFp = function(configuration?: Configuration) {
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
+         * An agent\'s recent lines (the last 500 per launch, kept an hour after the launch ends), from the nodes that ran the launch, through any server replica. Without launch_id it answers for the agent\'s current launch, or with no lines and reason no_launch when it has none. Readable by the guild\'s creator and by a user whose own agent is in the guild; a user agent\'s lines only by its own user.
+         * @summary Get Agent Log
+         * @param {string} guildId 
+         * @param {string} agentId 
+         * @param {string | null} [launchId] 
+         * @param {number} [limit] 
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async getAgentLog(guildId: string, agentId: string, launchId?: string | null, limit?: number, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<AgentLogResponse>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.getAgentLog(guildId, agentId, launchId, limit, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['DefaultApi.getAgentLog']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
          * 
          * @summary Get Agents
          * @param {string | null} [agentClass] 
@@ -8650,6 +8859,16 @@ export const DefaultApiFactory = function (configuration?: Configuration, basePa
             return localVarFp.deleteGuildFile(requestParameters.guildId, requestParameters.filename, requestParameters.sqldb, options).then((request) => request(axios, basePath));
         },
         /**
+         * An agent\'s recent lines (the last 500 per launch, kept an hour after the launch ends), from the nodes that ran the launch, through any server replica. Without launch_id it answers for the agent\'s current launch, or with no lines and reason no_launch when it has none. Readable by the guild\'s creator and by a user whose own agent is in the guild; a user agent\'s lines only by its own user.
+         * @summary Get Agent Log
+         * @param {DefaultApiGetAgentLogRequest} requestParameters Request parameters.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        getAgentLog(requestParameters: DefaultApiGetAgentLogRequest, options?: RawAxiosRequestConfig): AxiosPromise<AgentLogResponse> {
+            return localVarFp.getAgentLog(requestParameters.guildId, requestParameters.agentId, requestParameters.launchId, requestParameters.limit, options).then((request) => request(axios, basePath));
+        },
+        /**
          * 
          * @summary Get Agents
          * @param {DefaultApiGetAgentsByClassRequest} requestParameters Request parameters.
@@ -9066,6 +9285,19 @@ export interface DefaultApiDeleteGuildFileRequest {
 }
 
 /**
+ * Request parameters for getAgentLog operation in DefaultApi.
+ */
+export interface DefaultApiGetAgentLogRequest {
+    readonly guildId: string
+
+    readonly agentId: string
+
+    readonly launchId?: string | null
+
+    readonly limit?: number
+}
+
+/**
  * Request parameters for getAgentsByClass operation in DefaultApi.
  */
 export interface DefaultApiGetAgentsByClassRequest {
@@ -9445,6 +9677,17 @@ export class DefaultApi extends BaseAPI {
      */
     public deleteGuildFile(requestParameters: DefaultApiDeleteGuildFileRequest, options?: RawAxiosRequestConfig) {
         return DefaultApiFp(this.configuration).deleteGuildFile(requestParameters.guildId, requestParameters.filename, requestParameters.sqldb, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
+     * An agent\'s recent lines (the last 500 per launch, kept an hour after the launch ends), from the nodes that ran the launch, through any server replica. Without launch_id it answers for the agent\'s current launch, or with no lines and reason no_launch when it has none. Readable by the guild\'s creator and by a user whose own agent is in the guild; a user agent\'s lines only by its own user.
+     * @summary Get Agent Log
+     * @param {DefaultApiGetAgentLogRequest} requestParameters Request parameters.
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public getAgentLog(requestParameters: DefaultApiGetAgentLogRequest, options?: RawAxiosRequestConfig) {
+        return DefaultApiFp(this.configuration).getAgentLog(requestParameters.guildId, requestParameters.agentId, requestParameters.launchId, requestParameters.limit, options).then((request) => request(this.axios, this.basePath));
     }
 
     /**

@@ -163,7 +163,13 @@ func assertFailed(t *testing.T, f *launchEventFixture, guildID, agentID, launchI
 	assert.Equal(t, launchevents.IsTerminal(reason), status.Terminal)
 	assert.Equal(t, "test-node", status.NodeID)
 
-	events := f.events(t, guildID)
+	// A stage under way when the launch failed published its preparing event first.
+	var events []launchevents.Event
+	for _, e := range f.events(t, guildID) {
+		if e.Phase != launchevents.PhasePreparing {
+			events = append(events, e)
+		}
+	}
 	require.Len(t, events, 1)
 	assert.Equal(t, launchevents.PhaseFailed, events[0].Phase)
 	require.NotNil(t, events[0].Reason)
@@ -226,6 +232,11 @@ func TestHandleSpawn_FailureBranchesReportTypedFailures(t *testing.T) {
 		assert.Contains(t, f.errorResponse(t, "r3"), "dependency_preparation_failed")
 		assert.Empty(t, sup.launches)
 		assertFailed(t, f, "g1", "a1", "L-deps", launchevents.ReasonDependencyInstall)
+		events := f.events(t, "g1")
+		require.Len(t, events, 2)
+		assert.Equal(t, launchevents.PhasePreparing, events[0].Phase, "the packages stage published at its start")
+		require.NotNil(t, events[0].PreparingStage)
+		assert.Equal(t, launchevents.StagePackages, *events[0].PreparingStage)
 	})
 
 	t.Run("missing credential", func(t *testing.T) {
@@ -591,4 +602,28 @@ func TestHandleSpawn_AgentClassNotFoundIsTerminalOnlyWithoutAScheduler(t *testin
 			assert.Equal(t, tc.terminal, events[0].Terminal)
 		})
 	}
+}
+
+// A preparing event goes out as soon as each stage starts, carrying the stage; entering the stage
+// under way, or any stage after the watch stopped, publishes nothing.
+func TestPreparing_EachStagePublishesAtOnce(t *testing.T) {
+	f := newLaunchEventFixture(t, binaryRegistry)
+	h := f.handler(&scriptedSupervisor{})
+	h.preparingAfter = time.Hour
+	req := &protocol.SpawnRequest{RequestID: "r", LaunchID: "L-stage", GuildID: "g1",
+		AgentSpec: protocol.AgentSpec{ID: "a1", ClassName: "rustic_ai.core.test.Agent"}}
+	watch := h.watchPreparing(context.Background(), req)
+	watch.enter(launchevents.StagePackages)
+	watch.enter(launchevents.StagePackages)
+	watch.enter(launchevents.StageImage)
+	watch.stop()
+	watch.enter(launchevents.StagePackages)
+
+	var stages []string
+	for _, e := range f.events(t, "g1") {
+		require.Equal(t, launchevents.PhasePreparing, e.Phase)
+		require.NotNil(t, e.PreparingStage)
+		stages = append(stages, *e.PreparingStage)
+	}
+	assert.Equal(t, []string{launchevents.StagePackages, launchevents.StageImage}, stages)
 }

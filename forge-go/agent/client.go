@@ -230,10 +230,11 @@ func StartClient(ctx context.Context, config *ClientConfig) error {
 		ForgeVersion:            version.Version,
 		ReadyDependencyProfiles: readyProfiles,
 		Capabilities: func() []string {
+			caps := []string{protocol.LaunchCausesCapability, protocol.AgentLogCapability}
 			if dependencies.SupportsRuntimePreparation(config.DependencyPrewarmMode, registry.UVPython()) {
-				return []string{protocol.RuntimePreparationV1Capability}
+				caps = append(caps, protocol.RuntimePreparationV1Capability)
 			}
-			return []string{}
+			return caps
 		}(),
 		Capacity: scheduler.ResourceCapacity{
 			CPUs:   config.CPUs,
@@ -313,6 +314,7 @@ func StartClient(ctx context.Context, config *ClientConfig) error {
 		Store:        leaseStore,
 		NodeID:       config.NodeID,
 		ForgeVersion: version.Version,
+		UVVersion:    dependencyPrewarmer.UVVersion(),
 		Capabilities: reqPayload.Capabilities,
 		Capacity:     nodestate.Capacity{CPUs: config.CPUs, Memory: config.Memory, GPUs: config.GPUs},
 		ReadyProfiles: func() []string {

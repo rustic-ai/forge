@@ -4,6 +4,8 @@ import (
 	"context"
 	"sync"
 	"time"
+
+	"github.com/rustic-ai/forge/forge-go/launchevents"
 )
 
 // ManagedLaunchInfo is one launch a supervisor holds, as the node's inventory lists it
@@ -16,8 +18,13 @@ type ManagedLaunchInfo struct {
 	Generation int64
 	State      AgentState
 	Reason     string // of a failed launch
-	PID        int
-	Since      time.Time
+	// Of a failed launch: its cause, verdict, message and fingerprint.
+	Cause       launchevents.Cause
+	Terminal    bool
+	Message     string
+	Fingerprint string
+	PID         int
+	Since       time.Time
 }
 
 // LaunchLister lists every launch a supervisor holds, leaving out stopped ones. A failed launch is

@@ -22,6 +22,8 @@ import (
 type fakeRecords struct {
 	mu      sync.Mutex
 	records map[string]*nodestate.NodeRecord
+	// capabilities are the capabilities each node's record advertises.
+	capabilities map[string][]string
 }
 
 func (f *fakeRecords) List(context.Context) ([]nodestate.NodeRecord, error) {
@@ -49,6 +51,7 @@ func (f *fakeRecords) write(nodeID, incarnation string, running []nodestate.Runn
 	f.records[nodeID] = &nodestate.NodeRecord{
 		NodeID: nodeID, Incarnation: incarnation, Seq: seq, Epoch: epoch,
 		Capacity: nodestate.Capacity{CPUs: 4, Memory: 8192}, Running: running, Refused: refused,
+		Capabilities: f.capabilities[nodeID],
 	}
 }
 

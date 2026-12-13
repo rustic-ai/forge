@@ -9,15 +9,18 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"net/http"
 	"sort"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/rustic-ai/forge/forge-go/agentlog"
 	"github.com/rustic-ai/forge/forge-go/control"
 	"github.com/rustic-ai/forge/forge-go/guild"
 	"github.com/rustic-ai/forge/forge-go/guild/store"
+	"github.com/rustic-ai/forge/forge-go/launchevents"
 	"github.com/rustic-ai/forge/forge-go/lockedenv"
 	"github.com/rustic-ai/forge/forge-go/nodestate"
 	"github.com/rustic-ai/forge/forge-go/protocol"
@@ -26,17 +29,74 @@ import (
 )
 
 const (
-	launchPreparationTTL        = 30 * time.Minute
+	// launchPreparationTTL is how long a preparation lives past its last finished unit, and how
+	// long a ready one holds its reservations.
+	launchPreparationTTL = 30 * time.Minute
+	// launchPreparationMaxAge bounds a preparation however its units progress.
+	launchPreparationMaxAge = 2 * time.Hour
+	// preparationAttemptTimeout bounds one attempt at a unit: a node that doesn't answer fails the
+	// attempt rather than holding the run.
+	preparationAttemptTimeout = 10 * time.Minute
+	// preparationMaxAttempts is the launch schedule's attempts, for a temporary cause.
+	preparationMaxAttempts = 5
+	// maxPreparationResponseBytes bounds a preparation's response; past it, the oldest lines of
+	// the largest units go first.
+	maxPreparationResponseBytes = 512 * 1024
 	maxLaunchPreparationRecords = 2048
+	// staleEpochAnswer is a node's answer to a command stamped from a record it has since moved
+	// past: nothing ran, and the command is sent again with a fresh stamp.
+	staleEpochAnswer = "stale_epoch"
 )
+
+// errPreparationExpired ends a preparation's run when its deadline passes.
+var errPreparationExpired = errors.New("launch preparation expired")
 
 type LaunchPreparationRequest struct {
 	LaunchGuildFromBlueprintRequest
 }
 
+// LaunchPreparationError is why a preparation failed. A failure of its units lists them: Message
+// is the first failed unit's, and Terminal is true when every failed unit's cause is final.
 type LaunchPreparationError struct {
-	Code    string `json:"code"`
-	Message string `json:"message"`
+	Code     string                   `json:"code"`
+	Message  string                   `json:"message"`
+	Terminal *bool                    `json:"terminal,omitempty"`
+	Units    []PreparationUnitFailure `json:"units,omitempty"`
+}
+
+// PreparationUnitAgent is an agent a unit prepares for.
+type PreparationUnitAgent struct {
+	AgentID   string `json:"agent_id"`
+	AgentName string `json:"agent_name"`
+}
+
+// PreparationUnitFailure is a failed unit of a preparation: Python on a node, or an agent
+// environment shared by every agent with its key (launch-preparation-failures.md, "What fails:
+// units"). Lines are the tool's output, sent once the run has failed.
+type PreparationUnitFailure struct {
+	Kind     string                 `json:"kind"`
+	NodeID   string                 `json:"node_id"`
+	EnvKey   string                 `json:"env_key,omitempty"`
+	Agents   []PreparationUnitAgent `json:"agents"`
+	Reason   string                 `json:"reason"`
+	Cause    string                 `json:"cause,omitempty"`
+	Terminal bool                   `json:"terminal"`
+	Message  string                 `json:"message"`
+	Lines    []string               `json:"lines,omitempty"`
+	// Blocked is a unit not tried: its node's Python failed.
+	Blocked bool `json:"blocked,omitempty"`
+}
+
+// PreparationRetrying is a unit waiting to be tried again. RetryInS counts from the response's
+// generated_at, so a client's clock doesn't matter.
+type PreparationRetrying struct {
+	Kind        string                 `json:"kind"`
+	Agents      []PreparationUnitAgent `json:"agents"`
+	Reason      string                 `json:"reason"`
+	Cause       string                 `json:"cause,omitempty"`
+	Attempt     int                    `json:"attempt"`
+	MaxAttempts int                    `json:"max_attempts"`
+	RetryInS    int                    `json:"retry_in_s"`
 }
 
 type launchPreparationSetupError struct {
@@ -53,19 +113,36 @@ type LaunchPreparationResponse struct {
 	Status         string                  `json:"status"`
 	Phase          string                  `json:"phase"`
 	CompletedUnits int                     `json:"completed_units"`
+	FailedUnits    int                     `json:"failed_units"`
 	TotalUnits     int                     `json:"total_units"`
 	CachedUnits    int                     `json:"cached_units"`
 	ExpiresAt      time.Time               `json:"expires_at"`
+	GeneratedAt    time.Time               `json:"generated_at"`
+	Retrying       *PreparationRetrying    `json:"retrying,omitempty"`
 	Error          *LaunchPreparationError `json:"error,omitempty"`
 }
 
 type preparedAgent struct {
-	spec   protocol.AgentSpec
-	nodeID string
-	key    string
+	spec     protocol.AgentSpec
+	nodeID   string
+	key      string
+	profiles []string
+}
+
+// preparationRetry is the unit a run waits to try again.
+type preparationRetry struct {
+	kind        string
+	agents      []PreparationUnitAgent
+	reason      string
+	cause       string
+	attempt     int
+	maxAttempts int
+	at          time.Time
 }
 
 type launchPreparationRecord struct {
+	// response holds the counters and a failure that isn't a unit's (canceled, expired, a refused
+	// reservation); the units' failures are in failures, with their lines.
 	response    LaunchPreparationResponse
 	userID      string
 	orgID       string
@@ -76,16 +153,40 @@ type launchPreparationRecord struct {
 	cancel      context.CancelFunc
 	consumed    bool
 	released    bool
+	createdAt   time.Time
+	expiry      *time.Timer
+	failures    []PreparationUnitFailure
+	// doomed is set at the first final failure: the launch can't start, so the run only fills
+	// the cache, and a new request starts a new run.
+	doomed   bool
+	retrying *preparationRetry
 }
 
+// launchPreparationStore holds the preparations this replica runs. Its timings are fields so tests
+// can shorten them.
 type launchPreparationStore struct {
 	mu       sync.Mutex
 	createMu sync.Mutex
 	records  map[string]*launchPreparationRecord
+	// runs counts the runs still going.
+	runs sync.WaitGroup
+
+	retryWaits     []time.Duration
+	attemptTimeout time.Duration
+	idleTTL        time.Duration
+	maxAge         time.Duration
+	staleEpochWait time.Duration
 }
 
 func newLaunchPreparationStore() *launchPreparationStore {
-	return &launchPreparationStore{records: map[string]*launchPreparationRecord{}}
+	return &launchPreparationStore{
+		records:        map[string]*launchPreparationRecord{},
+		retryWaits:     append([]time.Duration(nil), scheduler.DefaultRetryBackoff...),
+		attemptTimeout: preparationAttemptTimeout,
+		idleTTL:        launchPreparationTTL,
+		maxAge:         launchPreparationMaxAge,
+		staleEpochWait: time.Second,
+	}
 }
 
 func newLaunchPreparationID() string {
@@ -101,6 +202,15 @@ func (s *Server) preparationStore() *launchPreparationStore {
 		s.launchPreparations = newLaunchPreparationStore()
 	}
 	return s.launchPreparations
+}
+
+// HoldsLaunchPreparation reports whether this replica holds the preparation in memory.
+func (s *Server) HoldsLaunchPreparation(id string) bool {
+	cache := s.preparationStore()
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	_, ok := cache.records[id]
+	return ok
 }
 
 func (s *Server) handleCreateLaunchPreparation() http.HandlerFunc {
@@ -155,9 +265,10 @@ func (s *Server) handleCreateLaunchPreparation() http.HandlerFunc {
 
 		record, created, err := s.createPreparationRecord(blueprintID, req, launch.Spec, launch.DependencyProfiles)
 		if err != nil {
+			// No Retry-After: a failed setup isn't a leader's absence, which Studio waits out.
 			code := preparationFailureCode(err, "dependency_prepare_failed")
 			ReplyJSON(w, http.StatusServiceUnavailable, LaunchPreparationResponse{
-				Fingerprint: req.Fingerprint, Status: "failed", Phase: "complete",
+				Fingerprint: req.Fingerprint, Status: "failed", Phase: "complete", GeneratedAt: time.Now().UTC(),
 				Error: &LaunchPreparationError{Code: code, Message: preparationFailureMessage(code)},
 			})
 			return
@@ -179,7 +290,7 @@ func (s *Server) createPreparationRecord(blueprintID string, req LaunchGuildFrom
 	s.pruneLaunchPreparations(now)
 	cache.mu.Lock()
 	for _, existing := range cache.records {
-		if !existing.consumed && existing.userID == req.UserID && existing.orgID == req.OrgID && existing.blueprintID == blueprintID && existing.guildID == *req.GuildID && existing.response.Fingerprint == req.Fingerprint && existing.response.Status != "failed" && existing.response.Status != "canceled" {
+		if !existing.consumed && !existing.doomed && existing.userID == req.UserID && existing.orgID == req.OrgID && existing.blueprintID == blueprintID && existing.guildID == *req.GuildID && existing.response.Fingerprint == req.Fingerprint && existing.response.Status != "failed" && existing.response.Status != "canceled" {
 			cache.mu.Unlock()
 			return existing, false, nil
 		}
@@ -198,9 +309,10 @@ func (s *Server) createPreparationRecord(blueprintID string, req LaunchGuildFrom
 		return nil, false, err
 	}
 	for _, agentSpec := range agentSpecs {
+		profiles := dependencyProfiles[agentSpec.ID]
 		nodeID, scheduleErr := scheduler.GlobalScheduler.ScheduleForCapabilityWithDependencyProfiles(
 			agentSpec,
-			dependencyProfiles[agentSpec.ID],
+			profiles,
 			protocol.RuntimePreparationV1Capability,
 		)
 		if scheduleErr != nil {
@@ -227,18 +339,22 @@ func (s *Server) createPreparationRecord(blueprintID string, req LaunchGuildFrom
 			sum := sha256.Sum256([]byte(strings.Join(requirements, "\x00")))
 			key = nodeID + ":" + hex.EncodeToString(sum[:])
 		}
-		agents = append(agents, preparedAgent{spec: agentSpec, nodeID: nodeID, key: key})
+		agents = append(agents, preparedAgent{spec: agentSpec, nodeID: nodeID, key: key, profiles: profiles})
 	}
 
-	ctx, cancel := context.WithDeadline(context.Background(), now.Add(launchPreparationTTL))
+	ctx, cancelCause := context.WithCancelCause(context.Background())
 	record := &launchPreparationRecord{
 		response: LaunchPreparationResponse{
 			ID: newLaunchPreparationID(), Fingerprint: req.Fingerprint, Status: "queued", Phase: "python_runtime",
-			ExpiresAt: now.Add(launchPreparationTTL),
+			ExpiresAt: now.Add(cache.idleTTL),
 		},
 		userID: req.UserID, orgID: req.OrgID, blueprintID: blueprintID, guildID: *req.GuildID,
-		preflightID: req.PreflightID, agents: agents, cancel: cancel,
+		preflightID: req.PreflightID, agents: agents, createdAt: now,
+		cancel: func() { cancelCause(context.Canceled) },
 	}
+	// The deadline moves while units finish (extendPreparationDeadline), so it is a timer rather
+	// than the context's own deadline.
+	record.expiry = time.AfterFunc(cache.idleTTL, func() { cancelCause(errPreparationExpired) })
 	uniqueNodes := map[string]struct{}{}
 	uniqueEnvironments := map[string]struct{}{}
 	for _, agent := range agents {
@@ -252,15 +368,20 @@ func (s *Server) createPreparationRecord(blueprintID string, req LaunchGuildFrom
 	cache.mu.Lock()
 	if len(cache.records) >= maxLaunchPreparationRecords {
 		cache.mu.Unlock()
-		cancel()
+		record.expiry.Stop()
+		record.cancel()
 		for _, agent := range agents {
 			scheduler.GlobalNodeRegistry.DeallocateCapacity(agent.nodeID, scheduler.RequestedCapacity(agent.spec))
 		}
 		return nil, false, errors.New("launch preparation capacity is exhausted")
 	}
 	cache.records[record.response.ID] = record
+	cache.runs.Add(1)
 	cache.mu.Unlock()
-	go s.runLaunchPreparation(ctx, record)
+	go func() {
+		defer cache.runs.Done()
+		s.runLaunchPreparation(ctx, record)
+	}()
 	return record, true, nil
 }
 
@@ -283,52 +404,408 @@ func (s *Server) pruneLaunchPreparations(now time.Time) {
 	}
 }
 
+// preparationUnit is one unit of a run: Python on a node, or the environment of the agents
+// (indexes into the record's agents) sharing a key.
+type preparationUnit struct {
+	kind   string
+	nodeID string
+	key    string
+	agents []int
+}
+
+// preparationRun is a run's progress per node.
+type preparationRun struct {
+	record       *launchPreparationRecord
+	nodes        map[string]bool
+	pythonDone   map[string]bool
+	pythonFailed map[string]*PreparationUnitFailure
+}
+
+// runLaunchPreparation prepares every unit, carrying on past failures so every broken agent is
+// listed at once, and the work that succeeded stays cached (launch-preparation-failures.md, "The
+// run"). The status stays preparing until the end: any other value ends a client's poll.
 func (s *Server) runLaunchPreparation(ctx context.Context, record *launchPreparationRecord) {
+	defer s.endLaunchPreparation(ctx, record)
 	s.updatePreparation(record, func(response *LaunchPreparationResponse) { response.Status = "preparing" })
-	seenNodes := map[string]struct{}{}
-	for _, agent := range record.agents {
-		if _, exists := seenNodes[agent.nodeID]; exists {
-			continue
+	run := &preparationRun{
+		record: record, nodes: map[string]bool{}, pythonDone: map[string]bool{},
+		pythonFailed: map[string]*PreparationUnitFailure{},
+	}
+	agents := s.preparationAgents(record)
+	var order []string
+	for _, agent := range agents {
+		if !run.nodes[agent.nodeID] {
+			run.nodes[agent.nodeID] = true
+			order = append(order, agent.nodeID)
 		}
-		seenNodes[agent.nodeID] = struct{}{}
-		cached, err := s.prepareOnNode(ctx, record, agent.nodeID, protocol.PrepareRuntimePython, protocol.AgentSpec{})
-		if err != nil {
-			slog.Warn("Launch preparation could not prepare Python", "preparation", record.response.ID, "node", agent.nodeID, "error", err)
-			s.failPreparation(record, preparationFailureCode(err, "python_download_failed"))
+	}
+	for _, nodeID := range order {
+		s.preparePython(ctx, run, nodeID)
+		if ctx.Err() != nil {
 			return
 		}
-		s.completePreparationUnit(record, cached)
 	}
 	s.updatePreparation(record, func(response *LaunchPreparationResponse) { response.Phase = "agent_environments" })
-	seenEnvironments := map[string]struct{}{}
-	for _, agent := range record.agents {
+	for _, unit := range environmentUnits(agents) {
+		s.prepareEnvironment(ctx, run, unit)
+		if ctx.Err() != nil {
+			return
+		}
+	}
+	s.finalizeLaunchPreparation(record)
+}
+
+// endLaunchPreparation stops the run's deadline, and fails a run its deadline ended.
+func (s *Server) endLaunchPreparation(ctx context.Context, record *launchPreparationRecord) {
+	cache := s.preparationStore()
+	cache.mu.Lock()
+	if record.expiry != nil {
+		record.expiry.Stop()
+	}
+	record.retrying = nil
+	expired := errors.Is(context.Cause(ctx), errPreparationExpired) &&
+		(record.response.Status == "queued" || record.response.Status == "preparing")
+	if expired {
+		record.response.Status = "failed"
+		record.response.Phase = "complete"
+		record.response.Error = &LaunchPreparationError{Code: "preparation_expired", Message: preparationFailureMessage("preparation_expired")}
+	}
+	cache.mu.Unlock()
+	if expired {
+		s.releasePreparationPlacements(record)
+	}
+}
+
+func (s *Server) preparationAgents(record *launchPreparationRecord) []preparedAgent {
+	cache := s.preparationStore()
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	return append([]preparedAgent(nil), record.agents...)
+}
+
+// environmentUnits groups the agents by environment key, in the order they come.
+func environmentUnits(agents []preparedAgent) []preparationUnit {
+	var units []preparationUnit
+	index := map[string]int{}
+	for i, agent := range agents {
 		if agent.key == "" {
 			continue
 		}
-		if _, exists := seenEnvironments[agent.key]; exists {
+		if at, ok := index[agent.key]; ok {
+			units[at].agents = append(units[at].agents, i)
 			continue
 		}
-		seenEnvironments[agent.key] = struct{}{}
-		cached, err := s.prepareOnNode(ctx, record, agent.nodeID, protocol.PrepareRuntimeAgentEnvironment, agent.spec)
-		if err != nil {
-			slog.Warn("Launch preparation could not prepare an agent environment",
-				"preparation", record.response.ID, "agent", agent.spec.ID, "class", agent.spec.ClassName, "error", err)
-			s.failPreparation(record, preparationFailureCode(err, "dependency_prepare_failed"))
+		index[agent.key] = len(units)
+		units = append(units, preparationUnit{
+			kind: protocol.PrepareRuntimeAgentEnvironment, nodeID: agent.nodeID, key: agent.key, agents: []int{i},
+		})
+	}
+	return units
+}
+
+// preparePython prepares Python on a node once; a node first seen after a reschedule adds a unit.
+func (s *Server) preparePython(ctx context.Context, run *preparationRun, nodeID string) {
+	if !run.nodes[nodeID] {
+		run.nodes[nodeID] = true
+		s.updatePreparation(run.record, func(response *LaunchPreparationResponse) { response.TotalUnits++ })
+	}
+	unit := preparationUnit{kind: protocol.PrepareRuntimePython, nodeID: nodeID}
+	cached, failure := s.prepareUnit(ctx, run.record, unit)
+	if ctx.Err() != nil {
+		return
+	}
+	if failure != nil {
+		slog.Warn("Launch preparation could not prepare Python", "preparation", run.record.response.ID, "node", nodeID,
+			"cause", failure.Cause, "message", failure.Message)
+		run.pythonFailed[nodeID] = failure
+		s.recordUnitFailure(run.record, *failure)
+		return
+	}
+	run.pythonDone[nodeID] = true
+	s.completePreparationUnit(run.record, cached)
+}
+
+// prepareEnvironment prepares one environment. A node without the app's files is skipped for
+// another capable node, as a launch skips a node without the agent's class; the unit fails only
+// when no node is left.
+func (s *Server) prepareEnvironment(ctx context.Context, run *preparationRun, unit preparationUnit) {
+	tried := []string{}
+	for {
+		if failed := run.pythonFailed[unit.nodeID]; failed != nil {
+			s.recordUnitFailure(run.record, PreparationUnitFailure{
+				Kind: unit.kind, NodeID: unit.nodeID, EnvKey: envKeyOf(unit), Agents: s.unitAgents(run.record, unit),
+				Reason: failed.Reason, Cause: failed.Cause, Terminal: failed.Terminal,
+				Message: "Not tried: Python failed on this machine", Blocked: true,
+			})
 			return
 		}
-		s.completePreparationUnit(record, cached)
+		if !run.pythonDone[unit.nodeID] {
+			s.preparePython(ctx, run, unit.nodeID)
+			if ctx.Err() != nil {
+				return
+			}
+			continue
+		}
+		cached, failure := s.prepareUnit(ctx, run.record, unit)
+		if ctx.Err() != nil {
+			return
+		}
+		if failure == nil {
+			s.completePreparationUnit(run.record, cached)
+			return
+		}
+		if failure.Cause == string(launchevents.CauseForgeMisconfigured) {
+			tried = append(tried, unit.nodeID)
+			if next, ok := s.rescheduleUnit(run.record, unit, tried); ok {
+				slog.Info("Launch preparation: a node has no copy of the app; trying another",
+					"preparation", run.record.response.ID, "node", unit.nodeID, "next", next.nodeID)
+				unit = next
+				continue
+			}
+		}
+		slog.Warn("Launch preparation could not prepare an agent environment", "preparation", run.record.response.ID,
+			"node", unit.nodeID, "cause", failure.Cause, "message", failure.Message)
+		s.recordUnitFailure(run.record, *failure)
+		return
 	}
-	s.finalizeLaunchPreparation(record)
+}
+
+// rescheduleUnit moves a unit's agents to a capable node outside tried. The first agent is
+// scheduled; the others share its environment, so they go to the same node.
+func (s *Server) rescheduleUnit(record *launchPreparationRecord, unit preparationUnit, tried []string) (preparationUnit, bool) {
+	cache := s.preparationStore()
+	cache.mu.Lock()
+	first := record.agents[unit.agents[0]]
+	cache.mu.Unlock()
+	nodeID, err := scheduler.GlobalScheduler.ScheduleForCapabilityExcluding(
+		first.spec, first.profiles, protocol.RuntimePreparationV1Capability, tried)
+	if err != nil {
+		return unit, false
+	}
+	suffix := strings.TrimPrefix(unit.key, unit.nodeID)
+	next := preparationUnit{kind: unit.kind, nodeID: nodeID, key: nodeID + suffix, agents: unit.agents}
+	cache.mu.Lock()
+	released := record.released
+	for n, i := range unit.agents {
+		agent := &record.agents[i]
+		capacity := scheduler.RequestedCapacity(agent.spec)
+		if !released {
+			scheduler.GlobalNodeRegistry.DeallocateCapacity(agent.nodeID, capacity)
+			if n > 0 {
+				scheduler.GlobalNodeRegistry.AllocateCapacity(nodeID, capacity)
+			}
+		} else if n == 0 {
+			// The launch can't start: the node is only wanted for the cache.
+			scheduler.GlobalNodeRegistry.DeallocateCapacity(nodeID, capacity)
+		}
+		agent.nodeID, agent.key = nodeID, next.key
+	}
+	cache.mu.Unlock()
+	return next, true
+}
+
+// prepareUnit tries a unit until it succeeds or fails for good: a temporary cause gets the launch
+// schedule's attempts and waits, an unknown failure one more attempt, and a final cause none.
+func (s *Server) prepareUnit(ctx context.Context, record *launchPreparationRecord, unit preparationUnit) (bool, *PreparationUnitFailure) {
+	cache := s.preparationStore()
+	previousUnknown := ""
+	for attempt := 1; ; attempt++ {
+		cached, failure := s.prepareAttempt(ctx, record, unit)
+		if ctx.Err() != nil {
+			return false, nil
+		}
+		if failure == nil {
+			s.setRetrying(record, nil)
+			return cached, nil
+		}
+		cause := launchevents.Cause(failure.Cause)
+		maxAttempts, retry := 1, false
+		switch {
+		case launchevents.IsTemporaryCause(cause):
+			maxAttempts = preparationMaxAttempts
+			retry = attempt < maxAttempts
+			failure.Terminal = false
+		case cause == "" || cause == launchevents.CauseUnknown:
+			// Retried once; the same failure twice is final, as for a launch.
+			maxAttempts = 2
+			normalized := launchevents.NormalizeMessage(failure.Message)
+			if attempt == 1 {
+				retry, previousUnknown = true, normalized
+			} else {
+				failure.Terminal = normalized == previousUnknown
+			}
+		default:
+			failure.Terminal = launchevents.Verdict(launchevents.Reason(failure.Reason), cause)
+		}
+		if !retry {
+			s.setRetrying(record, nil)
+			return false, failure
+		}
+		wait := cache.retryWaits[min(attempt-1, len(cache.retryWaits)-1)]
+		s.setRetrying(record, &preparationRetry{
+			kind: unit.kind, agents: failure.Agents, reason: failure.Reason, cause: failure.Cause,
+			attempt: attempt + 1, maxAttempts: maxAttempts, at: time.Now().Add(wait),
+		})
+		timer := time.NewTimer(wait)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return false, nil
+		case <-timer.C:
+		}
+	}
+}
+
+// prepareAttempt sends a unit to its node once, within the attempt's deadline. A stale-epoch
+// refusal ran nothing and is sent again with a fresh stamp.
+func (s *Server) prepareAttempt(ctx context.Context, record *launchPreparationRecord, unit preparationUnit) (bool, *PreparationUnitFailure) {
+	cache := s.preparationStore()
+	attemptCtx, cancel := context.WithTimeout(ctx, cache.attemptTimeout)
+	defer cancel()
+	agentSpec := protocol.AgentSpec{}
+	if unit.kind == protocol.PrepareRuntimeAgentEnvironment {
+		cache.mu.Lock()
+		agentSpec = record.agents[unit.agents[0]].spec
+		cache.mu.Unlock()
+	}
+	fail := func(reason launchevents.Reason, cause launchevents.Cause, message string) *PreparationUnitFailure {
+		return s.unitFailure(record, unit, &protocol.PrepareFailure{Reason: string(reason), Cause: string(cause), Message: message})
+	}
+	for {
+		cached, err := s.prepareOnNodeFor(attemptCtx, record, unit.nodeID, unit.kind, agentSpec, cache.attemptTimeout)
+		if err == nil {
+			return cached, nil
+		}
+		if ctx.Err() != nil {
+			return false, nil
+		}
+		var nodeErr *nodePrepareError
+		switch {
+		case errors.As(err, &nodeErr) && nodeErr.failure == nil && nodeErr.text == staleEpochAnswer:
+			timer := time.NewTimer(cache.staleEpochWait)
+			select {
+			case <-attemptCtx.Done():
+				timer.Stop()
+			case <-timer.C:
+				continue
+			}
+			if ctx.Err() != nil {
+				return false, nil
+			}
+			return false, fail(launchevents.ReasonNodeUnavailable, launchevents.CauseTimeout,
+				"The machine didn't take the preparation in time")
+		case errors.As(err, &nodeErr):
+			return false, s.unitFailure(record, unit, nodeErr.classified())
+		case errors.Is(err, errPrepareNoAnswer) || attemptCtx.Err() != nil:
+			return false, fail(launchevents.ReasonNodeUnavailable, launchevents.CauseTimeout,
+				fmt.Sprintf("The machine didn't answer within %s", cache.attemptTimeout))
+		default:
+			return false, fail(launchevents.ReasonNodeUnavailable, launchevents.CauseRuntimeUnreachable,
+				launchevents.CutMessage(agentlog.Scrub(err.Error())))
+		}
+	}
+}
+
+// unitFailure is a node's failure as its unit's.
+func (s *Server) unitFailure(record *launchPreparationRecord, unit preparationUnit, failure *protocol.PrepareFailure) *PreparationUnitFailure {
+	agents := []PreparationUnitAgent{}
+	if unit.kind == protocol.PrepareRuntimeAgentEnvironment {
+		agents = s.unitAgents(record, unit)
+	}
+	return &PreparationUnitFailure{
+		Kind: unit.kind, NodeID: unit.nodeID, EnvKey: envKeyOf(unit), Agents: agents,
+		Reason: failure.Reason, Cause: failure.Cause, Terminal: failure.Terminal,
+		Message: launchevents.CutMessage(failure.Message),
+		Lines:   protocol.CapLines(failure.Lines, protocol.MaxPrepareLines, protocol.MaxPrepareLineBytes),
+	}
+}
+
+func (s *Server) unitAgents(record *launchPreparationRecord, unit preparationUnit) []PreparationUnitAgent {
+	cache := s.preparationStore()
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	agents := make([]PreparationUnitAgent, 0, len(unit.agents))
+	for _, i := range unit.agents {
+		spec := record.agents[i].spec
+		agents = append(agents, PreparationUnitAgent{AgentID: spec.ID, AgentName: spec.Name})
+	}
+	return agents
+}
+
+// envKeyOf is a unit's environment key without its node.
+func envKeyOf(unit preparationUnit) string {
+	if unit.key == "" {
+		return ""
+	}
+	return strings.TrimPrefix(strings.TrimPrefix(unit.key, unit.nodeID), ":")
+}
+
+// recordUnitFailure lists a failed unit. The first final failure releases the placements, since
+// the launch can't start; the run carries on for the cache.
+func (s *Server) recordUnitFailure(record *launchPreparationRecord, failure PreparationUnitFailure) {
+	cache := s.preparationStore()
+	cache.mu.Lock()
+	if record.response.Status != "queued" && record.response.Status != "preparing" {
+		cache.mu.Unlock()
+		return
+	}
+	record.failures = append(record.failures, failure)
+	record.response.FailedUnits++
+	s.extendPreparationDeadlineLocked(record)
+	release := failure.Terminal && !record.doomed
+	if failure.Terminal {
+		record.doomed = true
+	}
+	cache.mu.Unlock()
+	if release {
+		s.releasePreparationPlacements(record)
+	}
+}
+
+func (s *Server) setRetrying(record *launchPreparationRecord, retry *preparationRetry) {
+	cache := s.preparationStore()
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	record.retrying = retry
+}
+
+// extendPreparationDeadlineLocked moves a running preparation's deadline to the TTL from now, up
+// to its maximum age: a build may itself take 30 minutes, which a deadline fixed at creation
+// can't fit with retries.
+func (s *Server) extendPreparationDeadlineLocked(record *launchPreparationRecord) {
+	cache := s.preparationStore()
+	if record.response.Status != "queued" && record.response.Status != "preparing" {
+		return
+	}
+	deadline := time.Now().UTC().Add(cache.idleTTL)
+	if limit := record.createdAt.Add(cache.maxAge); deadline.After(limit) {
+		deadline = limit
+	}
+	if !deadline.After(record.response.ExpiresAt) {
+		return
+	}
+	record.response.ExpiresAt = deadline
+	if record.expiry != nil {
+		record.expiry.Reset(time.Until(deadline))
+	}
 }
 
 func (s *Server) finalizeLaunchPreparation(record *launchPreparationRecord) {
 	cache := s.preparationStore()
 	cache.mu.Lock()
-	defer cache.mu.Unlock()
 	if record.response.Status != "preparing" {
+		cache.mu.Unlock()
 		return
 	}
-	expiresAt := time.Now().UTC().Add(launchPreparationTTL)
+	if len(record.failures) > 0 {
+		record.response.Status = "failed"
+		record.response.Phase = "complete"
+		cache.mu.Unlock()
+		s.releasePreparationPlacements(record)
+		return
+	}
+	defer cache.mu.Unlock()
+	expiresAt := time.Now().UTC().Add(cache.idleTTL)
 	for _, agent := range record.agents {
 		reserved, err := scheduler.GlobalPreparedPlacementMap.Reserve(scheduler.PreparedPlacement{
 			PreparationID: record.response.ID, GuildID: record.guildID, AgentID: agent.spec.ID,
@@ -384,7 +861,45 @@ func waitForStamp(ctx context.Context, d LeaderDecisions, nodeID string, wait ti
 	}
 }
 
+// errPrepareNoAnswer is a node that didn't answer a prepare command in time.
+var errPrepareNoAnswer = errors.New("runtime preparation timed out")
+
+// nodePrepareError is a node's refusal of a prepare command. Its text is the node's error, as
+// before, so app upgrades record what they did; failure is the node's classification, absent from
+// a node built before it.
+type nodePrepareError struct {
+	text    string
+	failure *protocol.PrepareFailure
+}
+
+func (e *nodePrepareError) Error() string { return e.text }
+
+// classified is the node's failure; an older node's text is unknown, scrubbed, and its lines.
+func (e *nodePrepareError) classified() *protocol.PrepareFailure {
+	if e.failure != nil {
+		return e.failure
+	}
+	var lines []string
+	for _, line := range strings.Split(strings.TrimRight(strings.ReplaceAll(e.text, "\r\n", "\n"), "\n"), "\n") {
+		lines = append(lines, agentlog.Scrub(line))
+	}
+	lines = protocol.CapLines(lines, protocol.MaxPrepareLines, protocol.MaxPrepareLineBytes)
+	message := ""
+	for i := len(lines) - 1; i >= 0 && message == ""; i-- {
+		message = strings.TrimSpace(lines[i])
+	}
+	return &protocol.PrepareFailure{
+		Reason: string(launchevents.ReasonDependencyInstall), Cause: string(launchevents.CauseUnknown),
+		Message: message, Lines: lines,
+	}
+}
+
 func (s *Server) prepareOnNode(ctx context.Context, record *launchPreparationRecord, nodeID, kind string, agentSpec protocol.AgentSpec) (bool, error) {
+	return s.prepareOnNodeFor(ctx, record, nodeID, kind, agentSpec, launchPreparationTTL)
+}
+
+// prepareOnNodeFor sends one prepare command and waits up to wait for the node's answer.
+func (s *Server) prepareOnNodeFor(ctx context.Context, record *launchPreparationRecord, nodeID, kind string, agentSpec protocol.AgentSpec, wait time.Duration) (bool, error) {
 	requestID := "prepare-" + newLaunchPreparationID()
 	payload, _ := json.Marshal(protocol.PrepareRuntimeRequest{
 		RequestID: requestID, OrganizationID: record.orgID, GuildID: record.guildID, Kind: kind, AgentSpec: agentSpec,
@@ -402,18 +917,14 @@ func (s *Server) prepareOnNode(ctx context.Context, record *launchPreparationRec
 	if err := s.preparationControl.Push(ctx, scheduler.NodeControlTopic(nodeID), wrapper); err != nil {
 		return false, err
 	}
-	response, err := s.preparationControl.WaitResponse(ctx, requestID, launchPreparationTTL)
+	response, err := s.preparationControl.WaitResponse(ctx, requestID, wait)
 	if err != nil {
 		return false, err
 	}
 	if len(response) == 0 {
-		return false, errors.New("runtime preparation timed out")
+		return false, errPrepareNoAnswer
 	}
-	var result struct {
-		Success bool   `json:"success"`
-		Error   string `json:"error"`
-		Cached  bool   `json:"cached"`
-	}
+	var result protocol.PrepareRuntimeResponse
 	if err := json.Unmarshal(response, &result); err != nil {
 		return false, err
 	}
@@ -421,7 +932,7 @@ func (s *Server) prepareOnNode(ctx context.Context, record *launchPreparationRec
 		if result.Error == "" {
 			result.Error = "worker rejected runtime preparation"
 		}
-		return false, errors.New(result.Error)
+		return false, &nodePrepareError{text: result.Error, failure: result.Failure}
 	}
 	return result.Cached, nil
 }
@@ -437,19 +948,110 @@ func (s *Server) updatePreparation(record *launchPreparationRecord, update func(
 }
 
 func (s *Server) completePreparationUnit(record *launchPreparationRecord, cached bool) {
-	s.updatePreparation(record, func(response *LaunchPreparationResponse) {
-		response.CompletedUnits++
-		if cached {
-			response.CachedUnits++
-		}
-	})
+	cache := s.preparationStore()
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	if current := cache.records[record.response.ID]; current == nil ||
+		(current.response.Status != "queued" && current.response.Status != "preparing") {
+		return
+	}
+	record.response.CompletedUnits++
+	if cached {
+		record.response.CachedUnits++
+	}
+	s.extendPreparationDeadlineLocked(record)
 }
 
+// launchPreparationSnapshot is the record's response, copied with its slices under the lock, since
+// the run appends to them while it is encoded.
 func (s *Server) launchPreparationSnapshot(record *launchPreparationRecord) LaunchPreparationResponse {
 	cache := s.preparationStore()
 	cache.mu.Lock()
 	defer cache.mu.Unlock()
-	return record.response
+	return snapshotLocked(record, time.Now().UTC())
+}
+
+func snapshotLocked(record *launchPreparationRecord, now time.Time) LaunchPreparationResponse {
+	response := record.response
+	response.GeneratedAt = now
+	running := response.Status == "queued" || response.Status == "preparing"
+	if record.retrying != nil && running {
+		retry := record.retrying
+		response.Retrying = &PreparationRetrying{
+			Kind: retry.kind, Agents: append([]PreparationUnitAgent{}, retry.agents...), Reason: retry.reason,
+			Cause: retry.cause, Attempt: retry.attempt, MaxAttempts: retry.maxAttempts,
+			RetryInS: max(0, int(math.Ceil(retry.at.Sub(now).Seconds()))),
+		}
+	}
+	if response.Error != nil {
+		copied := *response.Error
+		response.Error = &copied
+	} else if len(record.failures) > 0 && (running || response.Status == "failed") {
+		response.Error = unitsError(record.failures, response.Status == "failed")
+		capPreparationResponse(&response, maxPreparationResponseBytes)
+	}
+	return response
+}
+
+// unitsError summarises failed units: the first one's message, and terminal when every cause is
+// final. Lines are sent only once the run has failed.
+func unitsError(failures []PreparationUnitFailure, withLines bool) *LaunchPreparationError {
+	code := "dependency_prepare_failed"
+	terminal := true
+	units := make([]PreparationUnitFailure, len(failures))
+	for i, failure := range failures {
+		units[i] = failure
+		units[i].Agents = append([]PreparationUnitAgent{}, failure.Agents...)
+		if withLines {
+			units[i].Lines = append([]string(nil), failure.Lines...)
+		} else {
+			units[i].Lines = nil
+		}
+		if failure.Kind == protocol.PrepareRuntimePython {
+			code = "python_download_failed"
+		}
+		terminal = terminal && failure.Terminal
+	}
+	return &LaunchPreparationError{Code: code, Message: failures[0].Message, Terminal: &terminal, Units: units}
+}
+
+// capPreparationResponse keeps the response within limit bytes of JSON, dropping the oldest lines
+// of the largest units first.
+func capPreparationResponse(response *LaunchPreparationResponse, limit int) {
+	if response.Error == nil {
+		return
+	}
+	data, err := json.Marshal(response)
+	if err != nil || len(data) <= limit {
+		return
+	}
+	units := response.Error.Units
+	sizes := make([]int, len(units))
+	lineSize := func(line string) int {
+		encoded, _ := json.Marshal(line)
+		return len(encoded) + 1
+	}
+	for i, unit := range units {
+		for _, line := range unit.Lines {
+			sizes[i] += lineSize(line)
+		}
+	}
+	size := len(data)
+	for size > limit {
+		largest := -1
+		for i := range units {
+			if len(units[i].Lines) > 0 && (largest < 0 || sizes[i] > sizes[largest]) {
+				largest = i
+			}
+		}
+		if largest < 0 {
+			return
+		}
+		dropped := lineSize(units[largest].Lines[0])
+		units[largest].Lines = units[largest].Lines[1:]
+		sizes[largest] -= dropped
+		size -= dropped
+	}
 }
 
 func preparationFailureMessage(code string) string {
@@ -467,13 +1069,18 @@ func preparationFailureMessage(code string) string {
 	}
 }
 
-func (s *Server) failPreparation(record *launchPreparationRecord, code string) {
-	s.releasePreparationPlacements(record)
-	s.updatePreparation(record, func(response *LaunchPreparationResponse) {
-		response.Status = "failed"
-		response.Phase = "complete"
-		response.Error = &LaunchPreparationError{Code: code, Message: preparationFailureMessage(code)}
-	})
+// preparationErrorCodeLocked is a finished record's error code.
+func preparationErrorCodeLocked(record *launchPreparationRecord) string {
+	if record.response.Error != nil && record.response.Error.Code != "" {
+		return record.response.Error.Code
+	}
+	if len(record.failures) > 0 {
+		return unitsError(record.failures, false).Code
+	}
+	if record.response.Status == "canceled" {
+		return "preparation_canceled"
+	}
+	return "dependency_prepare_failed"
 }
 
 func (s *Server) releasePreparationPlacements(record *launchPreparationRecord) {
@@ -514,7 +1121,8 @@ func (s *Server) handleGetLaunchPreparation() http.HandlerFunc {
 			ReplyError(w, http.StatusForbidden, "launch preparation belongs to another identity")
 			return
 		}
-		expired := !record.response.ExpiresAt.After(time.Now().UTC())
+		now := time.Now().UTC()
+		expired := !record.response.ExpiresAt.After(now)
 		if expired {
 			record.response.Status = "failed"
 			record.response.Phase = "complete"
@@ -523,7 +1131,7 @@ func (s *Server) handleGetLaunchPreparation() http.HandlerFunc {
 				record.cancel()
 			}
 		}
-		response := record.response
+		response := snapshotLocked(record, now)
 		cache.mu.Unlock()
 		if expired {
 			s.releasePreparationPlacements(record)
@@ -590,16 +1198,12 @@ func (s *Server) validateLaunchPreparation(id string, req LaunchGuildFromBluepri
 		return nil, code
 	}
 	if record.response.Status != "ready" {
-		code := "dependency_prepare_failed"
-		if record.response.Error != nil && record.response.Error.Code != "" {
-			code = record.response.Error.Code
-		} else if record.response.Status == "canceled" {
-			code = "preparation_canceled"
-		} else if record.response.Status == "queued" || record.response.Status == "preparing" {
+		code := preparationErrorCodeLocked(record)
+		if record.response.Status == "queued" || record.response.Status == "preparing" {
 			record.response.Status = "failed"
 			record.response.Phase = "complete"
-			record.response.Error = &LaunchPreparationError{
-				Code: code, Message: preparationFailureMessage(code),
+			if record.response.Error == nil && len(record.failures) == 0 {
+				record.response.Error = &LaunchPreparationError{Code: code, Message: preparationFailureMessage(code)}
 			}
 			if record.cancel != nil {
 				record.cancel()

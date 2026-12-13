@@ -55,7 +55,9 @@ type Server struct {
 	launchPreflights   *launchPreflightCache
 	launchPreparations *launchPreparationStore
 	preparationControl control.ControlPlane
-	upgradePlanStore   *upgradePlanCache
+	// liveRecords, when set, are the node records the agent log endpoint asks from.
+	liveRecords      LiveRecords
+	upgradePlanStore *upgradePlanCache
 	// upgradeOwner names this server when it claims a chat update.
 	upgradeOwner string
 	// upgradeTimings overrides defaultUpgradeTimings in tests.
@@ -315,7 +317,7 @@ func (s *Server) buildRouter() *gin.Engine {
 		router.GET("/dependencies", wrapHTTP(handleListConfiguredDependencies(s.store, s.dependencyOrgID)))
 		router.GET("/dependencies/provided-type/:provided_type", wrapHTTPWithPathValues(handleListConfiguredDependencies(s.store, s.dependencyOrgID), "provided_type"))
 		router.GET("/catalog/agents/:class_name/dependencies", wrapHTTPWithPathValues(handleGetCatalogAgentDependenciesByClassName(s.store), "class_name"))
-		router.GET("/ws/guilds/:id/usercomms/:user_id/:user_name", wrapHTTPWithPathValues(gateway.UserCommsHandler(s.msgClient, s.store, gemGen), "id", "user_id", "user_name"))
+		router.GET("/ws/guilds/:id/usercomms/:user_id/:user_name", wrapHTTPWithPathValues(s.onlyTheCaller(gateway.UserCommsHandler(s.msgClient, s.store, gemGen)), "id", "user_id", "user_name"))
 		router.GET("/ws/guilds/:id/syscomms/:user_id", wrapHTTPWithPathValues(gateway.SysCommsHandler(s.msgClient, s.store, gemGen), "id", "user_id"))
 
 		// Contract-first REST surface. Secrets and OAuth are part of this

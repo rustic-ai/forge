@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sync"
 	"time"
 
@@ -83,6 +84,20 @@ func (r *Reconciler) TermStarted(now time.Time) {
 	r.inv.termStart = now
 	r.inv.views = map[string]*nodeView{}
 	r.inv.stoppingSeen = map[string]time.Time{}
+}
+
+// LiveRecords returns the latest record read of every node registered now: every replica reads
+// the records, so any replica can answer from them.
+func (r *Reconciler) LiveRecords() []nodestate.NodeRecord {
+	r.inv.mu.Lock()
+	defer r.inv.mu.Unlock()
+	out := make([]nodestate.NodeRecord, 0, len(r.inv.latest))
+	for id, rec := range r.inv.latest {
+		if r.registry.IsRegistered(id) {
+			out = append(out, rec)
+		}
+	}
+	return out
 }
 
 // latestRecord is the node's latest record read.
@@ -414,7 +429,10 @@ func (r *Reconciler) reconcilePlacedEntry(ctx context.Context, rec *nodestate.No
 	return AgentPlacement{}, false
 }
 
-// applyListedFailure retries or fails a launch its node lists failed (row 10).
+// applyListedFailure retries or fails a launch its node lists failed (row 10). A node that
+// classifies failures lists the cause, its verdict, the message and the fingerprint, and the
+// failure is judged by the same rule as a failed status; an older node's listing has only the
+// reason, which decides as before.
 func (r *Reconciler) applyListedFailure(ctx context.Context, rec *nodestate.NodeRecord, e nodestate.RunningLaunch, p AgentPlacement, silent bool) {
 	reason := launchevents.ReasonInternalError
 	if e.Reason != "" {
@@ -423,12 +441,15 @@ func (r *Reconciler) applyListedFailure(ctx context.Context, rec *nodestate.Node
 	if p.State == SpawnFailed || p.State == SpawnRetryWait && !silent {
 		return
 	}
-	message := fmt.Sprintf("agent launch failed on node %s (%s)", rec.NodeID, reason)
-	if launchevents.IsTerminal(reason) {
-		r.failLaunch(ctx, p, reason, message)
-	} else {
-		r.retryOrFailFrom(ctx, p, reason, message, time.Now())
+	message := e.Message
+	if message == "" {
+		message = fmt.Sprintf("agent launch failed on node %s (%s)", rec.NodeID, reason)
 	}
+	f := launchFailure{Reason: reason, Message: message}
+	if slices.Contains(rec.Capabilities, protocol.LaunchCausesCapability) {
+		f.Cause, f.Fingerprint = launchevents.ReadCause(e.Cause), e.Fingerprint
+	}
+	r.applyObservedFailure(ctx, p, f, e.Terminal, rec.NodeID, time.Now())
 }
 
 // markListed moves a placement not yet running as its node lists it: running (row 11), or

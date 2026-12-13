@@ -36,6 +36,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"os"
 	"os/exec"
@@ -48,10 +49,12 @@ import (
 	"sync"
 	"time"
 
+	"github.com/rustic-ai/forge/forge-go/agentlog"
 	"github.com/rustic-ai/forge/forge-go/applayers"
 	"github.com/rustic-ai/forge/forge-go/forgepath"
 	"github.com/rustic-ai/forge/forge-go/protocol"
 	"github.com/rustic-ai/forge/forge-go/registry"
+	"github.com/rustic-ai/forge/forge-go/uvfailure"
 )
 
 // MarkerFile records an environment's contents and marks it complete.
@@ -209,6 +212,26 @@ type build struct {
 	err  error
 }
 
+// ErrAppFilesMissing is a lock this machine has no copy of: the app version's files aren't in its
+// apps folder. ErrAppFilesMismatch is a copy that isn't the installed one, as a stale copy in a
+// shared folder is.
+var (
+	ErrAppFilesMissing  = errors.New("this machine has no copy of the app")
+	ErrAppFilesMismatch = errors.New("this machine's copy of the app doesn't match the installed one")
+)
+
+// AppFilesError is ErrAppFilesMissing or ErrAppFilesMismatch for one app version; its text is the
+// underlying error's.
+type AppFilesError struct {
+	App, Version string
+	Kind         error
+	Err          error
+}
+
+func (e *AppFilesError) Error() string        { return e.Err.Error() }
+func (e *AppFilesError) Unwrap() error        { return e.Err }
+func (e *AppFilesError) Is(target error) bool { return target == e.Kind }
+
 // LockPath returns the lock file's path on this node, checking that it stays
 // inside the installed app's folder.
 func LockPath(lock *protocol.AgentLock) (string, error) {
@@ -236,11 +259,19 @@ func ReadLock(lock *protocol.AgentLock) ([]byte, []Requirement, error) {
 	}
 	data, err := os.ReadFile(lockPath)
 	if err != nil {
-		return nil, nil, fmt.Errorf("read lock %s: %w", lock.File, err)
+		wrapped := fmt.Errorf("read lock %s: %w", lock.File, err)
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, nil, &AppFilesError{App: lock.App, Version: lock.Version, Kind: ErrAppFilesMissing, Err: wrapped}
+		}
+		return nil, nil, wrapped
 	}
 	sum := sha256.Sum256(data)
 	if lock.SHA256 == "" || !strings.EqualFold(hex.EncodeToString(sum[:]), lock.SHA256) {
-		return nil, nil, fmt.Errorf("lock %s of %s %s does not match the installed package's hash", lock.File, lock.App, lock.Version)
+		mismatch := fmt.Errorf("lock %s of %s %s does not match the installed package's hash", lock.File, lock.App, lock.Version)
+		if lock.SHA256 == "" {
+			return nil, nil, mismatch
+		}
+		return nil, nil, &AppFilesError{App: lock.App, Version: lock.Version, Kind: ErrAppFilesMismatch, Err: mismatch}
 	}
 	requirements, err := ParseLock(data)
 	if err != nil {
@@ -847,12 +878,17 @@ func runUV(ctx context.Context, executable string, args, env []string) ([]byte, 
 		if len(detail) > 2048 {
 			detail = detail[len(detail)-2048:]
 		}
-		if detail != "" {
-			return out, fmt.Errorf("%w: %s", err, detail)
-		}
-		return out, err
+		clean := scrubber(env)
+		return out, uvfailure.New(err, stderr.String(), clean(detail), clean)
 	}
 	return out, nil
+}
+
+// scrubber removes secrets from uv's output: the values of env's secret variables, then the
+// secret-like strings agentlog.Scrub finds, such as a token in an index URL.
+func scrubber(env []string) func(string) string {
+	secrets := agentlog.SecretEnvValues(env)
+	return func(text string) string { return agentlog.Scrub(agentlog.RemoveValues(text, secrets)) }
 }
 
 // platformPrefix names the folder of the platform-only environment under

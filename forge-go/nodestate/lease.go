@@ -18,6 +18,8 @@ type LeaseConfig struct {
 	Store        LeaseStore
 	NodeID       string
 	ForgeVersion string
+	// UVVersion is the uv this node installs packages with, for reports.
+	UVVersion    string
 	Capabilities []string
 	Capacity     Capacity
 	// ReadyProfiles returns the dependency profiles the node can run now.
@@ -152,7 +154,7 @@ func (l *Lease) record() *NodeRecord {
 	l.seq++
 	rec := &NodeRecord{
 		NodeID: l.cfg.NodeID, Incarnation: l.incarnation, Seq: l.seq, Epoch: l.epoch,
-		ForgeVersion: l.cfg.ForgeVersion, Capabilities: l.cfg.Capabilities, Capacity: l.cfg.Capacity,
+		ForgeVersion: l.cfg.ForgeVersion, UVVersion: l.cfg.UVVersion, Capabilities: l.cfg.Capabilities, Capacity: l.cfg.Capacity,
 	}
 	l.mu.Unlock()
 	if l.cfg.ReadyProfiles != nil {

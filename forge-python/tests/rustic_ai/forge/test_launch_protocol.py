@@ -389,6 +389,7 @@ def test_an_agent_that_fails_to_start_leaves_its_reason(clean_env, tmp_path):
     failing = MagicMock()
     failing.launch_id = "L42"
     failing.launch_failure_reason = LaunchFailureReason.AGENT_INIT_FAILED
+    failing.launch_failure_cause = None  # an older core has no cause
     failing.launch_failure_reported = True
     failing.run.side_effect = RuntimeError("boom")
 
@@ -401,6 +402,26 @@ def test_an_agent_that_fails_to_start_leaves_its_reason(clean_env, tmp_path):
         "reason": "agent_init_failed",
         "reported": True,
     }
+
+
+def test_an_agent_that_fails_to_start_leaves_its_cause(clean_env, tmp_path):
+    """The node decides whether to restart from the result: an exception in the agent's
+    constructor is final, so it is not restarted until the crash loop."""
+    from rustic_ai.core.agents.system.launch import LaunchFailureCause
+
+    clean_env.setenv("FORGE_LAUNCH_MANIFEST", manifest(tmp_path))
+    failing = MagicMock()
+    failing.launch_id = "L43"
+    failing.launch_failure_reason = LaunchFailureReason.AGENT_INIT_FAILED
+    failing.launch_failure_cause = LaunchFailureCause.AGENT_ERROR
+    failing.launch_failure_reported = True
+    failing.run.side_effect = RuntimeError("boom")
+
+    with patch("rustic_ai.forge.agent_runner.ForgeAgentWrapper", return_value=failing):
+        assert run_main() == 1
+
+    result = json.loads((tmp_path / ".forge" / "launch-result-L43.json").read_text())
+    assert result["cause"] == "agent_error" and result["reason"] == "agent_init_failed"
 
 
 def test_no_result_is_written_without_a_launch_id(clean_env, tmp_path):

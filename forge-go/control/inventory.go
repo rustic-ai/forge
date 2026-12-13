@@ -5,6 +5,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/rustic-ai/forge/forge-go/launchevents"
 	"github.com/rustic-ai/forge/forge-go/nodestate"
 	"github.com/rustic-ai/forge/forge-go/protocol"
 	"github.com/rustic-ai/forge/forge-go/supervisor"
@@ -44,6 +45,12 @@ type preparingLaunch struct {
 type failedLaunch struct {
 	reason string
 	since  time.Time
+	// cause, terminal, message and fingerprint are listed with the failure, for the leader's
+	// verdict (launch-verdicts-and-agent-status.md, "Failure verdicts").
+	cause       launchevents.Cause
+	terminal    bool
+	message     string
+	fingerprint string
 }
 
 // nodeInventory is the handler's own part of the node's inventory: launches still preparing,
@@ -262,7 +269,7 @@ func (h *ControlQueueHandler) markPreparing(req *protocol.SpawnRequest) {
 // markFailed lists a launch that failed in the handler as failed, with its reason, in place of
 // its preparing listing, until the node receives a stop of it. A launch a stop already ended, or a
 // fence abandoned, keeps that.
-func (h *ControlQueueHandler) markFailed(req *protocol.SpawnRequest, reason string) {
+func (h *ControlQueueHandler) markFailed(req *protocol.SpawnRequest, failure failedLaunch) {
 	key := keyOf(req)
 	h.inventory.mu.Lock()
 	defer h.inventory.mu.Unlock()
@@ -271,7 +278,8 @@ func (h *ControlQueueHandler) markFailed(req *protocol.SpawnRequest, reason stri
 		return
 	}
 	delete(h.inventory.preparing, key)
-	h.inventory.failed[key] = failedLaunch{reason: reason, since: time.Now().UTC()}
+	failure.since = time.Now().UTC()
+	h.inventory.failed[key] = failure
 }
 
 // recordRefused lists a launch refused because the node runs the agent under another launch.
@@ -414,6 +422,7 @@ func (h *ControlQueueHandler) Inventory() ([]nodestate.RunningLaunch, []nodestat
 		merged[key] = nodestate.RunningLaunch{
 			GuildID: key.guildID, AgentID: key.agentID, LaunchID: key.launchID, Generation: key.generation,
 			State: nodestate.StateFailed, Reason: f.reason, Since: f.since,
+			Cause: string(f.cause), Terminal: f.terminal, Message: f.message, Fingerprint: f.fingerprint,
 		}
 	}
 	refused := make([]nodestate.RefusedLaunch, 0, len(h.inventory.refused))
@@ -431,6 +440,7 @@ func (h *ControlQueueHandler) Inventory() ([]nodestate.RunningLaunch, []nodestat
 			merged[key] = nodestate.RunningLaunch{
 				GuildID: l.GuildID, AgentID: l.AgentID, LaunchID: l.LaunchID, Generation: l.Generation,
 				State: string(l.State), Reason: l.Reason, PID: l.PID, Since: l.Since,
+				Cause: string(l.Cause), Terminal: l.Terminal, Message: l.Message, Fingerprint: l.Fingerprint,
 			}
 		}
 	}

@@ -1,6 +1,11 @@
 package api
 
-import "net/http"
+import (
+	"net/http"
+	"sort"
+
+	"github.com/rustic-ai/forge/forge-go/version"
+)
 
 const (
 	LaunchRequirementsV2Capability = "launch_requirements_v2"
@@ -25,6 +30,17 @@ var rusticV1Capabilities = []string{
 type RusticCapabilitiesResponse struct {
 	Version      string   `json:"version"`
 	Capabilities []string `json:"capabilities"`
+	// ForgeVersion and Nodes are the versions a report names (launch-verdicts-and-agent-status.md,
+	// "Reports with logs"): a browser has no other way to read them.
+	ForgeVersion string        `json:"forge_version,omitempty"`
+	Nodes        []NodeVersion `json:"nodes,omitempty"`
+}
+
+// NodeVersion is a node's Forge and uv versions, from its record.
+type NodeVersion struct {
+	NodeID       string `json:"node_id"`
+	ForgeVersion string `json:"forge_version"`
+	UVVersion    string `json:"uv_version,omitempty"`
 }
 
 func (s *Server) handleGetRusticCapabilities() http.HandlerFunc {
@@ -33,9 +49,17 @@ func (s *Server) handleGetRusticCapabilities() http.HandlerFunc {
 		if envString("FORGE_IDENTITY_MODE", "local") == "local" {
 			capabilities = append(capabilities, GuildDeletionV1Capability, AppUpgradesV1Capability)
 		}
-		ReplyJSON(w, http.StatusOK, RusticCapabilitiesResponse{
+		response := RusticCapabilitiesResponse{
 			Version:      "1",
 			Capabilities: capabilities,
-		})
+			ForgeVersion: version.Version,
+		}
+		if s.liveRecords != nil {
+			for _, rec := range s.liveRecords.LiveRecords() {
+				response.Nodes = append(response.Nodes, NodeVersion{NodeID: rec.NodeID, ForgeVersion: rec.ForgeVersion, UVVersion: rec.UVVersion})
+			}
+			sort.Slice(response.Nodes, func(i, j int) bool { return response.Nodes[i].NodeID < response.Nodes[j].NodeID })
+		}
+		ReplyJSON(w, http.StatusOK, response)
 	}
 }

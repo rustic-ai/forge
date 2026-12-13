@@ -98,6 +98,21 @@ Under the hood, a client node:
 !!! note "404 triggers re-registration"
     If a heartbeat gets a `404`, that server's registry has forgotten the node (after a restart, or after the node's record expired) and the client re-registers from scratch rather than retrying the stale heartbeat.
 
+## Share the apps folder
+
+A node reads an installed app's files (its agent classes and its package locks) from its apps folder: `FORGE_APPS_DIR`, or `apps` under the node's own Forge home when unset. Installing an app writes it to the server's apps folder only; nothing copies it to a standalone node. So the servers and every standalone node must mount the same apps folder (a shared volume or network file system) and set `FORGE_APPS_DIR` to it on each:
+
+```bash
+# On every server replica and every worker node
+export FORGE_APPS_DIR=/mnt/forge-apps
+```
+
+A node that has no copy of an app, or a copy that doesn't match the installed one, can't prepare its agents. Launch preparation then tries another capable node, and when none is left it fails the agent's environment with the cause `forge_misconfigured` and a message naming the app and its version ("This machine has no copy of ai.example.echo 1.0.0") and the node's id.
+
+## Identity headers
+
+Forge reads the caller's identity from two headers: `X-Forge-Effective-User` and `X-Forge-Effective-Org`. A launch preparation, and the uv output its failures carry, is answered only to the user and organization that created it, but that check passes when the headers are absent. A hosted front end must therefore set both headers on every request it sends to Forge, from the signed-in user, and drop any value a client sent.
+
 ## Declaring node capacity
 
 Capacity flags tell the scheduler what a node can hold, and the scheduler will never place more work on a node than its declared capacity allows:
@@ -181,7 +196,7 @@ Run multiple control-plane replicas against one Postgres database:
 ```
 
 - **`--db` must be Postgres.** On SQLite a server takes the lease unconditionally, since it assumes it owns the database file. Schema migration on Postgres runs under an advisory lock, so replicas can start together.
-- **`--manager-api-base-url` must be reachable from the other replicas.** It is written into the lease as the leader's `api_address`. Followers forward the routes that decide placements (relaunch, retry, app upgrades, launch preparations) to it, and answer `503` with `Retry-After` when no leader is live. Without the flag, a replica derives `http://127.0.0.1:<port>` from `--listen`. Guild managers don't call that address: each node gives the guild managers it starts its own `--server` address, so point nodes at a load balancer over the replicas, and any replica serves the managers.
+- **`--manager-api-base-url` must be reachable from the other replicas.** It is written into the lease as the leader's `api_address`. Followers forward to it the routes that decide placements or use what only the leader holds in memory (relaunch, retry, app upgrades, launch preflights and their secret and OAuth actions, launch preparations, the launch from a blueprint, and OAuth authorization and its callback), under `/rustic` as well, and answer `503` with `Retry-After` when no leader is live. Preflights and preparations live in the leader's memory: after a leader change, polling a preparation answers `404`, launching from it or preparing again with its preflight answers `412`, and the new leader deletes the reservations of preparations it doesn't hold. Without the flag, a replica derives `http://127.0.0.1:<port>` from `--listen`. Guild managers don't call that address: each node gives the guild managers it starts its own `--server` address, so point nodes at a load balancer over the replicas, and any replica serves the managers.
 
 There is no Raft or Redis election any more, and no CLI flag to choose one. A program embedding the server with `ServerConfig.LeaderElectionMode = "raft"` gets an error at start (`agent/server.go`).
 

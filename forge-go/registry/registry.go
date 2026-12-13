@@ -2,6 +2,7 @@ package registry
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -487,6 +488,21 @@ func (r *Registry) Lookup(className string) (*AgentRegistryEntry, error) {
 	return r.LookupFor(className, nil)
 }
 
+// ErrAppNotInstalled is a lookup for an app version this machine has no copy of: its files aren't
+// in the apps folder (FORGE_APPS_DIR), as on a standalone node that doesn't share the server's.
+var ErrAppNotInstalled = errors.New("app version not installed on this machine")
+
+// AppNotInstalledError is ErrAppNotInstalled for one app version. Its text is the lookup miss's.
+type AppNotInstalledError struct {
+	App, Version, Class string
+}
+
+func (e *AppNotInstalledError) Error() string {
+	return fmt.Sprintf("agent class not found in registry for %s@%s: %s", e.App, e.Version, e.Class)
+}
+
+func (e *AppNotInstalledError) Is(target error) bool { return target == ErrAppNotInstalled }
+
 // LookupAgent finds the registry entry for an agent spec: its class, as the
 // installed app version the agent belongs to sees it.
 func (r *Registry) LookupAgent(spec *protocol.AgentSpec) (*AgentRegistryEntry, error) {
@@ -528,6 +544,12 @@ func (r *Registry) LookupFor(className string, app *protocol.AppRef) (*AgentRegi
 	r.mu.Unlock()
 	if !exists {
 		if app != nil && app.ID != "" {
+			r.mu.RLock()
+			_, installed := r.versions[app.ID+"@"+app.Version]
+			r.mu.RUnlock()
+			if !installed {
+				return nil, &AppNotInstalledError{App: app.ID, Version: app.Version, Class: className}
+			}
 			return nil, fmt.Errorf("agent class not found in registry for %s@%s: %s", app.ID, app.Version, className)
 		}
 		return nil, fmt.Errorf("agent class not found in registry: %s", className)

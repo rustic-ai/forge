@@ -40,6 +40,11 @@ func (s *Scheduler) ScheduleExcluding(agentSpec protocol.AgentSpec, dependencyPr
 	return s.scheduleExcluding(agentSpec, dependencyProfiles, "", exclude)
 }
 
+// ScheduleForCapabilityExcluding places an agent on a node with capability outside exclude.
+func (s *Scheduler) ScheduleForCapabilityExcluding(agentSpec protocol.AgentSpec, dependencyProfiles []string, capability string, exclude []string) (string, error) {
+	return s.scheduleExcluding(agentSpec, dependencyProfiles, capability, exclude)
+}
+
 func (s *Scheduler) schedule(agentSpec protocol.AgentSpec, dependencyProfiles []string, capability string) (string, error) {
 	return s.scheduleExcluding(agentSpec, dependencyProfiles, capability, nil)
 }
