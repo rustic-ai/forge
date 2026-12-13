@@ -59,7 +59,7 @@ flowchart LR
 
 **Single-process** (`forge server --with-client`) starts the HTTP API, an embedded miniredis broker (default `127.0.0.1:6379`), a SQLite metastore, and an in-process compute node — all in one OS process. Choose this for local development, demos, and debugging: one command, one log stream, nothing else to keep in sync.
 
-**Distributed** (`forge server` plus one or more `forge client --server http://host:port --redis host:6379` processes) splits the control plane from worker nodes. The server places agents onto clients by capacity (CPU/memory/GPU) via the Node Registry and Global Scheduler; clients pull spawn requests off a per-node Redis queue (`forge:control:node:<node_id>`) and run them under a Process Supervisor. Choose this when you need more compute than one machine offers, want workers on separate hosts, or are testing failure/recovery behavior (the Reconciler evicts dead nodes and re-queues their agents every 15s).
+**Distributed** (`forge server` plus one or more `forge client --server http://host:port --redis host:6379` processes) splits the control plane from worker nodes. The server places agents onto clients by capacity (CPU/memory/GPU) via the Node Registry and Global Scheduler; clients pull spawn requests off a per-node Redis queue (`forge:control:node:<node_id>`) and run them under a Process Supervisor. Choose this when you need more compute than one machine offers, want workers on separate hosts, or are testing failure/recovery behavior (the Reconciler places a lost node's agents again elsewhere once the node's lease expires).
 
 | | Single-process | Distributed |
 |---|---|---|

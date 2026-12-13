@@ -1,15 +1,15 @@
 # Distributed Deployment
 
-A single `forge server --with-client` process is fine for a laptop. A real cluster is a control-plane `server` and one or more `client` worker nodes sharing one message broker — this page covers how to stand that up, size it, and keep it available.
+A single `forge server --with-client` process is fine for a laptop. A real cluster is one or more control-plane `server` replicas sharing a database, and one or more `client` worker nodes, all sharing one message broker — this page covers how to stand that up, size it, and keep it available.
 
 ## Topology
 
 Forge's distributed mode splits the binary's two roles across processes:
 
 - **`forge server`** runs the control plane: HTTP API, metastore, `NodeRegistry`, `Scheduler`, `PlacementMap`, and the leader-gated `Reconciler`.
-- **`forge client`** runs a worker node daemon: it registers its capacity with the server, listens on its own dispatch queue, and launches agent processes through a supervisor.
+- **`forge client`** runs a worker node daemon: it registers its capacity with the server, writes its lease and inventory to the broker's store every 5 seconds, listens on its own dispatch queue, and launches agent processes through a supervisor.
 
-Both sides talk to each other only through the broker (Redis lists or NATS JetStream) and the node-registration HTTP endpoints — there is no direct RPC for placement.
+Both sides talk to each other only through the broker (Redis or NATS JetStream) and the node-registration HTTP endpoints — there is no direct RPC for placement.
 
 ### Dependency and model endpoint reachability
 
@@ -31,6 +31,7 @@ ownership and security boundary.
 flowchart LR
     subgraph Control Plane
         API[HTTP API<br/>/nodes/register, /heartbeat]
+        DB[(Database<br/>placements, leader lease)]
         SCHED[Scheduler + NodeRegistry]
         RECON[Reconciler<br/>leader-gated]
     end
@@ -38,6 +39,7 @@ flowchart LR
         GQ[forge:control:requests]
         NQ1[forge:control:node:worker-1]
         NQ2[forge:control:node:worker-2]
+        NR[node records]
     end
     subgraph Worker Nodes
         W1[forge client worker-1]
@@ -51,9 +53,11 @@ flowchart LR
     SCHED --> NQ2
     NQ1 --> W1
     NQ2 --> W2
-    W1 -. heartbeat .-> API
-    W2 -. heartbeat .-> API
-    RECON -. evict/reenqueue .-> GQ
+    W1 -. record every 5s .-> NR
+    W2 -. record every 5s .-> NR
+    NR -. polled every 5s .-> RECON
+    RECON --- DB
+    RECON -. stop, resend or re-place .-> NQ2
 ```
 
 ## Start the server and worker nodes
@@ -86,11 +90,13 @@ FORGE_PYTHON_PKG=/opt/forge/forge-python \
 Under the hood, a client node:
 
 1. Registers itself with `POST /nodes/register` (`NodeRegistrationRequest{node_id, capacity{cpus, memory, gpus}}`), returning `201 Created`.
-2. Sends `POST /nodes/{node_id}/heartbeat` on an interval to keep `NodeState.LastHeartbeat` fresh.
-3. Listens for spawn/stop commands on its own queue, `forge:control:node:<node_id>`.
+2. Kills whatever its previous run left running (`SweepOrphans`, and `SweepDockerOrphans` for containers labelled with its node id).
+3. Writes its record — lease and inventory — to the broker's store every 5 seconds: Redis key `forge:node:{node_id}`, or the NATS KV bucket `forge-nodes`. This record, not the heartbeat, is what tells the leader the node is alive and what it runs.
+4. Sends `POST /nodes/{node_id}/heartbeat` on an interval, which refreshes that server's `NodeState.LastHeartbeat` and ready dependency profiles.
+5. Listens for spawn/stop commands on its own queue, `forge:control:node:<node_id>`.
 
 !!! note "404 triggers re-registration"
-    If a heartbeat gets a `404`, the registry has evicted the node (see [dead-node eviction](#operational-thresholds) below) and the client re-registers from scratch rather than retrying the stale heartbeat.
+    If a heartbeat gets a `404`, that server's registry has forgotten the node (after a restart, or after the node's record expired) and the client re-registers from scratch rather than retrying the stale heartbeat.
 
 ## Declaring node capacity
 
@@ -129,15 +135,17 @@ Both messaging, the control plane, and the agent status store share one transpor
 
 | | Redis | NATS |
 |---|---|---|
-| Data plane | Redis Lists (`BRPOP`/`LPUSH`) | JetStream work-queue streams (`CTRL_<key>`, `AckSync`, 5m MaxAge) |
+| Control queues | Redis Lists (`LPUSH`; nodes `BRPOP`, intake `BLMOVE` + `LREM`) | JetStream work-queue streams (`CTRL_<key>`, `AckSync`, 5m MaxAge) |
+| Node records | `forge:node:{node_id}`, `SET ... PX` | `forge-nodes` KV bucket, per-message TTLs |
 | Messaging history | Per-topic ZSET + direct-lookup string cache | JetStream stream + per-namespace KV bucket |
 | Live delivery | `PUBLISH`/`PubSub` | Core NATS pub/sub |
 | Selector | `--backend redis` (default) | `--backend nats`, `--nats nats://...` |
 | Embedded fallback | miniredis on `--embedded-redis-addr` (default `127.0.0.1:6379`) if `--redis` omitted | embedded JetStream NATS on `--embedded-nats-addr` if `--nats` omitted |
 
-The switch that actually matters in `agent/server.go` is whether a NATS URL is present: `natsURL != ""` selects the whole NATS stack — messaging, control-plane queues, and the agent status store all move to NATS together. There's no way to run messaging on NATS while control stays on Redis.
+The switch that actually matters in `agent/server.go` is whether a NATS URL is present: `natsURL != ""` selects the whole NATS stack — messaging, control-plane queues, node records and the agent status store all move to NATS together. There's no way to run messaging on NATS while control stays on Redis.
 
-`--redis` is **not** made redundant by `--backend nats`. Even with `--backend nats`, you can (and for HA, should) still pass `--redis` — it's used for **leader election** (`RedisElector`'s `SET NX` lock on `forge:control:leader`), which does not have a NATS-native implementation in Forge. If you run NATS messaging with multiple server replicas and no Redis, you fall back to Raft or single-node election instead.
+!!! warning "An external NATS server must be 2.11 or later"
+    The NATS agent status store keeps statuses in the `agent-status` KV bucket with JetStream per-message TTLs: it creates or updates the bucket with `LimitMarkerTTL` (which allows per-message TTLs) and a 300s bucket TTL. That needs NATS server 2.11 or later, and the store refuses an older server with an error naming its version. Per-message TTLs are whole seconds; a shorter TTL is rounded up.
 
 Every `forge client` must be started with the same `--backend`/`--redis`/`--nats` coordinates as the server — a worker pointed at the wrong broker will register and heartbeat, but never see its dispatch queue.
 
@@ -145,43 +153,48 @@ Every `forge client` must be started with the same `--backend`/`--redis`/`--nats
 
 ### Leader election
 
-The Reconciler is single-writer: only the elected leader runs `reconcileDeadNodes`, `reconcileAccepted`, `reconcileStaleDispatches`, `reconcileStaleAcks`, and `cleanupFailedPlacements`. Every other server replica ticks its own reconcile loop but skips it (`if !elector.IsLeader() { continue }`), which is what prevents two replicas from double-scheduling the same orphaned agent.
+Only one server replica decides placements at a time: the one holding the lease in the database's single-row `leader` table (`scheduler/leader/db_elector.go`, `guild/store/leader.go`). It alone consumes the global control queue, writes placements and runs the reconciler. The broker plays no part in election, so Redis and NATS deployments elect the same way.
 
-Forge picks the election mode automatically: **raft** if `LeaderElectionMode=="raft"`, else **Redis** if a Redis client exists, else **single-node**.
+| Setting | Value |
+|---|---|
+| Lease TTL, on the database's clock | 15s |
+| Leader renews | every 5s |
+| Followers try to acquire | every 1s |
+| Leader stops deciding | 10s after its last successful renewal |
 
-| Mode | Mechanism | Use when |
-|---|---|---|
-| `raft` | HashiCorp Raft for consensus + memberlist gossip for discovery; dummy FSM (leadership only, no replicated state); self-bootstraps as seed if no join peers | Multiple server replicas, no shared Redis, or you want consensus-based failover independent of the data broker |
-| `redis` (default when Redis is configured) | `SET NX` lock on `forge:control:leader`, 5s TTL, Lua compare-and-extend renewal at `ttl/3`, re-acquire attempts at `ttl/2` | Multiple server replicas already sharing Redis |
-| single-node | Immediately leader, no coordination | One server process (including `--with-client` single-process mode) |
+Each acquisition raises the lease's token, and every placement write checks the token in the same transaction, so a deposed leader cannot overwrite its successor. A leader shutting down releases the lease, so a follower takes over within a second.
 
-Run multiple control-plane replicas with Raft like this:
+Run multiple control-plane replicas against one Postgres database:
 
 ```bash
-# Server replica 1 (seed)
+# Server replica 1
 ./bin/forge server --listen :3001 \
-  --raft-bind 10.0.0.1:7300 \
-  --gossip-bind 10.0.0.1:7301
+  --db postgres://forge:secret@db.internal:5432/forge \
+  --redis redis.internal:6379 \
+  --manager-api-base-url http://10.0.0.1:3001
 
-# Server replica 2 (joins the gossip ring)
+# Server replica 2
 ./bin/forge server --listen :3001 \
-  --raft-bind 10.0.0.2:7300 \
-  --gossip-bind 10.0.0.2:7301 \
-  --gossip-join 10.0.0.1:7301
+  --db postgres://forge:secret@db.internal:5432/forge \
+  --redis redis.internal:6379 \
+  --manager-api-base-url http://10.0.0.2:3001
 ```
 
-!!! warning "Raft has no durable state of its own"
-    `RaftElector` uses an in-memory log/stable store and a no-op FSM — it decides leadership only. Durable cluster facts (spawn payloads, agent status) live in Redis/NATS, not in Raft. A full restart of every server replica loses Raft history but not cluster state.
+- **`--db` must be Postgres.** On SQLite a server takes the lease unconditionally, since it assumes it owns the database file. Schema migration on Postgres runs under an advisory lock, so replicas can start together.
+- **`--manager-api-base-url` must be reachable from the other replicas.** It is written into the lease as the leader's `api_address`. Followers forward the routes that decide placements (relaunch, retry, app upgrades, launch preparations) to it, and answer `503` with `Retry-After` when no leader is live. Without the flag, a replica derives `http://127.0.0.1:<port>` from `--listen`. Guild managers don't call that address: each node gives the guild managers it starts its own `--server` address, so point nodes at a load balancer over the replicas, and any replica serves the managers.
 
-### Reconciliation is what makes this HA
+There is no Raft or Redis election any more, and no CLI flag to choose one. A program embedding the server with `ServerConfig.LeaderElectionMode = "raft"` gets an error at start (`agent/server.go`).
 
-Because `PlacementMap` is in-memory per control-plane process, HA depends on the reconciler and the distributed `AgentStatusStore`, not on replicating placement state:
+### Placements are durable
 
-- A dead worker's orphaned agents are detected, deregistered, and **re-enqueued onto the global queue** (`forge:control:requests`) — recovery looks identical to a brand-new spawn.
-- Stale dispatches/acks are cross-checked against `AgentStatusStore.GetStatus` (`"starting"`/`"running"`) before being retried, so a message that was actually delivered isn't redundantly resent.
-- A control-plane restart loses in-memory placement tracking, but the idempotency gates (server-side `IsActivelyTracked`, worker-side cross-node status check) prevent duplicate launches once reconciliation resumes.
+Placements are rows in the database (`placements` table), and the leader's `PlacementMap` is a cache of them:
 
-See [Reconciliation & Failure Recovery](../concepts/placement-reconciliation/) (or the scheduler internals) for the full phase-by-phase behavior.
+- A spawn is acknowledged to its caller only after its placement row commits; a crash before that leaves the request in the queue, to be taken again.
+- A new leader loads every placement, returns any request the old leader took but never acknowledged to the queue, and waits until each node has written a fresh record (or 50s have passed) before judging it.
+- A lost worker's launches are **placed again in their own placement rows**, with a new generation, as `node_lost` — never back through the global queue (`forge:control:requests`) — and scheduled like a brand-new spawn.
+- Silence (no inventory listing within `AckTimeout`, not running within `LaunchTimeout`) is answered by resending the same launch and generation to the same node; a node that is no longer registered, or an observed failure, gets a new generation instead.
+
+See [Reconciliation & Failure Recovery](../concepts/placement-reconciliation/) (or the reconciler internals) for the full behavior.
 
 ## Supervisors and agent transports
 
@@ -208,27 +221,31 @@ The server's own in-process client (`--with-client`) exposes the same choices as
 
 ## Operational thresholds
 
-Three timers govern how quickly the cluster notices and reacts to a failing node. They are intentionally staggered:
+These timers govern how quickly the cluster notices and reacts to a failing node:
 
 | Threshold | Value | Where enforced | Effect |
 |---|---|---|---|
-| Heartbeat interval | 5s | client → `POST /nodes/{node_id}/heartbeat` | Keeps `NodeState.LastHeartbeat` current |
-| Unhealthy | 10s of heartbeat silence | `NodeRegistry.IsHealthy` / `ListHealthy` | Node stops receiving new placements (invisible to `Scheduler.Schedule`) but is not yet evicted |
-| Dead-node eviction | 15s of heartbeat silence | `Reconciler.reconcileDeadNodes` (`DeadNodeTimeout`) | Node is `Deregister`ed, its agents are pulled via `AgentsOnNode`, and each orphan is re-enqueued onto `forge:control:requests` |
+| Record renewal | 5s | `nodestate.RenewEvery` | The node writes its lease and inventory |
+| Record poll | 5s | `scheduler.RecordPollInterval`, every replica | Registers nodes with a record, deregisters those whose record expired |
+| Unhealthy | 10s since the last record poll or heartbeat | `NodeRegistry.IsHealthy` / `ListHealthy` | Node stops receiving new placements |
+| Fence | 30s without a renewal | `nodestate.FenceTimeout`, on the node | The node kills every launch (within 3s) and lists them `fenced` |
+| Lease expiry | 50s after the last write | `nodestate.LeaseTTL`, enforced by the store | The leader re-places the node's launches as `node_lost` |
 
-!!! note "The 10s–15s gap is by design, not a bug"
-    Between 10s and 15s of silence a node is unschedulable but not yet reclaimed — this gives a node that's merely slow (GC pause, brief network blip) a chance to recover its heartbeat before the reconciler tears down and redistributes its agents.
+!!! note "The fence comes before the expiry"
+    A node cut off from the store kills its launches at 30s, and its lease expires at 50s, so by the time the leader re-places its agents they are no longer running anywhere. The leader's own built-in node (`--with-client`) is exempt while its server leads.
 
 Full `ReconcilerConfig` defaults, for reference:
 
 ```go
 ReconcilerConfig{
-    ReconcileInterval: 15 * time.Second,
-    AckTimeout:        30 * time.Second,
-    LaunchTimeout:     120 * time.Second,
-    MaxAttempts:       5,
-    DeadNodeTimeout:   15 * time.Second,
-    FailedCleanupAge:  5 * time.Minute,
+    ReconcileInterval:  15 * time.Second,
+    AckTimeout:         30 * time.Second,
+    LaunchTimeout:      120 * time.Second,
+    MaxAttempts:        5,
+    DeadNodeTimeout:    15 * time.Second, // unused: node loss is the node's lease
+    FailedCleanupAge:   5 * time.Minute,
+    RetryBackoff:       []time.Duration{5 * time.Second, 15 * time.Second, 45 * time.Second, 2 * time.Minute},
+    RetryCheckInterval: time.Second,
 }
 ```
 
@@ -242,10 +259,10 @@ curl -sS http://control-plane.internal:3001/healthz   # -> {"status":"ok"}
 curl -sS http://control-plane.internal:3001/nodes
 ```
 
-`GET /nodes` returns the JSON array of healthy `NodeState` entries — a quick way to confirm every `forge client` you started registered and is still within the 10s heartbeat window.
+`GET /nodes` returns the JSON array of healthy `NodeState` entries — a quick way to confirm every `forge client` you started is registered on that replica and still within the 10s health window.
 
 ## Related
 
 - [Quickstart](../getting-started/quickstart/) for the single-process (`--with-client`) equivalent of this same topology.
-- [Reconciliation & Failure Recovery](../concepts/placement-reconciliation/) for the full dead-node/stale-dispatch/stale-ack recovery flow.
+- [Reconciliation & Failure Recovery](../concepts/placement-reconciliation/) for the full node-loss/stale-dispatch/stale-ack recovery flow.
 - [Messaging Backends](../internals/messaging-backends/) for Redis/NATS configuration details beyond the broker choice covered here.

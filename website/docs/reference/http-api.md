@@ -5,6 +5,22 @@ Every control-plane operation in Forge — creating a guild, registering a node,
 !!! note "Scope"
     This reference covers the HTTP and WebSocket surface only. For the domain model behind guild creation see [Guild Concepts](../concepts/guild-model/); for placement and reconciliation behavior behind the node routes see [Scheduler](../concepts/placement-reconciliation/).
 
+## Routes only the leader serves
+
+With several server replicas, only the one holding the leader lease decides placements. A follower forwards these routes to the leader's `api_address`, the address in the database's `leader` row (`api/leader_forwarding.go`):
+
+| Method | Path |
+|---|---|
+| POST | `/api/guilds/{id}/relaunch` |
+| POST | `/api/guilds/{id}/retry` |
+| POST | `/api/guilds/{id}/upgrade` |
+| POST | `/api/guilds/{id}/upgrades/{upgrade_id}/apply` |
+| DELETE | `/api/guilds/{id}/upgrades/{upgrade_id}` |
+| POST | `/catalog/blueprints/{id}/guilds/preparations` |
+| GET, DELETE | `/catalog/launch-preparations/{id}` |
+
+A follower answers `503 Service Unavailable` with `Retry-After: 5` instead when no replica holds a live lease, when the leader cannot be reached, or when the request was already forwarded once (it carries `X-Forge-Forwarded-By-Follower`). A single server takes the lease at start and serves them itself.
+
 ## Guild routes
 
 Guild routes persist a `protocol.GuildSpec`, bootstrap the store rows, and enqueue the system `GuildManagerAgent` (GMA) that drives the rest of launch. The **persisted** spec — not the one you submitted — is canonical from this point on; every downstream spawn re-reads it via `store.ToGuildSpec`.
@@ -88,7 +104,7 @@ These routes back the `NodeRegistry` (`scheduler.GlobalNodeRegistry`) that the p
 
 | Method | Path | Handler | Success | Failure |
 |---|---|---|---|---|
-| POST | `/nodes/register` | `RegisterNodeHandler` | 201 | 422 on empty/absent `node_id` |
+| POST | `/nodes/register` | `RegisterNodeHandler` | 201 | 422 on empty/absent `node_id`; 426 for a node older than the server |
 | POST | `/nodes/{node_id}/heartbeat` | `NodeHeartbeatHandler` | 200 | 404 if unknown node |
 | DELETE | `/nodes/{node_id}` | `NodeDeregisterHandler` | 204 | — |
 | GET | `/nodes` | `ListNodesHandler` | 200 | returns only healthy nodes |
@@ -102,26 +118,31 @@ curl -X POST http://localhost:PORT/nodes/register \
   -H 'Content-Type: application/json' \
   -d '{
     "node_id": "worker-1",
-    "capacity": { "cpus": 8, "memory": 16384, "gpus": 0 }
+    "capacity": { "cpus": 8, "memory": 16384, "gpus": 0 },
+    "forge_version": "0.11.0"
   }'
 ```
 
 `201 Created` on success. An empty or absent `node_id` returns `422`.
 
+`forge_version` is the node binary's Forge version. Nodes run the same Forge as their server or a newer one, so the server answers a node that sends no version, or an older one, with `426 Upgrade Required`: `Forge node 0.10.1 is older than this server (0.11.0). Upgrade nodes before servers.` Nothing is placed on a refused node. `forge client` logs the refusal and keeps registering every 5 seconds until it is accepted. The server logs each node's refusal once and counts every refusal in `forge_node_version_refusals`.
+
 ### POST /nodes/{node_id}/heartbeat
 
-Refreshes `LastHeartbeat` for a registered node. If the node isn't known to the registry — for example, it was evicted by the reconciler as dead — the server returns `404`, and the node client is expected to call `/nodes/register` again in response.
+Refreshes `LastHeartbeat` (and, with a body, the ready dependency profiles) for a node registered on this replica. If the node isn't known to this replica's registry — after a server restart, or after the node's record expired and the record poll deregistered it — the server returns `404`, and the node client calls `/nodes/register` again in response.
 
 ```go
 if r.StatusCode == http.StatusNotFound {
-    // registry evicted us; re-register the node
+    // this registry has forgotten us; re-register the node
     _ = registerNode(ctx, config.ServerURL, body)
 }
 ```
 
+The heartbeat is not the node's liveness: that is the record the node writes to the broker's store every 5s (`forge:node:{node_id}` on Redis, the `forge-nodes` KV bucket on NATS), which every replica reads. A node's launches are placed elsewhere only once that record expires.
+
 ### DELETE /nodes/{node_id}
 
-Explicitly deregisters a node (`204 No Content`). This is distinct from the reconciler's automatic dead-node eviction — either path removes the node from the registry and orphans its placements for re-enqueue.
+Explicitly deregisters a node from this replica's registry (`204 No Content`). It does not re-place the node's launches; the leader does that when the node's record expires. A node that is still writing its record is registered again at the next record poll.
 
 ### GET /nodes
 
@@ -326,11 +347,14 @@ The HTTP surface is the front door; these are the underlying Redis/NATS keys and
 
 | Key | Purpose |
 |---|---|
-| `forge:control:requests` | global control ingest queue — spawn/stop requests land here first |
+| `forge:control:requests` | global control ingest queue — spawn/stop requests land here first; only the leader consumes it |
+| `forge:control:processing:<owner>` | Redis list where the leader keeps the requests it took and has not yet acknowledged |
 | `forge:control:node:<node_id>` | per-node dispatch queue after the scheduler places an agent |
 | `forge:control:response:<request_id>` | response list (Redis transport) / NATS subject `ctrl.response.<request_id>` on the `CTRL_RESPONSES` stream |
-| `forge:control:leader` | Redis leader-election lock (5s TTL) |
+| `forge:node:<node_id>` | a node's record — lease and inventory — on Redis (`SET ... PX`, 50s TTL); on NATS, a key in the `forge-nodes` KV bucket |
 | `forge:agent:status:<guild_id>:<agent_id>` | distributed `AgentStatusStore` entry (`starting`/`running`, TTL'd) |
+
+The leader lease is not a broker key: it is the single-row `leader` table in the server's database.
 
 **Messaging/gateway topics:**
 

@@ -1,6 +1,6 @@
 # Troubleshooting
 
-Most Forge failures fall into a handful of known shapes: a broken agent-spawn sandbox, a control-plane request that never seems to run, a node flapping between healthy and evicted, a telemetry endpoint returning an unexpected status, or a storage backend rejecting writes. This page walks through each symptom, its root cause in the runtime, and the fix.
+Most Forge failures fall into a handful of known shapes: a broken agent-spawn sandbox, a control-plane request that never seems to run, a node whose agents are placed elsewhere, a follower answering `503`, a telemetry endpoint returning an unexpected status, or a storage backend rejecting writes. This page walks through each symptom, its root cause in the runtime, and the fix.
 
 ## uv/permission failures on agent spawn
 
@@ -30,13 +30,14 @@ This is exactly the pattern Forge's own hermetic test harness uses: `e2e/main_te
 
 **Symptom:** A spawn request (or guild launch) gets a `201`/accepted response, but the agent never appears to run — no process, no logs, no state change.
 
-**Root cause:** Spawn dispatch is asynchronous by design. The server's `ControlQueueListener.OnSpawn` does not place the agent synchronously: it idempotency-gates on `IsActivelyTracked`, calls `MarkAccepted` with the serialized payload, and immediately acks the caller with "spawn request accepted." Placement (`Scheduler.Schedule`), `MarkDispatched`, and the push to `forge:control:node:<nodeID>` all happen afterward in a background goroutine (`dispatchAcceptedSpawn`). A `201` only means the request was durably queued — not that an agent process exists yet.
+**Root cause:** Spawn dispatch is asynchronous by design. Only the leader consumes the control queue, and its `OnSpawn` does not place the agent synchronously: it checks admission with `AdmitSpawn`, mints the launch's generation, writes the `accepted` placement row with `MarkAccepted`, and acks the caller with "spawn request accepted" once that row commits. Placement (`Scheduler.Schedule`), `MarkDispatched`, and the push to `forge:control:node:<nodeID>` all happen afterward in a background goroutine (`dispatchAcceptedSpawn`). A `201` only means the request was durably queued — not that an agent process exists yet. A spawn for a guild that is stopping or stopped is dropped.
 
 **Fix:**
 
 1. **Watch InfraEvents on syscomms**, not just the HTTP response. Spawn progress is signaled through infrastructure events as the placement moves through its state machine (`accepted -> dispatched -> acknowledged -> running`), not through the original request/response cycle.
 2. **Check node health.** If there are no healthy nodes, or none with sufficient capacity, `Scheduler.Schedule` fails with `no healthy nodes available in the cluster` or `no node with sufficient capacity [...]`, and the placement stays in `accepted` — retried by the reconciler, not resolved.
-3. **Confirm the client is actually registered and heartbeating.** An agent can only reach `dispatched` once a node is in `ListHealthy()`.
+3. **Confirm the client is actually registered and writing its record.** An agent can only reach `dispatched` once a node is in `ListHealthy()`, and only reaches `acknowledged` once the node's record lists the launch.
+4. **Confirm a leader exists.** With several server replicas, intake stops while no replica holds the leader lease; spawns wait in the queue until one does (see [Follower answers 503](#follower-answers-503-with-retry-after)).
 
 ```bash
 curl -sS http://127.0.0.1:3001/nodes | jq .
@@ -45,35 +46,59 @@ curl -sS http://127.0.0.1:3001/nodes | jq .
 If the response is an empty array, there is no healthy node to schedule onto — see the next section.
 
 !!! note
-    This two-phase accept-then-dispatch design exists so the caller gets a fast, durable ack even under scheduler contention. If dispatch fails (bad scheduling, push failure), the placement reverts to `accepted` with an incremented attempt count, and the [Reconciler](../concepts/placement-reconciliation/) retries it later rather than failing the original request.
+    This two-phase accept-then-dispatch design exists so the caller gets a fast, durable ack even under scheduler contention: the ack comes only after the placement row commits, so an acknowledged spawn survives a server restart. If dispatch fails (bad scheduling, push failure), the placement reverts to `accepted` with an incremented attempt count, and the [Reconciler](../concepts/placement-reconciliation/) retries it later rather than failing the original request.
 
-## Node evicted / re-registering
+## Node refused: "older than this server"
 
-**Symptom:** A worker node repeatedly disappears from `/nodes`, gets marked dead, and re-registers — sometimes looping.
+**Symptom:** `forge client` logs `Server refused this node` with `Forge node 0.10.1 is older than this server (0.11.0). Upgrade nodes before servers.`, and the node never appears in `/nodes`.
 
-**Root cause:** Two independent health thresholds exist, and they don't match:
+**Cause:** Nodes must run the same Forge version as the server, or a newer one. A node that sends no version (one from before this rule) is refused too.
+
+**Fix:** Upgrade the node's `forge` binary to the server's version or newer. The node keeps retrying, so it joins once it runs the new version. The server's `forge_node_version_refusals` counter shows how many registrations it has refused.
+
+## Node lost: agents placed elsewhere
+
+**Symptom:** A worker node's agents are stopped and come back on another node, with launch events naming `node_lost`; the node may disappear from `/nodes`.
+
+**Root cause:** A node's liveness is the record it writes to the broker's store every 5s (`nodestate/`): Redis key `forge:node:{node_id}`, or the NATS KV bucket `forge-nodes`. The store expires the record 50s after the last write.
 
 | Threshold | Value | Effect |
 |---|---|---|
-| `IsHealthy` / `ListHealthy` (registry) | `time.Since(LastHeartbeat) < 10s` | Node stops being eligible for new scheduling |
-| `DeadNodeTimeout` (reconciler) | `> 15s` | Node is deregistered and its agents are re-enqueued |
+| `IsHealthy` / `ListHealthy` (registry) | `time.Since(LastHeartbeat) < 10s` | Node is eligible for new scheduling; the record poll and the HTTP heartbeat refresh it |
+| `FenceTimeout` (on the node) | 30s without a successful renewal | The node kills every launch it holds and lists them `fenced` |
+| `LeaseTTL` (in the store) | 50s after the last write | The record expires; the leader re-places the node's launches as `node_lost` and every replica deregisters the node |
 
-Between 10s and 15s of heartbeat silence, a node is invisible to the scheduler but **not yet evicted** — a narrow window that can look like flapping under load or GC pauses. Once a node crosses 15s, the reconciler's `reconcileDeadNodes` phase deregisters it and re-pushes every orphaned agent placement back onto the global queue `forge:control:requests`, exactly like a fresh spawn.
+A node that restarts gets a new incarnation; its orphan sweep kills what its previous run left running, and the leader re-places the launches its new inventory omits, also as `node_lost`.
 
-Separately, each client heartbeats to `POST /nodes/{node_id}/heartbeat`. If the server has already deregistered the node (it crossed 15s, or the server restarted and lost in-memory registry state), that heartbeat comes back `404`, and the client's own logic re-registers via `POST /nodes/register`.
+The HTTP heartbeat (`POST /nodes/{node_id}/heartbeat`) is separate: a `404` means that server's registry has forgotten the node (it restarted, or the node's record expired), and the client re-registers via `POST /nodes/register`.
 
 **Fix:**
 
-- If nodes flap around the 10-15s boundary, check for heartbeat delivery latency (network jitter, GC pauses, CPU starvation on the client) rather than assuming the node itself is unhealthy.
-- A `404` on heartbeat followed by re-registration is *expected recovery behavior*, not a bug — it's how the client responds when the registry has evicted it. Frequent re-registration cycles indicate the heartbeat interval is too close to the 10s/15s thresholds for your network conditions.
-- Remember placement state (`GlobalPlacementMap`) is in-memory only. A control-plane restart drops all accepted/dispatched tracking; recovery then relies on the `AgentStatusStore` (Redis/NATS, TTL'd) and the idempotency gates, not on replayed placement history.
+- Look in the node's logs for `node lease: renewal failed`, `node lease: not renewed within the fence timeout; fencing` or `node lease: lost; fencing`. These mean the node could not reach the broker's store; fix that connectivity rather than the node.
+- If a node fenced but is otherwise healthy, it claims its lease again on its own and new launches land on it; nothing needs restarting.
+- A launch that was only slow is not lost: if a node later lists a launch the leader had failed for silence (`dispatch_timeout`, `launch_timeout`, `node_lost`), the failure is withdrawn and a `recovered` launch event is published.
 
 ```bash
-# Is the node currently visible/healthy to the scheduler?
+# Is the node visible to this replica's scheduler?
 curl -sS http://127.0.0.1:3001/nodes | jq '.[] | {node_id, last_heartbeat}'
+
+# Does the node have a live record? (Redis backend)
+redis-cli GET forge:node:worker-1
 ```
 
-See [Scheduler & Reconciler](../concepts/placement-reconciliation/) for the full reconciliation phase order.
+See [Placement & Reconciliation](../concepts/placement-reconciliation/) for the full reconciliation order.
+
+## Follower answers 503 with Retry-After
+
+**Symptom:** With several server replicas, relaunch, retry, app upgrade or launch preparation requests fail with `503` and a `Retry-After` header.
+
+**Root cause:** Only the replica holding the leader lease decides placements. A follower forwards those routes to the leader's `api_address`, the address written into the database's `leader` row (`api/leader_forwarding.go`). It answers `503` instead when no replica holds a live lease, when the leader cannot be reached, or when the request was already forwarded once (header `X-Forge-Forwarded-By-Follower`).
+
+**Fix:**
+
+- Retry after the indicated delay: during a failover, a follower acquires the lease within a second of a clean release, or about 15s after a crashed leader's last renewal.
+- Start every replica with `--manager-api-base-url` set to an address the other replicas can reach. Without it, a replica derives `http://127.0.0.1:<port>` from `--listen`, and followers on other hosts cannot reach the leader.
+- Run all replicas against the same Postgres database (`--db postgres://...`). Replicas on separate databases each lead their own.
 
 ## Missing FORGE_PYTHON_PKG, uvx not on PATH, or port conflicts
 

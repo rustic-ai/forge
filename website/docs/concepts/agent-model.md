@@ -172,8 +172,8 @@ An agent moves through a small, well-defined status machine, tracked both in the
 
 Bootstrap sets every newly created agent to `not_launched` up front — the guild itself starts at `requested`. From there, statuses are surfaced two ways:
 
-- **Heartbeats.** The worker-side `ControlQueueHandler.handleSpawn` writes `state: "starting"` (with `node_id`) into the `AgentStatusStore` under key `forge:agent:status:<guildID>:<agentID>` with a 120s TTL, as a distributed acknowledgment that launch began. This is the same status the [reconciler](placement-reconciliation/) reads to decide whether a "stale dispatch" actually succeeded (`starting` → promote to acknowledged, `running` → promote to running, neither → retry or fail).
-- **Status store queries.** `ProcessHeartbeatStatus` in the guild store interface, plus `AgentStatusStore.GetStatus`/`WriteStatus`/`RefreshStatus`/`DeleteStatus`, give both the API layer and the reconciler a consistent view of "is this agent actually alive right now," independent of the guild's own persisted `AgentModel.Status` column.
+- **Heartbeats.** The worker-side `ControlQueueHandler.handleSpawn` writes `state: "starting"` (with `node_id`, the launch id and the launch's generation) into the `AgentStatusStore` under key `forge:agent:status:<guildID>:<agentID>` with a 120s TTL, as a distributed acknowledgment that launch began. The write is guarded: if a higher generation, or a failure of the same generation, already holds the key, it is refused and the spawn is dropped. From that write on, the node also lists the launch in its inventory, which the [reconciler](placement-reconciliation/) reads to decide whether a dispatch succeeded (listed `preparing`/`starting` → acknowledged, `running` → running, listed nowhere → retry or fail); it acts on the status store only for a `failed` status.
+- **Status store queries.** `ProcessHeartbeatStatus` in the guild store interface, plus `AgentStatusStore.GetStatus`/`PutStatusGuarded`/`DeleteStatusGuarded`, give both the API layer and the reconciler a consistent view of "is this agent actually alive right now," independent of the guild's own persisted `AgentModel.Status` column.
 
 Because these two views (persisted `AgentModel.Status` vs. the TTL'd distributed status entry) are written by different actors on different cadences, treat the distributed status store as the real-time signal and the store's column as the durable record.
 
@@ -222,7 +222,7 @@ spawnReq := protocol.SpawnRequest{
 }
 ```
 
-From here the flow is identical to any other agent: the server's `ControlQueueListener.OnSpawn` accepts it, the [scheduler](placement-reconciliation/) places it on a healthy node, `BuildAgentEnv` produces its `FORGE_GUILD_JSON` and `RUSTIC_AI_*` environment, the registry resolves its `uvx`/`docker`/`binary` command, and a `ProcessSupervisor` execs it — after which its status flows back through heartbeats into the `AgentStatusStore`.
+From here the flow is identical to any other agent: the leader's intake (`OnSpawn`) accepts it, the [scheduler](placement-reconciliation/) places it on a healthy node, `BuildAgentEnv` produces its `FORGE_GUILD_JSON` and `RUSTIC_AI_*` environment, the registry resolves its `uvx`/`docker`/`binary` command, and a `ProcessSupervisor` execs it — after which its status flows back into the `AgentStatusStore`, and its launch into the node's inventory.
 
 ## Related
 

@@ -78,7 +78,7 @@ forge server --listen :3001 --with-client \
 | `forge_nodes_registered_total`, `forge_node_heartbeat_latency_seconds` | Node fleet size and heartbeat responsiveness |
 | `forge_agents_running_total`, `forge_available_agent_slots` | Agent scheduling capacity |
 | `forge_scheduler_placement_duration_seconds`, `forge_scheduler_placement_errors` | Placement decision speed and failures |
-| `forge_agent_evictions`, `forge_agent_exit_codes` | Agent lifecycle churn |
+| `forge_agent_exit_codes` | Agent lifecycle churn (`forge_agent_evictions` is still defined but no longer incremented) |
 | `forge_node_cpu_utilization`, `forge_node_ram_bytes`, `forge_node_disk_free_bytes` | Node resource pressure |
 | `forge_agent_cpu_cores`, `forge_agent_memory_bytes` | Per-agent resource footprint |
 | `forge_supervisor_boot_duration_seconds`, `forge_supervisor_dependency_pull_errors` | Supervisor cold-start cost and dependency resolution failures |

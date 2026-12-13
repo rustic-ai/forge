@@ -8,9 +8,9 @@ Forge is a control plane and runtime for running guilds — persisted, multi-age
 
 **Agents** are the individual processes inside a guild, declared as `protocol.AgentSpec` (class name, resources, dependencies, Python packages, topics, predicates). They're what the scheduler places and the supervisor runs — a Python class launched through the `forge-python` execution bridge, typically via `uvx` and `rustic_ai.forge.agent_runner`.
 
-**Scheduling and placement** is best-fit (actually most-free) resource matching: the `Scheduler` reads each agent's `ResourceSpec` (CPUs, GPUs, memory), filters healthy nodes from the `NodeRegistry`, and picks the node with the highest `remMem + remCPUs*1024` score. Placement state lives in the in-memory `PlacementMap`, walking agents through `accepted → dispatched → acknowledged → running`.
+**Scheduling and placement** is best-fit (actually most-free) resource matching: the `Scheduler` reads each agent's `ResourceSpec` (CPUs, GPUs, memory), filters healthy nodes from the `NodeRegistry`, and picks the node with the highest `remMem + remCPUs*1024` score. Placement state lives in the database's `placements` table, cached in the leader's `PlacementMap`, walking agents through `accepted → dispatched → acknowledged → running`.
 
-**Supervision and recovery** is the safety net: a leader-gated `Reconciler` ticks every 15s, evicting dead nodes (no heartbeat for 15s), re-enqueueing orphaned agents onto the global queue, and retrying stalled dispatches/acks against the distributed `AgentStatusStore`. On the worker, a `ProcessSupervisor` (docker or bwrap) execs the agent, applies cgroup limits, and retries local crashes with exponential backoff (base 1s, max 30s, 10 retries).
+**Supervision and recovery** is the safety net: every node writes its lease and inventory to the broker every 5s, and the `Reconciler` on the leader (the replica holding the database's leader lease) compares each inventory with the placements: a node whose lease expired has its agents placed again under a new generation, a crashed agent is retried, and stalled dispatches/acks are resent to their node. On the worker, a `ProcessSupervisor` (docker or bwrap) execs the agent, applies cgroup limits, and retries local crashes with exponential backoff (base 1s, max 30s, 10 retries).
 
 **Messaging** is the data plane — a single `messaging.Backend` interface satisfied by `RedisBackend` and `NATSBackend`, giving durable per-topic history, O(1) by-ID lookup, and live pub/sub. Topics are namespaced by guild ID, and the same choice of transport backs the control queues and the agent status store.
 
@@ -49,7 +49,7 @@ flowchart LR
 1. **Author** — a guild spec is written as YAML/JSON (with `include`/`code` tags) or built fluently with `guild.NewGuildBuilder()`, declaring agents, dependencies, routes, and an optional gateway.
 2. **Persist** — `guild.Bootstrap` normalizes defaults, merges the dependency map, and calls `db.CreateGuildWithAgents`, writing `GuildModel`/`AgentModel` rows to the metastore with status `requested`.
 3. **Schedule** — Bootstrap enqueues a spawn request for the `GuildManagerAgent` onto `forge:control:requests`; the server's `ControlQueueListener` accepts it, and `Scheduler.Schedule` places each agent on the best-fit healthy node from the `NodeRegistry`.
-4. **Supervise** — the winning node's `ControlQueueHandler` writes a distributed "starting" ACK to the `AgentStatusStore` and hands off to a `ProcessSupervisor`, which execs the agent process and applies crash-recovery backoff; the `Reconciler` watches for dead nodes and stalled dispatches in the background.
+4. **Supervise** — the winning node's `ControlQueueHandler` writes a distributed "starting" ACK to the `AgentStatusStore` and hands off to a `ProcessSupervisor`, which execs the agent process and applies crash-recovery backoff; the `Reconciler` watches the nodes' records for lost nodes, crashes and stalled dispatches in the background.
 5. **Run** — the running agent talks to the rest of the guild over the `messaging.Backend` (Redis or NATS), and end users reach it through gateway WebSocket sessions (`usercomms`/`syscomms`) subscribed to the guild's namespaced topics.
 6. **Observe** — every stage emits OTel spans and `forge_*` metrics, plus `InfraEvent`s (`guild.launch.*`, `agent.process.*`) that the gateway surfaces live to `syscomms` clients on `infra_events_topic`.
 
@@ -62,8 +62,8 @@ Forge splits cleanly along the `server`/`client` boundary (both of which can run
 | Capability | Control plane (`server`) | Worker node (`client`) |
 |---|---|---|
 | Guilds | Authoring, persistence, bootstrap, HTTP CRUD | — (consumes the persisted spec only) |
-| Scheduling/placement | `NodeRegistry`, `Scheduler`, `PlacementMap`, `Reconciler` | Registers capacity, sends heartbeats, receives dispatch on its own queue |
-| Supervision/recovery | Detects dead nodes, re-enqueues orphans | Runs `ProcessSupervisor` (docker/bwrap), local crash backoff |
+| Scheduling/placement | `NodeRegistry`, `Scheduler`, `PlacementMap`, `Reconciler`, leader lease | Registers capacity, writes its lease and inventory, receives dispatch on its own queue |
+| Supervision/recovery | Detects lost nodes, re-places their launches | Runs `ProcessSupervisor` (docker/bwrap), local crash backoff, fences when cut off, sweeps orphans at start |
 | Messaging | Hosts/points at the broker (embedded or external) | Publishes/subscribes through the same broker |
 | Gateway | WebSocket upgrade, topic subscription, HTTP routes | — |
 | Model-fit | Serves `/rustic/modelfit/*` | Runs the actual `llama-server` probe locally |
@@ -78,8 +78,8 @@ Forge splits cleanly along the `server`/`client` boundary (both of which can run
 ## Where to go deeper
 
 - [Guilds](../concepts/guild-model/) and [Agents](../concepts/agent-model/) — the domain model: `GuildSpec`, `AgentSpec`, dependency resolution, routing.
-- [Scheduling & Placement](../internals/scheduler-placement/) — `NodeRegistry`, best-fit scoring, the `Reconciler`'s five reconciliation phases.
-- [Supervision & Recovery](../internals/supervisors/) — process supervisors, crash backoff, the `AgentStatusStore` idempotency gate.
+- [Scheduling & Placement](../internals/scheduler-placement/) — `NodeRegistry`, best-fit scoring, the `Reconciler`'s seven reconciliation phases.
+- [Supervision & Recovery](../internals/supervisors/) — process supervisors, crash backoff, guarded `AgentStatusStore` writes and generations.
 - [Messaging](../internals/messaging-backends/) — the `Backend` interface, Redis vs NATS semantics, the ZMQ bridge to Python agents.
 - [Gateway](gateway-websockets/) — WebSocket routes, canonical vs proxy-compat wire shapes, topic subscriptions.
 - [Model Fit](model-fit/) — hardware detection, runtime capability probing, the local model catalog.

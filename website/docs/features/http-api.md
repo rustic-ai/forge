@@ -81,8 +81,8 @@ curl -X POST http://localhost:9090/nodes/register \
   }'
 ```
 
-!!! warning "Heartbeat cadence vs. eviction thresholds"
-    Clients heartbeat every 5s. The registry marks a node unhealthy (invisible to the scheduler) after 10s of silence, but the reconciler doesn't evict and reassign its agents until 15s. A `404` from the heartbeat route means the registry has forgotten the node entirely and it must call `/nodes/register` again.
+!!! note "Heartbeats are not the node's liveness"
+    Clients heartbeat every 5s, and a node is schedulable while it was seen within 10s. Whether a node's agents are reassigned, though, is decided by the record the node writes to the broker's store every 5s: the leader re-places them once that record expires, 50s after the node's last write. A `404` from the heartbeat route means this replica's registry has forgotten the node and it must call `/nodes/register` again.
 
 ## Rustic compat and the gateway
 
@@ -150,7 +150,7 @@ curl -sS http://127.0.0.1:19091/readyz
 ```
 
 !!! note "Readiness vs. registry health"
-    `/readyz` on the client reflects the node process's own startup state. It is distinct from the control plane's view of node health (`NodeRegistry.IsHealthy`, driven by heartbeat recency) — a node can be `ready` locally while the registry has already marked it unhealthy due to a missed heartbeat window.
+    `/readyz` on the client reflects the node process's own startup state. It is distinct from the control plane's view of node health (`NodeRegistry.IsHealthy`, driven by how recently the replica saw the node's record or heartbeat) — a node can be `ready` locally while the registry has already marked it unhealthy.
 
 ## Where routes are registered
 
