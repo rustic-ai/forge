@@ -78,16 +78,11 @@ func (s *Server) handleOAuthAuthorize() http.HandlerFunc {
 		}
 		clientID := strings.TrimSpace(req.ClientID)
 		clientSecret := strings.TrimSpace(req.ClientSecret)
-		// Validation depends on the provider's auth mode. Static providers
-		// require caller-supplied credentials; providers using Dynamic Client
-		// Registration register their own and must not be sent any.
-		if s.oauthManager.RequiresClientCredentials(providerID) {
-			if clientID == "" || clientSecret == "" {
-				ReplyError(w, http.StatusUnprocessableEntity, "clientId and clientSecret are required")
-				return
-			}
-		} else if clientID != "" || clientSecret != "" {
-			ReplyError(w, http.StatusUnprocessableEntity, "this provider uses dynamic client registration; do not send clientId or clientSecret")
+		// Validation depends on the provider's auth mode: static providers need a
+		// client_id, and a client_secret unless they use PKCE; providers using
+		// Dynamic Client Registration register their own and must not be sent any.
+		if err := s.oauthManager.CheckClientCredentials(providerID, clientID, clientSecret); err != nil {
+			ReplyError(w, http.StatusUnprocessableEntity, err.Error())
 			return
 		}
 

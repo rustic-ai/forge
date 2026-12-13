@@ -801,7 +801,7 @@ export const AppVulnerabilitySeverityEnum = {
 export type AppVulnerabilitySeverityEnum = typeof AppVulnerabilitySeverityEnum[keyof typeof AppVulnerabilitySeverityEnum];
 
 /**
- * OAuth authorize request. clientId/clientSecret are required for providers that use static credentials and must be omitted for providers using dynamic client registration.
+ * OAuth authorize request. Providers that use static credentials need clientId, and clientSecret unless the provider uses PKCE (a public client, such as a desktop or native app, has no secret). Both must be omitted for providers using dynamic client registration.
  */
 export interface AuthorizeRequest {
     'clientId'?: string;

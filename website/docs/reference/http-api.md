@@ -210,7 +210,7 @@ OAuth routes drive the Authorization Code + PKCE flow the `oauth.Manager` runs o
 | GET | `/rustic/oauth/organizations/:org_id/providers/:provider_id/status` | returns `{isConnected}` |
 | DELETE | `/rustic/oauth/organizations/:org_id/providers/:provider_id` | disconnect; returns `{providerId, disconnected}` |
 
-An unknown `provider_id` returns `404`; missing `clientId`/`clientSecret` on authorize returns `422`; an invalid `org_id` returns `400`.
+An unknown `provider_id` returns `404`; an invalid `org_id` returns `400`. Authorize returns `422` when `clientId` is missing, or when `clientSecret` is missing for a provider with `use_pkce: false`. A provider using PKCE accepts a public client (a desktop or native app) with no `clientSecret`; Forge then sends `client_id` in the token request body. A provider using dynamic client registration returns `422` if either is sent.
 
 ```bash
 curl -X POST http://localhost:PORT/rustic/oauth/organizations/acme/providers/github/authorize \
@@ -221,7 +221,7 @@ curl -X POST http://localhost:PORT/rustic/oauth/organizations/acme/providers/git
 A few things to know before wiring a provider:
 
 - Providers are declared in `conf/oauth-providers.yaml` (`display_name`, `description`, `auth_url`, `token_url`, `scopes`, `redirect_url`, `use_pkce` defaulting to `true`). `${ENV}` interpolation applies to the URL fields.
-- Client ID/secret are **not** stored in config — they're supplied per-request by the caller and persisted into the token store only after a successful exchange.
+- Client ID/secret are **not** stored in config — they're supplied per-request by the caller and persisted into the token store only after a successful exchange. The secret is optional for providers using PKCE.
 - A provider must be explicitly activated via `oauth.Manager.CheckAndUpdateProvider` (driven by an agent's `OAuthNeed` during registry validation) before `authorize`/`status`/`disconnect` will accept it.
 - Token storage is chosen with `FORGE_OAUTH_TOKEN_STORE` (`memory`, the default, or `keychain`); `GetAccessToken` transparently refreshes within 60 seconds of expiry.
 

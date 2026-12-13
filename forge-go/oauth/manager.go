@@ -178,7 +178,9 @@ func NewManagerWithStores(cfg *ProvidersConfig, store TokenStore, credStore Clie
 //
 // For providers using Dynamic Client Registration (UseDCRP), clientID and
 // clientSecret may be empty: endpoints are discovered from the provider's
-// resource URL and a client is registered on demand.
+// resource URL and a client is registered on demand. For a provider using PKCE,
+// clientSecret may be empty: the client is a public one (see
+// CheckClientCredentials).
 func (m *Manager) GetAuthURL(ctx context.Context, orgID, providerID, clientID, clientSecret, redirectURL string) (string, string, error) {
 	return m.GetAuthURLForScopes(ctx, orgID, providerID, clientID, clientSecret, redirectURL, nil)
 }
@@ -260,6 +262,14 @@ func (m *Manager) GetAuthURLForScopes(ctx context.Context, orgID, providerID, cl
 			return "", "", err
 		}
 		endpoint = ep
+	}
+	// A public client has no secret to authenticate with, so it identifies itself
+	// by client_id in the token request body (RFC 6749 §2.3.1, RFC 8252 §8.4).
+	// Left to auto-detection, x/oauth2 would first send HTTP Basic with an empty
+	// password, which servers reject before the retry. The style is stored with
+	// the token, so refreshes use it too.
+	if clientSecret == "" {
+		endpoint.AuthStyle = oauth2.AuthStyleInParams
 	}
 
 	state, err := randomString(32)
@@ -600,13 +610,46 @@ func (m *Manager) ProviderDisplayName(id string) string {
 	return m.providers[id].DisplayName
 }
 
-// RequiresClientCredentials reports whether the caller must supply a client_id
-// and client_secret to start an auth flow for this provider. Providers using
-// Dynamic Client Registration require none.
+// RequiresClientCredentials reports whether the caller must supply client
+// credentials — a client_id, and a client_secret unless the provider uses PKCE
+// (see CheckClientCredentials) — to start an auth flow for this provider.
+// Providers using Dynamic Client Registration require none.
 func (m *Manager) RequiresClientCredentials(id string) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.providers[id].RequiresClientCredentials()
+}
+
+// CheckClientCredentials reports whether the client credentials a caller sent
+// to start an auth flow fit the provider, with an error to show the caller when
+// they do not:
+//
+//   - a provider using Dynamic Client Registration registers its own client, so
+//     it must be sent none;
+//   - any other provider needs a client_id, and a client_secret unless it uses
+//     PKCE. A public client — a desktop or native app (RFC 8252) — has no secret
+//     it could keep, and PKCE is what binds the authorization code to it.
+//     Without PKCE nothing would, so the secret is required there.
+//
+// Credentials are compared after trimming surrounding whitespace.
+func (m *Manager) CheckClientCredentials(id, clientID, clientSecret string) error {
+	m.mu.Lock()
+	cfg := m.providers[id]
+	m.mu.Unlock()
+
+	clientID = strings.TrimSpace(clientID)
+	clientSecret = strings.TrimSpace(clientSecret)
+	switch {
+	case !cfg.RequiresClientCredentials():
+		if clientID != "" || clientSecret != "" {
+			return errors.New("this provider uses dynamic client registration; do not send clientId or clientSecret")
+		}
+	case clientID == "":
+		return errors.New("clientId is required")
+	case clientSecret == "" && !cfg.pkce():
+		return errors.New("clientSecret is required: this provider does not use PKCE, so it cannot use a public client")
+	}
+	return nil
 }
 
 func (m *Manager) cleanExpiredFlows() {

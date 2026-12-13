@@ -92,7 +92,7 @@ providers:
     use_pkce: true
 ```
 
-Client ID/secret are **not** stored in this file — they're supplied per-request by the caller when starting an authorize flow. If a provider is omitted from this file entirely, six well-known providers (`github`, `google`, `google-drive`, `slack`, `microsoft`, `notion`) still resolve `auth_url`/`token_url` from hardcoded known endpoints. Loaded from `FORGE_OAUTH_PROVIDERS_CONFIG` (default `conf/oauth-providers.yaml`). See [Secrets & OAuth](../features/secrets-oauth/) for the full flow.
+Client ID/secret are **not** stored in this file — they're supplied per-request by the caller when starting an authorize flow. The secret is optional for a provider using PKCE, so a public client (a desktop or native app) can connect with only a client ID; with `use_pkce: false` it is required. If a provider is omitted from this file entirely, six well-known providers (`github`, `google`, `google-drive`, `slack`, `microsoft`, `notion`) still resolve `auth_url`/`token_url` from hardcoded known endpoints. Loaded from `FORGE_OAUTH_PROVIDERS_CONFIG` (default `conf/oauth-providers.yaml`). See [Secrets & OAuth](../features/secrets-oauth/) for the full flow.
 
 ### `forge-agent-registry.yaml`
 
