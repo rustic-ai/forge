@@ -221,7 +221,7 @@ curl -X POST http://localhost:PORT/rustic/oauth/organizations/acme/providers/git
 A few things to know before wiring a provider:
 
 - Providers are declared in `conf/oauth-providers.yaml` (`display_name`, `description`, `auth_url`, `token_url`, `scopes`, `redirect_url`, `use_pkce` defaulting to `true`). `${ENV}` interpolation applies to the URL fields.
-- Client ID/secret are **not** stored in config — they're supplied per-request by the caller and persisted into the token store only after a successful exchange. The secret is optional for providers using PKCE.
+- Client ID/secret are supplied per-request by the caller and persisted into the token store only after a successful exchange. The secret is optional for providers using PKCE. A provider whose config sets `client_id` (a public client) needs neither: send `{}`, and `422` comes back if either is sent.
 - A provider must be explicitly activated via `oauth.Manager.CheckAndUpdateProvider` (driven by an agent's `OAuthNeed` during registry validation) before `authorize`/`status`/`disconnect` will accept it.
 - Token storage is chosen with `FORGE_OAUTH_TOKEN_STORE` (`memory`, the default, or `keychain`); `GetAccessToken` transparently refreshes within 60 seconds of expiry.
 

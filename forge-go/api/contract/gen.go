@@ -1613,7 +1613,7 @@ type AppVulnerability struct {
 // AppVulnerabilitySeverity defines model for AppVulnerability.Severity.
 type AppVulnerabilitySeverity string
 
-// AuthorizeRequest OAuth authorize request. Providers that use static credentials need clientId, and clientSecret unless the provider uses PKCE (a public client, such as a desktop or native app, has no secret). Both must be omitted for providers using dynamic client registration.
+// AuthorizeRequest OAuth authorize request. Providers that use static credentials need clientId, and clientSecret unless the provider uses PKCE (a public client, such as a desktop or native app, has no secret). Both must be omitted for providers using dynamic client registration or a configured client_id.
 type AuthorizeRequest struct {
 	ClientId     *string `json:"clientId,omitempty"`
 	ClientSecret *string `json:"clientSecret,omitempty"`

@@ -1,9 +1,14 @@
 # OAuth provider registry for Forge.
 #
 # Each entry defines a named provider with its scopes and (for non-standard
-# services) OAuth2 endpoints. Client credentials are NOT stored here — they
-# are supplied at runtime by the caller (e.g. the Electron app) when initiating
-# the auth flow.
+# services) OAuth2 endpoints. Client secrets are NEVER stored here. Client
+# credentials are supplied at runtime by the caller (e.g. the Electron app) when
+# initiating the auth flow — unless the provider sets client_id.
+#
+# client_id: the client_id of an app registered with the provider as a public
+# client (a desktop or native app, with no secret). Callers are then not asked
+# for credentials. Requires PKCE, so it cannot be used with use_pkce: false, nor
+# with use_dcrp. Supports ${ENV} interpolation.
 #
 # For well-known providers (github, google, google-drive, slack, microsoft),
 # auth_url and token_url are optional — Forge fills them in from the

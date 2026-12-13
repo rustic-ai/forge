@@ -12,19 +12,21 @@ import (
 
 func pkceOff() *bool { off := false; return &off }
 
-// oauthTestServer has three providers: a static one using PKCE (the default),
-// a static one without PKCE, and one using Dynamic Client Registration.
+// oauthTestServer has four providers: a static one using PKCE (the default),
+// a static one without PKCE, one using Dynamic Client Registration, and one
+// with a configured client_id.
 func oauthTestServer(t *testing.T) *Server {
 	t.Helper()
 	s := NewServer(newFixtureStore(t), nil, nil, nil, nil, ":0")
 	s.oauthManager = oauth.NewManager(&oauth.ProvidersConfig{
 		Providers: map[string]oauth.ProviderConfig{
-			"native": {AuthURL: "https://idp.example.com/authorize", TokenURL: "https://idp.example.com/token", Scopes: []string{"openid"}},
-			"slack":  {AuthURL: "https://slack.example.com/authorize", TokenURL: "https://slack.example.com/token", Scopes: []string{"chat:write"}, UsePKCE: pkceOff()},
-			"mcp":    {ResourceURL: "https://mcp.example.com/mcp", UseDCRP: true},
+			"native":  {AuthURL: "https://idp.example.com/authorize", TokenURL: "https://idp.example.com/token", Scopes: []string{"openid"}},
+			"slack":   {AuthURL: "https://slack.example.com/authorize", TokenURL: "https://slack.example.com/token", Scopes: []string{"chat:write"}, UsePKCE: pkceOff()},
+			"mcp":     {ResourceURL: "https://mcp.example.com/mcp", UseDCRP: true},
+			"bundled": {AuthURL: "https://idp.example.com/authorize", TokenURL: "https://idp.example.com/token", Scopes: []string{"openid"}, ClientID: "configured-cid"},
 		},
 	})
-	for _, id := range []string{"native", "slack", "mcp"} {
+	for _, id := range []string{"native", "slack", "mcp", "bundled"} {
 		s.oauthManager.CheckAndUpdateProvider(id, nil)
 	}
 	return s
@@ -45,6 +47,8 @@ var clientCredentialCases = []struct {
 	{"provider without pkce, public client", "slack", authorizeRequest{ClientID: "cid"}, http.StatusUnprocessableEntity, "clientSecret is required"},
 	{"provider without pkce, confidential client", "slack", authorizeRequest{ClientID: "cid", ClientSecret: "csecret"}, http.StatusOK, ""},
 	{"dcr provider, credentials sent", "mcp", authorizeRequest{ClientID: "cid"}, http.StatusUnprocessableEntity, "dynamic client registration"},
+	{"configured client, nothing sent", "bundled", authorizeRequest{}, http.StatusOK, ""},
+	{"configured client, credentials sent", "bundled", authorizeRequest{ClientID: "cid"}, http.StatusUnprocessableEntity, "client is configured"},
 }
 
 func TestOAuthAuthorize_ClientCredentials(t *testing.T) {

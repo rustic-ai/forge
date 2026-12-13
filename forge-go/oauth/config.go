@@ -7,6 +7,7 @@ import (
 	"os"
 	"regexp"
 	"slices"
+	"strings"
 
 	"gopkg.in/yaml.v3"
 )
@@ -63,14 +64,27 @@ type ProviderConfig struct {
 	// with the provider on demand instead of being supplied by the caller.
 	// Requires ResourceURL. Defaults to false.
 	UseDCRP bool `yaml:"use_dcrp" json:"useDcrp,omitempty"`
+
+	// ClientID is the client_id of an app registered with the provider as a
+	// public client — a desktop or native app (RFC 8252) — which has no
+	// client_secret. When set, callers are not asked for client credentials and
+	// must not send any: every auth flow for the provider uses this client.
+	//
+	// A client_id is not a secret, so it may sit in this file; a client_secret
+	// never does, which is why there is no field for one. PKCE is then the only
+	// thing binding the authorization code to the client, so use_pkce must not
+	// be false. Not allowed together with use_dcrp, which registers its own
+	// client. Supports ${ENV} interpolation.
+	ClientID string `yaml:"client_id" json:"clientId,omitempty"`
 }
 
 // RequiresClientCredentials reports whether the caller must supply client
 // credentials when starting an auth flow: a client_id, and a client_secret
 // unless the provider uses PKCE. Providers using Dynamic Client Registration
-// register their own credentials and require none.
+// register their own credentials, and providers with a configured client_id
+// use that one, so neither requires any.
 func (p ProviderConfig) RequiresClientCredentials() bool {
-	return !p.UseDCRP
+	return !p.UseDCRP && p.ClientID == ""
 }
 
 // reservedAuthParams are the authorization-request parameters the flow derives
@@ -126,10 +140,19 @@ func (p ProviderConfig) authParams() map[string]string {
 // requires resource_url, and resource_url — which is sent as the RFC 8707
 // `resource` parameter — must be a valid resource indicator: an absolute URI
 // with no fragment (RFC 8707, section 2). auth_params must not collide with the
-// parameters the flow generates for itself.
+// parameters the flow generates for itself. A configured client_id is a public
+// client, so it needs PKCE, and cannot be combined with use_dcrp.
 func (p ProviderConfig) Validate(id string) error {
 	if p.UseDCRP && p.ResourceURL == "" {
 		return fmt.Errorf("provider %q: use_dcrp requires resource_url", id)
+	}
+	if p.ClientID != "" {
+		if p.UseDCRP {
+			return fmt.Errorf("provider %q: client_id cannot be combined with use_dcrp, which registers its own client", id)
+		}
+		if !p.pkce() {
+			return fmt.Errorf("provider %q: client_id is a public client with no secret, so it requires PKCE; remove use_pkce: false", id)
+		}
 	}
 	// Sorted so a config with several bad names always reports the same one.
 	for _, k := range slices.Sorted(maps.Keys(p.AuthParams)) {
@@ -198,6 +221,7 @@ func LoadProvidersConfig(path string) (*ProvidersConfig, error) {
 		p.TokenURL = interpolateEnv(p.TokenURL)
 		p.RedirectURL = interpolateEnv(p.RedirectURL)
 		p.ResourceURL = interpolateEnv(p.ResourceURL)
+		p.ClientID = strings.TrimSpace(interpolateEnv(p.ClientID))
 		if len(p.AuthParams) > 0 {
 			// A fresh map rather than an in-place rewrite, so the parsed config
 			// is not aliased by the interpolated one.
