@@ -61,6 +61,16 @@ func (h *historyStatusStore) WriteStatus(ctx context.Context, guildID, agentID s
 	return h.fakeStatusStore.WriteStatus(ctx, guildID, agentID, status, ttl)
 }
 
+func (h *historyStatusStore) PutStatusGuarded(ctx context.Context, guildID, agentID string, status *supervisor.AgentStatusJSON, ttl time.Duration) (bool, error) {
+	written, err := h.fakeStatusStore.PutStatusGuarded(ctx, guildID, agentID, status, ttl)
+	if written {
+		h.mu.Lock()
+		h.history = append(h.history, *status)
+		h.mu.Unlock()
+	}
+	return written, err
+}
+
 func (h *historyStatusStore) states() []string {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -357,30 +367,40 @@ func TestHandleSpawn_AlreadyManaged(t *testing.T) {
 	}
 }
 
-// A slow preparation renews a "preparing" lease and publishes throttled preparing events.
-func TestHandleSpawn_PreparingLeaseDuringSlowLaunch(t *testing.T) {
+// A slow preparation is listed as preparing, so the node's status keeper writes that status, and
+// publishes throttled preparing events.
+func TestHandleSpawn_PreparingDuringSlowLaunch(t *testing.T) {
 	f := newLaunchEventFixture(t, binaryRegistry)
 	sup := &scriptedSupervisor{delay: 250 * time.Millisecond}
 	h := f.handler(sup)
-	h.preparingRenewEvery = 20 * time.Millisecond
-	h.preparingLeaseTTL = 60 * time.Millisecond
+	h.preparingAfter = 20 * time.Millisecond
 	h.preparingEventEvery = time.Hour
 
-	h.handleSpawn(context.Background(), &protocol.SpawnRequest{
-		RequestID: "r-slow", LaunchID: "L-slow", GuildID: "g1",
-		AgentSpec: protocol.AgentSpec{ID: "a1", ClassName: "rustic_ai.core.test.Agent"},
-	})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		h.handleSpawn(context.Background(), &protocol.SpawnRequest{
+			RequestID: "r-slow", LaunchID: "L-slow", GuildID: "g1",
+			AgentSpec: protocol.AgentSpec{ID: "a1", ClassName: "rustic_ai.core.test.Agent"},
+		})
+	}()
+	listedPreparing := func() bool {
+		running, _ := h.Inventory()
+		for _, l := range running {
+			if l.LaunchID == "L-slow" && l.State == StatePreparing {
+				h.KeepStatuses(context.Background(), running)
+				return true
+			}
+		}
+		return false
+	}
+	require.Eventually(t, listedPreparing, 200*time.Millisecond, 5*time.Millisecond)
+	<-done
 
 	states := f.store.states()
 	require.NotEmpty(t, states)
 	assert.Equal(t, "starting", states[0])
-	preparing := 0
-	for _, s := range states {
-		if s == StatePreparing {
-			preparing++
-		}
-	}
-	assert.GreaterOrEqual(t, preparing, 3, "the lease is renewed while the launch prepares: %v", states)
+	assert.Contains(t, states, StatePreparing, "the keeper writes the preparing status: %v", states)
 
 	events := f.events(t, "g1")
 	var phases []launchevents.Phase
@@ -389,11 +409,6 @@ func TestHandleSpawn_PreparingLeaseDuringSlowLaunch(t *testing.T) {
 	}
 	// One preparing event (the next is throttled an hour away), then started.
 	assert.Equal(t, []launchevents.Phase{launchevents.PhasePreparing, launchevents.PhaseStarted}, phases)
-
-	// The lease stops with the launch: nothing renews it afterwards.
-	count := len(f.store.states())
-	time.Sleep(100 * time.Millisecond)
-	assert.Equal(t, count, len(f.store.states()))
 }
 
 // launchTrackingSupervisor reports the launches it runs before a spawn reaches Launch.
@@ -401,16 +416,66 @@ type launchTrackingSupervisor struct {
 	*orderTrackingSupervisor
 }
 
-func (l launchTrackingSupervisor) ManagedLaunch(guildID, agentID string) (string, bool) {
+func (l launchTrackingSupervisor) ManagedLaunch(guildID, agentID string) (supervisor.HeldLaunch, bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	launchID, ok := l.launched[guildID+"::"+agentID]
-	return launchID, ok
+	key := guildID + "::" + agentID
+	launchID, ok := l.launched[key]
+	return supervisor.HeldLaunch{LaunchID: launchID, Generation: l.generations[key]}, ok
 }
 
-// A spawn of an agent this node already runs writes no status: the running launch's status,
-// here "running" as its supervisor wrote it, stays exactly as it was.
-func TestHandleSpawn_AlreadyManagedLeavesLiveStatusUntouched(t *testing.T) {
+// A resend of the launch this node runs writes its status before answering, so a re-dispatch
+// after the status lapsed (a laptop's sleep) is acknowledged at once (agent-state-authority.md,
+// "Already running" answers with the state; I-50). It keeps the running launch's PID.
+func TestHandleSpawn_AlreadyRunningWritesItsStatus(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		previous *supervisor.AgentStatusJSON
+		wantPID  int
+	}{
+		{name: "status lapsed", previous: nil},
+		{name: "status live", previous: &supervisor.AgentStatusJSON{State: "running", NodeID: "test-node", PID: 42, LaunchID: "L-first"}, wantPID: 42},
+		{name: "status written as local-node", previous: &supervisor.AgentStatusJSON{State: "running", NodeID: "local-node", PID: 42, LaunchID: "L-first"}, wantPID: 42},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newLaunchEventFixture(t, binaryRegistry)
+			sup := launchTrackingSupervisor{newOrderTrackingSupervisor()}
+			h := f.handler(sup)
+			ctx := context.Background()
+			h.handleSpawn(ctx, &protocol.SpawnRequest{
+				RequestID: "first", LaunchID: "L-first", GuildID: "g1", ResponseMode: protocol.SpawnResponseModeNone,
+				AgentSpec: protocol.AgentSpec{ID: "a1", ClassName: "rustic_ai.core.test.Agent"},
+			})
+			require.NoError(t, f.store.DeleteStatus(ctx, "g1", "a1"))
+			if tc.previous != nil {
+				require.NoError(t, f.store.WriteStatus(ctx, "g1", "a1", tc.previous, time.Minute))
+			}
+
+			h.handleSpawn(ctx, &protocol.SpawnRequest{
+				RequestID: "resend", LaunchID: "L-first", GuildID: "g1",
+				AgentSpec: protocol.AgentSpec{ID: "a1", ClassName: "rustic_ai.core.test.Agent"},
+			})
+
+			status, err := f.store.GetStatus(ctx, "g1", "a1")
+			require.NoError(t, err)
+			require.NotNil(t, status, "the resend must write the running launch's status")
+			assert.Equal(t, "running", status.State)
+			assert.Equal(t, "test-node", status.NodeID)
+			assert.Equal(t, "L-first", status.LaunchID)
+			assert.Equal(t, tc.wantPID, status.PID)
+
+			res, err := f.rdb.BRPop(ctx, 2*time.Second, "forge:control:response:resend").Result()
+			require.NoError(t, err)
+			var ok protocol.SpawnResponse
+			require.NoError(t, json.Unmarshal([]byte(res[1]), &ok))
+			assert.True(t, ok.Success)
+		})
+	}
+}
+
+// A spawn of another launch of an agent this node runs writes no status: the running launch's
+// status stays exactly as it was.
+func TestHandleSpawn_OtherLaunchLeavesLiveStatusUntouched(t *testing.T) {
 	f := newLaunchEventFixture(t, binaryRegistry)
 	sup := launchTrackingSupervisor{newOrderTrackingSupervisor()}
 	h := f.handler(sup)
@@ -423,41 +488,35 @@ func TestHandleSpawn_AlreadyManagedLeavesLiveStatusUntouched(t *testing.T) {
 	require.NoError(t, f.store.WriteStatus(ctx, "g1", "a1", running, time.Minute))
 	writes := len(f.store.states())
 
-	for _, launchID := range []string{"L-first", "L-second"} {
-		h.handleSpawn(ctx, &protocol.SpawnRequest{
-			RequestID: "dup-" + launchID, LaunchID: launchID, GuildID: "g1", ResponseMode: protocol.SpawnResponseModeNone,
-			AgentSpec: protocol.AgentSpec{ID: "a1", ClassName: "rustic_ai.core.test.Agent"},
-		})
-	}
+	h.handleSpawn(ctx, &protocol.SpawnRequest{
+		RequestID: "dup-L-second", LaunchID: "L-second", GuildID: "g1", ResponseMode: protocol.SpawnResponseModeNone,
+		AgentSpec: protocol.AgentSpec{ID: "a1", ClassName: "rustic_ai.core.test.Agent"},
+	})
 
-	assert.Len(t, f.store.states(), writes, "an already-managed spawn writes no status")
+	assert.Len(t, f.store.states(), writes, "another launch's spawn writes no status")
 	status, err := f.store.GetStatus(ctx, "g1", "a1")
 	require.NoError(t, err)
 	assert.Equal(t, running, status)
 }
 
-// When a concurrent spawn reaches the supervisor first, this spawn's own status write is
-// handed back to the running launch once the supervisor refuses it.
-func TestHandleSpawn_AlreadyManagedRaceRestoresPreviousStatus(t *testing.T) {
+// When a concurrent spawn reaches the supervisor first, this spawn clears the status it wrote,
+// guarded by its own launch and generation: the running launch writes its own on its next tick.
+func TestHandleSpawn_AlreadyManagedRaceClearsItsOwnStatus(t *testing.T) {
 	f := newLaunchEventFixture(t, binaryRegistry)
 	sup := newOrderTrackingSupervisor()
 	sup.launched["g1::a1"] = "L-first"
 	h := f.handler(sup)
 	ctx := context.Background()
-	running := &supervisor.AgentStatusJSON{State: "running", NodeID: "test-node", PID: 42, LaunchID: "L-first", Timestamp: time.Now()}
-	require.NoError(t, f.store.WriteStatus(ctx, "g1", "a1", running, time.Minute))
 
 	h.handleSpawn(ctx, &protocol.SpawnRequest{
 		RequestID: "other", LaunchID: "L-second", GuildID: "g1", ResponseMode: protocol.SpawnResponseModeNone,
 		AgentSpec: protocol.AgentSpec{ID: "a1", ClassName: "rustic_ai.core.test.Agent"},
 	})
 
+	assert.Contains(t, f.store.states(), "starting", "the spawn wrote its status before the supervisor refused it")
 	status, err := f.store.GetStatus(ctx, "g1", "a1")
 	require.NoError(t, err)
-	require.NotNil(t, status)
-	assert.Equal(t, "running", status.State)
-	assert.Equal(t, "L-first", status.LaunchID)
-	assert.Equal(t, 42, status.PID)
+	assert.Nil(t, status, "the refused spawn's status is gone")
 }
 
 // A launch a stop overtook is not a failure: no failed status or event, and the status this

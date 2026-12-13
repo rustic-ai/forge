@@ -4,13 +4,16 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
 	"os"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -26,15 +29,49 @@ import (
 	"github.com/rustic-ai/forge/forge-go/infraevents"
 	"github.com/rustic-ai/forge/forge-go/launchevents"
 	"github.com/rustic-ai/forge/forge-go/messaging"
+	"github.com/rustic-ai/forge/forge-go/nodestate"
 	"github.com/rustic-ai/forge/forge-go/protocol"
 	"github.com/rustic-ai/forge/forge-go/registry"
 	"github.com/rustic-ai/forge/forge-go/scheduler"
 	"github.com/rustic-ai/forge/forge-go/secrets"
 	"github.com/rustic-ai/forge/forge-go/supervisor"
 	"github.com/rustic-ai/forge/forge-go/telemetry"
+	"github.com/rustic-ai/forge/forge-go/version"
 )
 
 const embeddedWorkloadShutdownTimeout = 10 * time.Second
+
+// registrationRetryInterval is how often a node the server refused as older registers again.
+var registrationRetryInterval = 5 * time.Second
+
+// errNodeRefusedAsOlder is a server's 426: this node runs an older Forge than the server. Its
+// message is the server's, naming both versions.
+type errNodeRefusedAsOlder struct{ detail string }
+
+func (e *errNodeRefusedAsOlder) Error() string { return e.detail }
+
+// registerNodeUntilAccepted registers the node, and while the server refuses it as older, logs the
+// refusal and keeps trying until it is accepted or ctx ends (agent-state-authority.md, "Upgrade
+// order"). Any other failure is returned at once.
+func registerNodeUntilAccepted(ctx context.Context, serverURL string, payload []byte, log *slog.Logger) error {
+	logged := ""
+	for {
+		err := registerNode(ctx, serverURL, payload)
+		var refused *errNodeRefusedAsOlder
+		if !errors.As(err, &refused) {
+			return err
+		}
+		if refused.detail != logged {
+			log.Error("Server refused this node", "reason", refused.detail)
+			logged = refused.detail
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(registrationRetryInterval):
+		}
+	}
+}
 
 func registerNode(ctx context.Context, serverURL string, payload []byte) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, fmt.Sprintf("%s/nodes/register", serverURL), bytes.NewBuffer(payload))
@@ -47,6 +84,16 @@ func registerNode(ctx context.Context, serverURL string, payload []byte) error {
 		return err
 	}
 	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode == http.StatusUpgradeRequired {
+		var reply struct {
+			Detail string `json:"detail"`
+		}
+		_ = json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&reply)
+		if reply.Detail == "" {
+			reply.Detail = fmt.Sprintf("this Forge node (%s) is older than the server; upgrade nodes before servers", version.Version)
+		}
+		return &errNodeRefusedAsOlder{detail: reply.Detail}
+	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return fmt.Errorf("server returned non-2xx status during registration: %d", resp.StatusCode)
 	}
@@ -103,6 +150,7 @@ func StartClient(ctx context.Context, config *ClientConfig) error {
 		config.GPUs = 0
 	}
 	readyProfiles := append([]string{}, config.ReadyDependencyProfiles...)
+	var readyMu sync.Mutex // guards readyProfiles, shared by the heartbeat and the node lease
 	if config.ReadinessProvider != nil {
 		var err error
 		readyProfiles, err = config.ReadinessProvider()
@@ -125,6 +173,7 @@ func StartClient(ctx context.Context, config *ClientConfig) error {
 
 	var controlPlane control.ControlPlane
 	var statusStore supervisor.AgentStatusStore
+	var leaseStore nodestate.LeaseStore
 	var msgBackend messaging.Backend
 	if config.NATSUrl != "" {
 		_ = os.Setenv("NATS_URL", config.NATSUrl)
@@ -141,6 +190,11 @@ func StartClient(ctx context.Context, config *ClientConfig) error {
 		if err != nil {
 			return fmt.Errorf("failed to create NATS agent status store: %w", err)
 		}
+		natsLeases, err := nodestate.NewNATSLeaseStore(nc)
+		if err != nil {
+			return fmt.Errorf("failed to create NATS node lease store: %w", err)
+		}
+		leaseStore = natsLeases
 		natsBackend, err := messaging.NewNATSBackend(nc)
 		if err != nil {
 			return fmt.Errorf("failed to create NATS messaging backend: %w", err)
@@ -156,6 +210,7 @@ func StartClient(ctx context.Context, config *ClientConfig) error {
 		}
 		controlPlane = control.NewRedisControlTransport(rdb)
 		statusStore = supervisor.NewRedisAgentStatusStore(rdb)
+		leaseStore = nodestate.NewRedisLeaseStore(rdb)
 		msgBackend = messaging.NewRedisBackend(rdb)
 		// rusticai-forge leaves Redis out: agents and guild managers get it
 		// from the host that runs them on Redis.
@@ -170,13 +225,9 @@ func StartClient(ctx context.Context, config *ClientConfig) error {
 	}
 	defer func() { _ = metricsListener.Close() }()
 
-	reqPayload := struct {
-		NodeID                  string                     `json:"node_id"`
-		Capacity                scheduler.ResourceCapacity `json:"capacity"`
-		ReadyDependencyProfiles []string                   `json:"ready_dependency_profiles"`
-		Capabilities            []string                   `json:"capabilities"`
-	}{
+	reqPayload := api.NodeRegistrationRequest{
 		NodeID:                  config.NodeID,
+		ForgeVersion:            version.Version,
 		ReadyDependencyProfiles: readyProfiles,
 		Capabilities: func() []string {
 			if dependencies.SupportsRuntimePreparation(config.DependencyPrewarmMode, registry.UVPython()) {
@@ -191,7 +242,10 @@ func StartClient(ctx context.Context, config *ClientConfig) error {
 		},
 	}
 	body, _ := json.Marshal(reqPayload)
-	if err := registerNode(ctx, config.ServerURL, body); err != nil {
+	if err := registerNodeUntilAccepted(ctx, config.ServerURL, body, log); err != nil {
+		if ctx.Err() != nil {
+			return nil
+		}
 		return fmt.Errorf("failed to register with server: %w", err)
 	}
 
@@ -240,23 +294,64 @@ func StartClient(ctx context.Context, config *ClientConfig) error {
 	if err != nil {
 		return fmt.Errorf("failed to create launch event publisher: %w", err)
 	}
-	// No launch of a previous run is managed by this node any more: its manifests go.
-	if err := supervisor.SweepLaunchFiles(config.DataDir, config.NodeID); err != nil {
-		slog.Warn("Could not remove launch manifests left by the previous run", "error", err)
+	// No launch of a previous run is managed by this node any more: what it left running is
+	// stopped, before the node writes its first record, and its manifests go. The leader re-places
+	// those launches as node_lost when the new incarnation's inventory omits them.
+	if err := supervisor.SweepOrphans(ctx, config.DataDir, config.NodeID); err != nil {
+		slog.Warn("Could not stop what the previous run left running", "error", err)
+	}
+	if err := supervisor.SweepDockerOrphans(ctx, config.NodeID); err != nil {
+		slog.Warn("Could not remove containers the previous run left", "error", err)
 	}
 	supervisorFactory := buildOrgSupervisorFactory(statusStore, config.DefaultSupervisor, config.DefaultTransport, msgBackend, infraPublisher, launchPublisher, config.DataDir, config.NodeID, config.AttachProcessTree, config.ZMQBridgeMode)
 	nodeQueueKey := "forge:control:node:" + config.NodeID
-	queueHandler := control.NewControlQueueHandlerWithQueueFactory(controlPlane, reg, sec, supervisorFactory, nil, nodeQueueKey,
+	// The node's lease and inventory, written to the store by the node itself in a goroutine of
+	// its own: no server is on its path (agent-state-authority.md, "The node's lease and
+	// inventory, in the store"). The handler checks every stamped spawn against it.
+	var queueHandler *control.ControlQueueHandler
+	nodeLease := nodestate.NewLease(nodestate.LeaseConfig{
+		Store:        leaseStore,
+		NodeID:       config.NodeID,
+		ForgeVersion: version.Version,
+		Capabilities: reqPayload.Capabilities,
+		Capacity:     nodestate.Capacity{CPUs: config.CPUs, Memory: config.Memory, GPUs: config.GPUs},
+		ReadyProfiles: func() []string {
+			readyMu.Lock()
+			defer readyMu.Unlock()
+			return append([]string(nil), readyProfiles...)
+		},
+		Inventory: func() ([]nodestate.RunningLaunch, []nodestate.RefusedLaunch) {
+			return queueHandler.Inventory()
+		},
+		KeepStatuses: func(ctx context.Context, running []nodestate.RunningLaunch) {
+			queueHandler.KeepStatuses(ctx, running)
+		},
+		Fence:  func(ctx context.Context) { queueHandler.Fence(ctx) },
+		Exempt: config.LeaseExempt,
+	})
+	queueHandler = control.NewControlQueueHandlerWithQueueFactory(controlPlane, reg, sec, supervisorFactory, nil, nodeQueueKey,
 		control.WithStatusStore(statusStore),
 		control.WithNodeID(config.NodeID),
+		control.WithManagerAPIAddress(config.ServerURL),
 		control.WithInfraEventPublisher(infraPublisher),
 		control.WithLaunchEventPublisher(launchPublisher),
 		control.WithStopAgentsOnExit(config.StopAgentsOnExit),
 		control.WithDependencyPrewarmer(dependencyPrewarmer),
+		control.WithNodeLease(nodeLease),
 	)
-	if err := queueHandler.Start(ctx); err != nil {
-		return fmt.Errorf("failed to start node queue listener: %w", err)
-	}
+	go nodeLease.Run(ctx)
+	// The node takes commands only once its first claim succeeded: before it, no stamp can name
+	// this incarnation, and nothing it launched would be listed under a record the leader reads.
+	go func() {
+		select {
+		case <-nodeLease.Claimed():
+			if err := queueHandler.Start(ctx); err != nil {
+				log.Error("Failed to start node queue listener", "error", err)
+			}
+		case <-ctx.Done():
+		}
+	}()
+	log.Info("Node lease started", "incarnation", nodeLease.Incarnation())
 	if dependencyPrewarmer != nil {
 		dependencyPrewarmer.WarmPython()
 	}
@@ -273,15 +368,19 @@ func StartClient(ctx context.Context, config *ClientConfig) error {
 			case <-ticker.C:
 				if config.ReadinessProvider != nil {
 					updated, err := config.ReadinessProvider()
+					readyMu.Lock()
 					if err != nil {
 						log.Error("Failed to update dependency readiness; reporting no ready profiles", "error", err)
 						readyProfiles = nil
 					} else {
 						readyProfiles = updated
 					}
+					readyMu.Unlock()
 				}
-				hbURL := fmt.Sprintf("%s/nodes/%s/heartbeat", config.ServerURL, config.NodeID)
+				readyMu.Lock()
 				hbBody, _ := json.Marshal(NodeHeartbeatPayload{ReadyDependencyProfiles: readyProfiles})
+				readyMu.Unlock()
+				hbURL := fmt.Sprintf("%s/nodes/%s/heartbeat", config.ServerURL, config.NodeID)
 				req, _ := http.NewRequestWithContext(ctx, http.MethodPost, hbURL, bytes.NewReader(hbBody))
 				req.Header.Set("Content-Type", "application/json")
 				if r, err := client.Do(req); err == nil {

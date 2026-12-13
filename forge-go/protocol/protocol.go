@@ -36,6 +36,10 @@ type SpawnRequest struct {
 	LaunchID string `json:"launch_id,omitempty"`
 	// Attempt counts the scheduler's placements of this launch; it resets with a new LaunchID.
 	Attempt int `json:"attempt,omitempty"`
+	// Generation orders the placements of the agent: minted by Forge for a new launch and for
+	// every re-placement, kept by a resend. Nodes dedupe spawns by (LaunchID, Generation), and a
+	// status of a higher generation always wins (agent-state-authority.md).
+	Generation int64 `json:"generation,omitempty"`
 }
 
 const (
@@ -48,6 +52,11 @@ type StopRequest struct {
 	OrganizationID string `json:"organization_id,omitempty"`
 	GuildID        string `json:"guild_id"`
 	AgentID        string `json:"agent_id"`
+	// LaunchID and Generation scope the stop: it stops a launch of that generation or lower, never
+	// a higher one. Empty means the agent's current launch (agent-state-authority.md, "Stops name
+	// their launch").
+	LaunchID   string `json:"launch_id,omitempty"`
+	Generation int64  `json:"generation,omitempty"`
 }
 
 const (
@@ -79,6 +88,23 @@ type SpawnResponse struct {
 	Message   string `json:"message,omitempty"`
 	NodeID    string `json:"node_id,omitempty"`
 	PID       int    `json:"pid,omitempty"`
+	// LaunchID names the launch the agent runs under when it differs from the request's: a spawn
+	// refused because the agent's launch is still live is answered with that launch, which the
+	// caller adopts (agent-state-authority.md, "A newer launch never replaces a live older one").
+	LaunchID string `json:"launch_id,omitempty"`
+}
+
+// CommandStamp travels beside the payload of every command the leader sends a node, never inside
+// it, so a resend is stamped from the latest record (agent-state-authority.md, "The token fences
+// every write and command" and "A spawn sent before a fence or restart never starts").
+type CommandStamp struct {
+	// Token is the leader lease token the command was sent under; a node refuses a command with a
+	// lower token than the highest it has seen.
+	Token int64 `json:"token,omitempty"`
+	// NodeIncarnation and NodeEpoch come from the node's record the leader last read. A node takes
+	// a spawn or prepare command only when both are its own and it holds its lease.
+	NodeIncarnation string `json:"node_incarnation,omitempty"`
+	NodeEpoch       int64  `json:"node_epoch,omitempty"`
 }
 
 type StopResponse struct {

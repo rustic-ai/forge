@@ -128,3 +128,9 @@ func processExists(pid int) bool {
 	exists, err := gopsprocess.PidExists(int32(pid))
 	return err == nil && exists
 }
+
+// killProcessGroup: Windows has no process groups; a launch's children end with its job object,
+// and no record carries a group.
+func killProcessGroup(_ int) error { return nil }
+
+func processGroupExists(_ int) bool { return false }

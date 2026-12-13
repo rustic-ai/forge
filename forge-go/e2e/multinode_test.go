@@ -23,6 +23,7 @@ import (
 	"github.com/rustic-ai/forge/forge-go/protocol"
 	"github.com/rustic-ai/forge/forge-go/scheduler"
 	"github.com/rustic-ai/forge/forge-go/supervisor"
+	"github.com/rustic-ai/forge/forge-go/version"
 )
 
 func TestLevel1_MultiNodeSchedulingIntegration(t *testing.T) {
@@ -62,12 +63,10 @@ func TestLevel1_MultiNodeSchedulingIntegration(t *testing.T) {
 
 	// 3. Register Node A (Small) and Node B (Large) via HTTP
 	registerNode := func(id string, cpus, mem int) {
-		reqPayload := struct {
-			NodeID   string                     `json:"node_id"`
-			Capacity scheduler.ResourceCapacity `json:"capacity"`
-		}{
-			NodeID:   id,
-			Capacity: scheduler.ResourceCapacity{CPUs: cpus, Memory: mem},
+		reqPayload := api.NodeRegistrationRequest{
+			NodeID:       id,
+			Capacity:     scheduler.ResourceCapacity{CPUs: cpus, Memory: mem},
+			ForgeVersion: version.Version,
 		}
 		body, _ := json.Marshal(reqPayload)
 		resp, err := http.Post(fmt.Sprintf("%s/nodes/register", ts.URL), "application/json", bytes.NewBuffer(body))
@@ -91,7 +90,7 @@ func TestLevel1_MultiNodeSchedulingIntegration(t *testing.T) {
 		require.NoError(t, err)
 
 		payloadBytes, _ := json.Marshal(req)
-		scheduler.GlobalPlacementMap.Place(req.GuildID, req.AgentSpec.ID, nodeID, payloadBytes)
+		require.NoError(t, scheduler.GlobalPlacementMap.Place(req.GuildID, req.AgentSpec.ID, nodeID, payloadBytes))
 
 		wrapper := control.ControlMessageWrapper{Command: "spawn"}
 		wrapper.Payload = payloadBytes

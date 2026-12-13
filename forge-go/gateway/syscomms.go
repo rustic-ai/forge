@@ -71,10 +71,10 @@ func sysCommsHandler(msgClient messaging.Backend, guildStore store.Store, gemGen
 		defer func() { _ = sub.Close() }()
 
 		healthCheckGemID, _ := gemGen.Generate(protocol.PriorityHigh)
-		// Python emits naive datetime strings for HealthCheckRequest (no timezone suffix).
-		// Keep the same format to avoid offset-naive/offset-aware math failures in manager agents.
+		// Every time in a protocol is aware UTC (agent-state-authority.md, "Times"). Agents read
+		// it with core's UtcDatetime, which the raised core floor guarantees.
 		payloadBytes, _ := json.Marshal(map[string]interface{}{
-			"checktime": time.Now().Format("2006-01-02T15:04:05.999999"),
+			"checktime": time.Now().UTC().Format(time.RFC3339Nano),
 		})
 		healthCheck := &protocol.Message{
 			ID:      healthCheckGemID.ToInt(),

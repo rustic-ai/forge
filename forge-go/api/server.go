@@ -29,6 +29,10 @@ import (
 )
 
 type Server struct {
+	// leadership, when set, is the leader lease: endpoints that decide a placement go to the leader.
+	leadership Leadership
+	// decisions, when set, is the leader's reconciler: Relaunch and Retry decide from it.
+	decisions LeaderDecisions
 	// dependencyWrites runs an organization's dependency profile and
 	// binding changes one at a time: each checks the others' results.
 	dependencyWrites orgLocks
@@ -251,7 +255,7 @@ func (s *Server) Start(ctx context.Context) error {
 
 	s.server = &http.Server{
 		Addr:    s.listenAddr,
-		Handler: WithLogging(WithRecovery(WithCORS(WithJSONResponse(WithTelemetry("forge.http", router))))),
+		Handler: WithLogging(WithRecovery(WithCORS(WithJSONResponse(WithTelemetry("forge.http", WithLeaderForwarding(s.leadership, router)))))),
 	}
 
 	// Settle chat updates a stopped server left half done.

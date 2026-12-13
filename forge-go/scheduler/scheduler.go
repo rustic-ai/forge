@@ -129,6 +129,27 @@ func (r *NodeRegistry) AllocateCapacity(nodeID string, cap ResourceCapacity) {
 	r.recordMetricsLocked()
 }
 
+// SetUsedCapacity sets every node's used capacity, as the leader rebuilds it from its placements.
+func (r *NodeRegistry) SetUsedCapacity(used map[string]ResourceCapacity) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for nodeID, state := range r.nodes {
+		state.UsedCapacity = used[nodeID]
+	}
+	r.recordMetricsLocked()
+}
+
+// NodeIDs lists every registered node.
+func (r *NodeRegistry) NodeIDs() []string {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	ids := make([]string, 0, len(r.nodes))
+	for id := range r.nodes {
+		ids = append(ids, id)
+	}
+	return ids
+}
+
 func (r *NodeRegistry) DeallocateCapacity(nodeID string, cap ResourceCapacity) {
 	r.mu.Lock()
 	defer r.mu.Unlock()

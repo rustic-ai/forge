@@ -32,7 +32,7 @@ func (p *deletingStopPusher) Push(ctx context.Context, _ string, payload []byte)
 		return err
 	}
 	p.order = append(p.order, wrapper.Payload.AgentID)
-	return p.status.DeleteStatus(ctx, wrapper.Payload.GuildID, wrapper.Payload.AgentID)
+	return testDeleteStatus(ctx, p.status, wrapper.Payload.GuildID, wrapper.Payload.AgentID)
 }
 
 func TestDeleteGuildCreatorPurgesQuiescentGuildAndIsIdempotent(t *testing.T) {
@@ -92,7 +92,7 @@ func TestDeleteGuildEnforcesCreatorOrganizationAndQuiescence(t *testing.T) {
 		require.Equal(t, http.StatusForbidden, resp.Code)
 	}
 
-	require.NoError(t, srv.statusStore.WriteStatus(context.Background(), model.ID, model.ID+"#manager_agent", &supervisor.AgentStatusJSON{State: "running", Timestamp: time.Now()}, time.Minute))
+	require.NoError(t, testWriteStatus(context.Background(), srv.statusStore, model.ID, model.ID+"#manager_agent", &supervisor.AgentStatusJSON{State: "running", Timestamp: time.Now()}, time.Minute))
 	req := httptest.NewRequest(http.MethodDelete, "/?user_id=user-1&org_id=org-1", bytes.NewReader(nil))
 	req.SetPathValue("id", model.ID)
 	resp := httptest.NewRecorder()
@@ -129,10 +129,10 @@ func TestForceDeleteStopsManagerBeforeChildren(t *testing.T) {
 	require.NoError(t, db.CreateGuild(model))
 	for _, agentID := range []string{"agent-1", "agent-2"} {
 		require.NoError(t, db.CreateAgent(&store.AgentModel{ID: agentID, GuildID: &model.ID, Name: agentID, ClassName: "rustic_ai.core.test.Agent"}))
-		require.NoError(t, srv.statusStore.WriteStatus(context.Background(), model.ID, agentID, &supervisor.AgentStatusJSON{State: "running"}, time.Minute))
+		require.NoError(t, testWriteStatus(context.Background(), srv.statusStore, model.ID, agentID, &supervisor.AgentStatusJSON{State: "running"}, time.Minute))
 	}
 	managerID := model.ID + "#manager_agent"
-	require.NoError(t, srv.statusStore.WriteStatus(context.Background(), model.ID, managerID, &supervisor.AgentStatusJSON{State: "running"}, time.Minute))
+	require.NoError(t, testWriteStatus(context.Background(), srv.statusStore, model.ID, managerID, &supervisor.AgentStatusJSON{State: "running"}, time.Minute))
 	pusher := &deletingStopPusher{status: srv.statusStore}
 	srv.controlPusher = pusher
 

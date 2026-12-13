@@ -6,7 +6,6 @@ import re
 import threading
 import time
 import uuid
-from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Type
 
 import nats
@@ -14,7 +13,12 @@ import nats.errors
 import nats.js.api
 import nats.js.errors
 
-from rustic_ai.core.agents.system.launch import new_launch_id
+from rustic_ai.core.agents.system.launch import (
+    LaunchFailureError,
+    LaunchFailureReason,
+    new_launch_id,
+)
+from rustic_ai.core.agents.system.launch_tracker import DEFAULT_LAUNCH_DEADLINE
 from rustic_ai.core.guild.agent import Agent, AgentSpec
 from rustic_ai.core.guild.dsl import GuildSpec
 from rustic_ai.core.guild.execution.execution_engine import ExecutionEngine
@@ -26,9 +30,16 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 CONTROL_QUEUE = "forge:control:requests"
+# How long a caller waits for a spawn's answer: longer than a leader failover.
+SPAWN_REPLY_TIMEOUT_SECONDS = 60
 _CTRL_RESPONSE_STREAM = "CTRL_RESPONSES"
 _AGENT_STATUS_KV = "agent-status"
 _DEFAULT_ACCEPTED_WARMUP_SECONDS = 0.1
+# Status states of a launch that is up or on its way up.
+_RUNNING_STATES = frozenset({"starting", "running"})
+# A spawn that couldn't be sent is resent after this delay, doubling up to the cap.
+_RESEND_FIRST_DELAY_SECONDS = 2.0
+_RESEND_MAX_DELAY_SECONDS = 15.0
 
 
 def _ctrl_sanitize(name: str) -> str:
@@ -60,25 +71,21 @@ def _decode_redis(value: bytes | str) -> str:
     return value
 
 
-def _unexpired_status(status: Any) -> Optional[dict]:
-    """Return a NATS agent status, or None once its lease has expired.
+class _CommandNotSent(Exception):
+    """A command never reached the control queue, so Forge can't act on it."""
 
-    Forge keeps each status's lease in the value as ``expires_at``, because the
-    bucket only has one TTL for every entry. Entries without one, written by
-    Forge 0.8.1 and earlier, last until the bucket TTL removes them.
+
+def _stored_status(value: Optional[bytes]) -> Optional[dict]:
+    """Return the agent status a NATS entry holds, or None when it holds none.
+
+    The store removes a status when its TTL passes, so a stored status is live;
+    the reader never judges expiry by its own clock. Where a TTL removed a
+    status, the store leaves a marker with no value.
     """
-    if not isinstance(status, dict):
+    if not value:
         return None
-    expires_at = status.get("expires_at")
-    if not expires_at:
-        return status
-    try:
-        expiry = datetime.fromisoformat(expires_at)
-    except (TypeError, ValueError):
-        return status
-    if expiry.tzinfo is None:
-        expiry = expiry.replace(tzinfo=timezone.utc)
-    return status if datetime.now(timezone.utc) < expiry else None
+    status = json.loads(value)
+    return status if isinstance(status, dict) else None
 
 
 class _NATSControlClient:
@@ -200,7 +207,7 @@ class _NATSControlClient:
                 return None
             try:
                 entry = await kv.get(key)
-                return _unexpired_status(json.loads(entry.value))
+                return _stored_status(entry.value)
             except nats.js.errors.KeyNotFoundError:
                 return None
 
@@ -242,6 +249,13 @@ class ForgeExecutionEngine(ExecutionEngine):
         # The launch this engine last requested for each agent; a status Forge reports for any
         # other launch of the agent is stale.
         self._launch_ids: Dict[str, str] = {}
+        self._launch_ids_lock = threading.Lock()
+        # Spawns that couldn't be sent, by agent: set to end their resends.
+        self._resends: Dict[str, threading.Event] = {}
+        self._resend_first_delay = _RESEND_FIRST_DELAY_SECONDS
+        self._resend_max_delay = _RESEND_MAX_DELAY_SECONDS
+        # How long resends go on when the guild names no launch deadline; None: the guild's.
+        self._resend_window: Optional[float] = None
         self._accepted_warmup_seconds = float(
             os.environ.get(
                 "FORGE_AGENT_ACCEPTED_WARMUP_SECONDS",
@@ -261,17 +275,22 @@ class ForgeExecutionEngine(ExecutionEngine):
             self._rdb = _redis_client(host=host, port=port, db=db)
 
     def _send_command(self, command: str, payload: dict) -> Optional[dict]:
-        """Sends a command to the control queue and waits for a response."""
+        """Sends a command to the control queue and waits for a response.
+
+        None when no answer came: the command may still be applied. Raises ``_CommandNotSent``
+        when it never reached the queue.
+        """
         req_id = payload["request_id"]
         wrapper = {"command": command, "payload": payload}
-        timeout = 30 if command == "spawn" else 10
+        # A spawn is answered once its placement is written, which a leader failover can delay:
+        # 60 s outlasts the failover bound.
+        timeout = SPAWN_REPLY_TIMEOUT_SECONDS if command == "spawn" else 10
 
         if self._backend == "nats":
             try:
                 self._nats.push_command(CONTROL_QUEUE, json.dumps(wrapper).encode())
             except Exception as e:
-                logger.error("Failed to push %s to NATS: %s", command, e)
-                return None
+                raise _CommandNotSent(f"Failed to push {command} to NATS: {e}") from e
             try:
                 data = self._nats.wait_response(req_id, timeout)
                 return json.loads(data) if data else None
@@ -283,8 +302,7 @@ class ForgeExecutionEngine(ExecutionEngine):
             try:
                 self._rdb.lpush(CONTROL_QUEUE, json.dumps(wrapper))
             except Exception as e:
-                logger.error("Failed to push %s request to Redis: %s", command, e)
-                return None
+                raise _CommandNotSent(f"Failed to push {command} to Redis: {e}") from e
             try:
                 res = self._rdb.brpop(resp_key, timeout=timeout)
                 if not res:
@@ -345,15 +363,135 @@ class ForgeExecutionEngine(ExecutionEngine):
             "launch_id": launch_id,
         }
 
-        response = self._send_command("spawn", payload)
-        if not response or not response.get("success", False):
-            error_msg = (response or {}).get("error", "unknown error")
+        self._end_resends(agent_spec.id)
+        try:
+            response = self._send_command("spawn", payload)
+        except _CommandNotSent as e:
+            # Forge has learned nothing, so this is no failure: the launch stays tracked and the
+            # same spawn is resent until a push succeeds, the agent is stopped, or the launch
+            # deadline passes (agent-state-authority.md, "A spawn that can't be sent is resent
+            # until its deadline").
+            logger.warning("%s; resending it until it is sent", e)
+            self._agents[agent_spec.id] = agent_spec
+            self._launch_ids[agent_spec.id] = launch_id
+            self._start_resends(
+                agent_spec.id, payload, self._resend_window_of(guild_spec)
+            )
+            return RemoteAgentProxy(agent_spec)
+        if not response:
+            # No answer says nothing about the launch: it may still be accepted after a failover.
+            # Its launch id stays tracked, so its status and launch events are recognised, and the
+            # failure is silence, which the platform withdraws if it sees the launch running.
+            self._agents[agent_spec.id] = agent_spec
+            self._launch_ids[agent_spec.id] = launch_id
+            raise LaunchFailureError(
+                LaunchFailureReason.DISPATCH_TIMEOUT,
+                f"Forge did not answer the spawn of {agent_spec.id} within {SPAWN_REPLY_TIMEOUT_SECONDS} s",
+            )
+        if not response.get("success", False):
+            error_msg = (
+                response.get("error") or response.get("message") or "unknown error"
+            )
             raise RuntimeError(f"Forge rejected agent spawn: {error_msg}")
 
         self._agents[agent_spec.id] = agent_spec
-        self._launch_ids[agent_spec.id] = launch_id
+        # A spawn refused because the agent's launch is still live is answered with that launch:
+        # the agent runs under it, so its statuses and stops are that launch's.
+        self._launch_ids[agent_spec.id] = response.get("launch_id") or launch_id
         self._wait_for_initial_warmup()
         return RemoteAgentProxy(agent_spec)
+
+    def _resend_window_of(self, guild_spec: GuildSpec) -> float:
+        if self._resend_window is not None:
+            return self._resend_window
+        properties = getattr(guild_spec, "properties", None)
+        seconds = (
+            properties.get("launch_deadline_seconds")
+            if isinstance(properties, dict)
+            else None
+        )
+        if isinstance(seconds, (int, float)) and seconds > 0:
+            return float(seconds)
+        return DEFAULT_LAUNCH_DEADLINE.total_seconds()
+
+    def _start_resends(
+        self,
+        agent_id: str,
+        payload: dict,
+        window: Optional[float],
+        command: str = "spawn",
+    ) -> None:
+        """Resend a command whose push failed, in the background. One command per agent is resent
+        at a time: a newer spawn or stop of the agent ends the resends of the one before."""
+        stop = threading.Event()
+        self._resends[agent_id] = stop
+        threading.Thread(
+            target=self._resend,
+            args=(agent_id, command, dict(payload), window, stop),
+            name=f"forge-resend-{command}-{agent_id}",
+            daemon=True,
+        ).start()
+
+    def _end_resends(self, agent_id: str) -> None:
+        stop = self._resends.pop(agent_id, None)
+        if stop is not None:
+            stop.set()
+
+    def _resend(
+        self,
+        agent_id: str,
+        command: str,
+        payload: dict,
+        window: Optional[float],
+        stop: threading.Event,
+    ) -> None:
+        """Resend ``command`` until a push succeeds, ``stop`` is set, or ``window`` seconds pass
+        (a spawn's launch deadline; a stop has none)."""
+        requested = payload.get("launch_id")
+        give_up_at = None if window is None else time.monotonic() + window
+        delay = self._resend_first_delay
+        while not stop.wait(delay):
+            if give_up_at is not None and time.monotonic() >= give_up_at:
+                logger.error(
+                    "Gave up resending the spawn of %s: its launch deadline passed",
+                    agent_id,
+                )
+                return
+            payload["request_id"] = str(uuid.uuid4())
+            try:
+                response = self._send_command(command, payload)
+            except _CommandNotSent as e:
+                logger.warning("%s; resending it", e)
+                delay = min(delay * 2, self._resend_max_delay)
+                continue
+            if self._resends.get(agent_id) is stop:
+                del self._resends[agent_id]
+            if command != "spawn":
+                if response and not response.get("success", False):
+                    logger.error(
+                        "Agent stop failed remotely: %s",
+                        response.get("error") or response.get("message"),
+                    )
+                return
+            if response and response.get("success", False):
+                live = response.get("launch_id")
+                if live:
+                    # The live launch the reply names, unless a stop or a newer launch came since.
+                    with self._launch_ids_lock:
+                        if (
+                            not stop.is_set()
+                            and self._launch_ids.get(agent_id) == requested
+                        ):
+                            self._launch_ids[agent_id] = live
+            elif response:
+                # Forge refused it; its own launch events report the cause, and the launch
+                # deadline bounds the launch.
+                logger.error(
+                    "Forge rejected the resent spawn of %s: %s",
+                    agent_id,
+                    response.get("error") or response.get("message") or "unknown error",
+                )
+            return
 
     def stop_agent(self, guild_id: str, agent_id: str) -> None:
         """Stop an agent. Stopping one that is not running is not an error."""
@@ -364,13 +502,65 @@ class ForgeExecutionEngine(ExecutionEngine):
             "guild_id": guild_id,
             "agent_id": agent_id,
         }
+        # The stop names the launch it is for; Forge fills its generation. Without one, Forge
+        # stops the launch it placed for the agent before this stop, or, holding none, every
+        # launch a node lists for the agent.
+        # The stop ends the spawn's resends before it is sent: nothing launches after it.
+        self._end_resends(agent_id)
+        launch_id = self._launch_ids.get(agent_id)
+        if launch_id:
+            payload["launch_id"] = launch_id
 
-        response = self._send_command("stop", payload)
+        try:
+            response = self._send_command("stop", payload)
+        except _CommandNotSent as e:
+            # Lost, the stop would leave the agent running: it is resent until it is sent, or a
+            # newer spawn or stop of the agent replaces it (agent-state-authority.md, "A stop
+            # that can't be sent is resent until it is").
+            logger.warning("%s; resending it until it is sent", e)
+            self._start_resends(agent_id, payload, None, command="stop")
+            response = None
         if response and not response.get("success", False):
-            logger.error("Agent stop failed remotely: %s", response.get("error"))
+            logger.error(
+                "Agent stop failed remotely: %s",
+                response.get("error") or response.get("message"),
+            )
 
         self._agents.pop(agent_id, None)
         self._launch_ids.pop(agent_id, None)
+
+    def adopt_launch(
+        self,
+        guild_id: str,
+        agent_id: str,
+        launch_id: str,
+        replaced_launch_id: Optional[str] = None,
+    ) -> None:
+        """Forge reports the agent runs under ``launch_id``: its statuses are this launch's now.
+
+        Not when that would undo something newer: an event naming the launch it replaces applies
+        only while the engine holds that launch or none, so a late one can't take over from a
+        launch a retry started since.
+        """
+        if guild_id != self.guild_id or not launch_id:
+            return
+        with self._launch_ids_lock:
+            held = self._launch_ids.get(agent_id)
+            if replaced_launch_id and held and held != replaced_launch_id:
+                return
+            self._launch_ids[agent_id] = launch_id
+
+    def current_launch_id(self, guild_id: str, agent_id: str) -> Optional[str]:
+        if guild_id != self.guild_id:
+            return None
+        return self._launch_ids.get(agent_id)
+
+    def _get_status(self, guild_id: str, agent_id: str) -> Optional[dict]:
+        """The agent's stored status; raises when the store can't be read."""
+        if self._backend == "nats":
+            return self._nats.get_status(guild_id, agent_id)
+        val = self._rdb.get(f"forge:agent:status:{guild_id}:{agent_id}")
+        return json.loads(_decode_redis(val)) if val else None
 
     def _status_is_running(self, agent_id: str, status: dict) -> bool:
         expected = self._launch_ids.get(agent_id)
@@ -378,29 +568,33 @@ class ForgeExecutionEngine(ExecutionEngine):
         if expected and reported and reported != expected:
             # Another launch's status: this launch has no status of its own yet.
             return agent_id in self._agents
-        return status.get("state", "unknown") in {"starting", "running"}
+        return status.get("state", "unknown") in _RUNNING_STATES
 
     def is_agent_running(self, guild_id: str, agent_id: str) -> bool:
-        if self._backend == "nats":
-            try:
-                status = self._nats.get_status(guild_id, agent_id)
-                if status is not None:
-                    return self._status_is_running(agent_id, status)
-                return guild_id == self.guild_id and agent_id in self._agents
-            except Exception as e:
-                logger.error("Failed to check agent status from NATS: %s", e)
-                return False
-        else:
-            key = f"forge:agent:status:{guild_id}:{agent_id}"
-            try:
-                val = self._rdb.get(key)
-                if val:
-                    status_data = json.loads(_decode_redis(val))
-                    return self._status_is_running(agent_id, status_data)
-                return guild_id == self.guild_id and agent_id in self._agents
-            except Exception as e:
-                logger.error("Failed to check agent status from Redis: %s", e)
-                return False
+        try:
+            status = self._get_status(guild_id, agent_id)
+        except Exception as e:
+            logger.error("Failed to check agent status from %s: %s", self._backend, e)
+            return False
+        if status is not None:
+            return self._status_is_running(agent_id, status)
+        return guild_id == self.guild_id and agent_id in self._agents
+
+    def is_launch_running(self, guild_id: str, agent_id: str, launch_id: str) -> bool:
+        """Whether the status Forge stores for the agent is ``launch_id``'s, running or starting.
+
+        Unlike ``is_agent_running``, no status is no answer: it says nothing about that launch.
+        """
+        try:
+            status = self._get_status(guild_id, agent_id)
+        except Exception as e:
+            logger.error("Failed to check agent status from %s: %s", self._backend, e)
+            return False
+        return (
+            status is not None
+            and status.get("launch_id") == launch_id
+            and status.get("state") in _RUNNING_STATES
+        )
 
     def get_agents_in_guild(self, guild_id: str) -> Dict[str, AgentSpec]:
         return dict(self._agents)

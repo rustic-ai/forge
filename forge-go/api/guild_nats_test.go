@@ -197,7 +197,7 @@ func TestHandleRelaunchGuild_NoOpWhenManagerRunning_NATS(t *testing.T) {
 	// Write running status for the manager agent
 	ctx := context.Background()
 	managerID := guildID + "#manager_agent"
-	require.NoError(t, statusStore.WriteStatus(ctx, guildID, managerID, &supervisor.AgentStatusJSON{
+	require.NoError(t, testWriteStatus(ctx, statusStore, guildID, managerID, &supervisor.AgentStatusJSON{
 		State:     "running",
 		Timestamp: time.Now(),
 	}, 60*time.Second))
@@ -237,14 +237,14 @@ func TestHandleRelaunchGuild_EnqueuesWhenManagerLeaseExpired_NATS(t *testing.T) 
 
 	ctx := context.Background()
 	managerID := guildID + "#manager_agent"
-	require.NoError(t, statusStore.WriteStatus(ctx, guildID, managerID, &supervisor.AgentStatusJSON{
+	require.NoError(t, testWriteStatus(ctx, statusStore, guildID, managerID, &supervisor.AgentStatusJSON{
 		State:     "running",
 		Timestamp: time.Now(),
-	}, 20*time.Millisecond))
+	}, 20*time.Millisecond)) // NATS rounds the TTL up to a second
 	require.Eventually(t, func() bool {
 		status, getErr := statusStore.GetStatus(ctx, guildID, managerID)
 		return getErr == nil && status == nil
-	}, time.Second, 10*time.Millisecond)
+	}, 3*time.Second, 20*time.Millisecond)
 
 	req := httptest.NewRequest(http.MethodPost, "/api/guilds/"+guildID+"/relaunch", nil)
 	rr := httptest.NewRecorder()

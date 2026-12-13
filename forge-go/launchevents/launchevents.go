@@ -71,6 +71,9 @@ const (
 	ReasonInternalError          Reason = "internal_error"
 	ReasonCredentialRejected     Reason = "credential_rejected"
 	ReasonCredentialExpired      Reason = "credential_expired"
+	// ReasonNodeLost: the node's lease expired, the launch was fenced, or the node restarted and
+	// its orphan sweep stopped the launch (agent-state-authority.md, "Silence and observation").
+	ReasonNodeLost Reason = "node_lost"
 )
 
 // AllReasons lists every reason, in core's order.
@@ -80,8 +83,30 @@ var AllReasons = []Reason{
 	ReasonImageUnavailable, ReasonContainerCreateFailed, ReasonCrashLoop, ReasonCrashed,
 	ReasonSandboxUnavailable, ReasonNodeUnavailable, ReasonDispatchTimeout, ReasonLaunchTimeout,
 	ReasonLaunchDeadlineExceeded, ReasonSpawnRejected, ReasonInternalError,
-	ReasonCredentialRejected, ReasonCredentialExpired,
+	ReasonCredentialRejected, ReasonCredentialExpired, ReasonNodeLost,
 }
+
+// silenceReasons is SILENCE_REASONS: failures inferred from the scheduler hearing nothing, which
+// evidence of the launch can withdraw. Every other reason is an observation.
+var silenceReasons = map[Reason]bool{
+	ReasonDispatchTimeout: true,
+	ReasonLaunchTimeout:   true,
+	ReasonNodeLost:        true,
+}
+
+// SilenceReasons lists the silence reasons, in AllReasons order.
+func SilenceReasons() []Reason {
+	var out []Reason
+	for _, r := range AllReasons {
+		if silenceReasons[r] {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// IsSilence reports a failure inferred from silence rather than observed.
+func IsSilence(reason Reason) bool { return silenceReasons[reason] }
 
 // terminalReasons is TERMINAL_REASONS: failures no retry clears without someone acting.
 var terminalReasons = map[Reason]bool{
@@ -122,6 +147,11 @@ const (
 	PhaseRetrying  Phase = "retrying"
 	PhaseFailed    Phase = "failed"
 	PhaseCrashed   Phase = "crashed"
+	// PhaseRecovered: a launch failed from silence was found running; the failure is withdrawn.
+	PhaseRecovered Phase = "recovered"
+	// PhaseAdopted: the agent runs under another launch, which the scheduler adopted; Detail
+	// names it (launch_id is the adopted launch, detail.replaced_launch_id the one it replaced).
+	PhaseAdopted Phase = "adopted"
 )
 
 // CredentialNeed is CredentialNeed: one credential a launch could not find.

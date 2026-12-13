@@ -114,6 +114,16 @@ func TestSysCommsConnectionAnnounce(t *testing.T) {
 		assert.Equal(t, "sys_comms_socket:u1", *msg.Sender.ID)
 		assert.Equal(t, "rustic_ai.core.guild.agent_ext.mixins.health.HealthCheckRequest", msg.Format)
 		assert.Contains(t, string(msg.Payload), "checktime")
+		// The time is aware UTC, never naive local time (agent-state-authority.md, "Times").
+		var check struct {
+			Checktime string `json:"checktime"`
+		}
+		require.NoError(t, json.Unmarshal(msg.Payload, &check))
+		parsed, err := time.Parse(time.RFC3339Nano, check.Checktime)
+		require.NoError(t, err, "checktime %q must carry an offset", check.Checktime)
+		_, offset := parsed.Zone()
+		assert.Equal(t, 0, offset, "checktime %q must be UTC", check.Checktime)
+		assert.WithinDuration(t, time.Now(), parsed, time.Minute)
 
 	case <-time.After(2 * time.Second):
 		t.Fatal("Timeout waiting for HealthCheckRequest announcement")

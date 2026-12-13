@@ -719,7 +719,10 @@ func (s *Server) recoverAppUpgrades(ctx context.Context) {
 // ends.
 func (s *Server) StartAppUpgradeRecovery(ctx context.Context) {
 	go func() {
-		s.recoverAppUpgrades(ctx)
+		// Upgrade runs decide placements: only the leader recovers them.
+		if s.leads() {
+			s.recoverAppUpgrades(ctx)
+		}
 		ticker := time.NewTicker(s.upgradeTimes().RecoveryEvery)
 		defer ticker.Stop()
 		for {
@@ -727,7 +730,9 @@ func (s *Server) StartAppUpgradeRecovery(ctx context.Context) {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				s.recoverAppUpgrades(ctx)
+				if s.leads() {
+					s.recoverAppUpgrades(ctx)
+				}
 			}
 		}
 	}()

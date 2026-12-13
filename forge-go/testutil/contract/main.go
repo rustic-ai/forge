@@ -62,9 +62,18 @@ func main() {
 				terminal = append(terminal, r)
 			}
 		}
+		recovered := launchevents.Progress("g-1", "a", launchevents.NewLaunchID(), launchevents.PhaseRecovered,
+			"the launch is running; the dispatch_timeout failure is withdrawn")
+		recovered.Detail["withdrawn_reason"] = string(launchevents.ReasonDispatchTimeout)
+		adopted := launchevents.Progress("g-1", "a", launchevents.NewLaunchID(), launchevents.PhaseAdopted,
+			"the agent runs under this launch")
+		adopted.Detail["generation"] = 5
+		adopted.Detail["replaced_launch_id"] = launchevents.NewLaunchID()
 		output, _ := json.Marshal(map[string]any{
 			"reasons":          launchevents.AllReasons,
 			"terminal_reasons": terminal,
+			"silence_reasons":  launchevents.SilenceReasons(),
+			"evidence_events":  []launchevents.Event{recovered, adopted},
 			"events":           []launchevents.Event{failed, retrying, preparing},
 			"health_report":    report,
 			"retry_request":    launchevents.RetryRequest{RequestedBy: "u1", AgentIDs: []string{"a"}},

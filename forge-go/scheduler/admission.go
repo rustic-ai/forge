@@ -4,12 +4,10 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"time"
 
-	"github.com/rustic-ai/forge/forge-go/guild/store"
-	"github.com/rustic-ai/forge/forge-go/launchevents"
+	"github.com/rustic-ai/forge/forge-go/nodestate"
 	"github.com/rustic-ai/forge/forge-go/protocol"
-	"github.com/rustic-ai/forge/forge-go/supervisor"
+	"github.com/rustic-ai/forge/forge-go/telemetry"
 )
 
 // SpawnAdmission is the scheduler's verdict on a spawn request for an agent it may already place.
@@ -22,7 +20,7 @@ const (
 	// SpawnDuplicate is a spawn of a launch already placed: an idempotent no-op.
 	SpawnDuplicate
 	// SpawnRefused is a new launch of an agent whose previous launch is still live. The new
-	// launch is refused with a terminal AgentLaunchEvent(spawn_rejected).
+	// launch is not placed; the caller is answered with the live launch's id.
 	SpawnRefused
 )
 
@@ -38,96 +36,81 @@ func (a SpawnAdmission) String() string {
 	return fmt.Sprintf("SpawnAdmission(%d)", int(a))
 }
 
-// AdmitSpawn applies the duplicate spawn rule to a spawn request; see AdmitSpawn.
-func (r *Reconciler) AdmitSpawn(ctx context.Context, req *protocol.SpawnRequest) SpawnAdmission {
-	return AdmitSpawn(ctx, r.placementMap, r.statusStore, r.publisher, req)
-}
-
 // AdmitSpawn applies the duplicate spawn rule to a spawn request, before it is accepted:
 //
 //   - the same launch id as the agent's placement → SpawnDuplicate (idempotent no-op);
-//   - a new launch id while the placed launch is live, or a launch older than the placed one →
-//     SpawnRefused, and the refused launch is reported as a terminal spawn_rejected failure;
-//   - otherwise → SpawnAdmit; MarkAccepted then replaces the placement.
+//   - a new launch id while a launch of the agent is live → SpawnRefused, with the live launch's
+//     id, which the spawn's reply names (SpawnResponse.LaunchID). An adopted event naming the
+//     refused launch as replaced_launch_id tells the manager the same, only for a launch an
+//     inventory lists: one only dispatched or acknowledged is answered with its id alone;
+//   - otherwise → SpawnAdmit; Accept then replaces the placement.
 //
-// A request without a launch id (a legacy caller) is a duplicate of any live placement.
-// statusStore and publisher may be nil.
-func AdmitSpawn(
-	ctx context.Context,
-	placements *PlacementMap,
-	statusStore supervisor.AgentStatusStore,
-	publisher LaunchPublisher,
-	req *protocol.SpawnRequest,
-) SpawnAdmission {
+// Live means listed in a node's latest inventory (not failed, fenced or being stopped), whatever
+// the placement's state; or dispatched or acknowledged; or running on a node no record of which
+// has been read yet (agent-state-authority.md, "A newer launch never replaces a live older one by
+// itself"). Launch ids are names, not order: admission compares a request's launch id with the
+// agent's placement only. A request without a launch id (a legacy caller) is a duplicate of any
+// live launch.
+func (r *Reconciler) AdmitSpawn(ctx context.Context, req *protocol.SpawnRequest) (SpawnAdmission, string) {
 	agentID := req.AgentSpec.ID
-	existing, ok := placements.Find(req.GuildID, agentID)
-	if !ok {
-		return SpawnAdmit
+	existing, placed := r.placementMap.Find(req.GuildID, agentID)
+	if placed && req.LaunchID != "" && existing.LaunchID == req.LaunchID {
+		return SpawnDuplicate, existing.LaunchID
 	}
-	if req.LaunchID != "" && existing.LaunchID == req.LaunchID {
-		return SpawnDuplicate
-	}
-	// A launch older than the placed one (a re-enqueued attempt of a replaced launch) never
-	// replaces it, live or not.
-	stale := store.LaunchIsNewer(existing.LaunchID, req.LaunchID)
-	if !stale && !placementLive(ctx, existing, statusStore) {
-		slog.Default().Info("Spawn replaces a placement whose launch is no longer live",
-			"guild", req.GuildID, "agent", agentID, "old_launch_id", existing.LaunchID,
-			"launch_id", req.LaunchID, "old_state", existing.State)
-		return SpawnAdmit
-	}
-	if req.LaunchID == "" || existing.LaunchID == "" {
-		return SpawnDuplicate
-	}
-
-	message := fmt.Sprintf("agent %s already has a live launch %s", agentID, existing.LaunchID)
-	if stale {
-		message = fmt.Sprintf("agent %s has a newer launch %s", agentID, existing.LaunchID)
-	}
-	slog.Default().Warn("Refusing spawn: "+message,
-		"guild", req.GuildID, "agent", agentID, "placed_launch_id", existing.LaunchID, "launch_id", req.LaunchID)
-	if publisher != nil {
-		event := launchevents.Failed(req.GuildID, agentID, req.LaunchID, launchevents.ReasonSpawnRejected, message)
-		event.Terminal = true
-		event.Detail["placed_launch_id"] = existing.LaunchID
-		if err := publisher.Publish(ctx, event); err != nil {
-			slog.Default().Warn("Failed to publish spawn_rejected launch event",
-				"guild", req.GuildID, "agent", agentID, "launch_id", req.LaunchID, "error", err)
+	live, listed := r.liveLaunch(req.GuildID, agentID, existing, placed)
+	if live == nil {
+		if placed {
+			slog.Default().Info("Spawn replaces a placement whose launch is no longer live",
+				"guild", req.GuildID, "agent", agentID, "old_launch_id", existing.LaunchID,
+				"launch_id", req.LaunchID, "old_state", existing.State)
 		}
+		return SpawnAdmit, ""
 	}
-	return SpawnRefused
+	if req.LaunchID == "" || live.launchID == "" {
+		return SpawnDuplicate, live.launchID
+	}
+	telemetry.AddDuplicateLaunch()
+	slog.Default().Info("Answering a spawn with the agent's live launch",
+		"guild", req.GuildID, "agent", agentID, "live_launch_id", live.launchID, "launch_id", req.LaunchID, "listed", listed)
+	if listed {
+		r.publish(ctx, adoptedEvent(req.GuildID, agentID, live.launchID, live.generation, req.LaunchID))
+	}
+	return SpawnRefused, live.launchID
 }
 
-// placementLive reports whether the launch a placement serves may still be running or about to:
-//
-//   - Failed, RetryWait and Accepted launches are not live: nothing of them runs on a node;
-//   - a Running launch is live while its status lease is (a status of another launch, or a
-//     failed one, means it is not);
-//   - a Dispatched or Acknowledged launch is live unless its node reports it failed: the
-//     reconciler's timeouts settle one that is stuck.
-//
-// Without a status store, every in-flight placement is live.
-func placementLive(ctx context.Context, p AgentPlacement, statusStore supervisor.AgentStatusStore) bool {
-	switch p.State {
-	case SpawnFailed, SpawnRetryWait, SpawnAccepted:
-		return false
-	case SpawnDispatched, SpawnAcknowledged, SpawnRunning:
-	default:
-		return false
+type liveLaunchRef struct {
+	launchID   string
+	generation int64
+}
+
+// liveLaunch is the agent's live launch, if any, and whether an inventory lists it. The
+// placement's own launch is preferred when several are listed.
+func (r *Reconciler) liveLaunch(guildID, agentID string, p AgentPlacement, placed bool) (*liveLaunchRef, bool) {
+	var found *liveLaunchRef
+	r.inv.mu.Lock()
+	for _, rec := range r.inv.latest {
+		for _, e := range rec.Running {
+			if e.GuildID != guildID || e.AgentID != agentID || e.State == nodestate.StateFailed || e.State == nodestate.StateFenced {
+				continue
+			}
+			if found == nil || placed && e.LaunchID == p.LaunchID {
+				found = &liveLaunchRef{e.LaunchID, e.Generation}
+			}
+		}
 	}
-	if statusStore == nil {
-		return true
+	_, nodeRead := r.inv.latest[p.NodeID]
+	r.inv.mu.Unlock()
+	if found != nil {
+		if _, stopping := r.placementMap.FindTombstone(guildID, agentID, found.launchID); !stopping {
+			return found, true
+		}
 	}
-	status, err := statusStore.GetStatus(ctx, p.GuildID, p.AgentID)
-	if err != nil {
-		return true
+	if !placed {
+		return nil, false
 	}
-	ours := statusLive(status, time.Now()) && sameLaunch(p.LaunchID, status.LaunchID)
-	if ours && status.State == statusFailed && !statusOfOtherAttempt(p, status) {
-		return false
+	switch {
+	case p.State == SpawnDispatched, p.State == SpawnAcknowledged, p.State == SpawnRunning && !nodeRead:
+		return &liveLaunchRef{p.LaunchID, p.Generation}, false
 	}
-	if p.State == SpawnRunning {
-		return ours
-	}
-	return true
+	return nil, false
 }

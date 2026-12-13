@@ -37,6 +37,60 @@ func (t *RedisControlTransport) Pop(ctx context.Context, queueKey string, timeou
 	return []byte(res[1]), nil
 }
 
+// processingKey is the list where owner keeps the requests it took and has not finished.
+func processingKey(owner string) string { return "forge:control:processing:" + owner }
+
+// Take moves one request into the owner's processing list (BLMOVE), so it is not lost if the
+// owner dies before its write commits. Requests are pushed on the left and taken from the right.
+func (t *RedisControlTransport) Take(ctx context.Context, queueKey, owner string, timeout time.Duration) (*Delivery, error) {
+	processing := processingKey(owner)
+	data, err := t.rdb.BLMove(ctx, queueKey, processing, "RIGHT", "LEFT", timeout).Bytes()
+	if err != nil {
+		if errors.Is(err, redis.Nil) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return &Delivery{
+		Data: data,
+		Ack: func(ctx context.Context) error {
+			return t.rdb.LRem(ctx, processing, 1, data).Err()
+		},
+		Redeliver: func(ctx context.Context) error {
+			pipe := t.rdb.TxPipeline()
+			pipe.LRem(ctx, processing, 1, data)
+			pipe.RPush(ctx, queueKey, data)
+			_, err := pipe.Exec(ctx)
+			return err
+		},
+	}, nil
+}
+
+// Recover moves every processing list back to the head of the queue, oldest request nearest the
+// head, so they are taken again in queue order.
+func (t *RedisControlTransport) Recover(ctx context.Context, queueKey string) error {
+	iter := t.rdb.Scan(ctx, 0, processingKey("*"), 100).Iterator()
+	var keys []string
+	for key := range iter.Vals(ctx) {
+		keys = append(keys, key)
+	}
+	if err := iter.Err(); err != nil {
+		return err
+	}
+	for _, key := range keys {
+		for {
+			err := t.rdb.LMove(ctx, key, queueKey, "LEFT", "RIGHT").Err()
+			if errors.Is(err, redis.Nil) {
+				break
+			}
+			if err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 func (t *RedisControlTransport) QueueDepth(ctx context.Context, queueKey string) (int64, error) {
 	return t.rdb.LLen(ctx, queueKey).Result()
 }

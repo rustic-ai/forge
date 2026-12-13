@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/rustic-ai/forge/forge-go/helper/envvars"
 	"github.com/rustic-ai/forge/forge-go/launchevents"
 	"github.com/rustic-ai/forge/forge-go/protocol"
 	"github.com/rustic-ai/forge/forge-go/secrets"
@@ -78,7 +79,7 @@ func newTestDockerSupervisor(t *testing.T, cli *client.Client) *DockerSupervisor
 	t.Helper()
 	dataDir := t.TempDir()
 	d := &DockerSupervisor{
-		cli: cli, managed: make(map[string]*DockerAgent), bridges: make(map[string]*AgentMessagingBridge),
+		cli: cli, managed: make(map[string]*ManagedAgent), bridges: make(map[string]*AgentMessagingBridge),
 		defaultTransport: protocol.AgentTransportDirect, zmqBridgeMode: BridgeTransportIPC,
 		dataDir: dataDir, orgID: "org-1", nodeID: "node-1",
 	}
@@ -168,4 +169,69 @@ func TestDockerLaunch_RefusesAMissingLaunchFile(t *testing.T) {
 			assert.Zero(t, fake.creates.Load(), "no container binds a missing manifest")
 		})
 	}
+}
+
+// A fence while the image is pulled leaves the launch fenced, not stopped: it stays listed until
+// its stop arrives, and no container is created (B12).
+func TestDockerLaunch_AFenceDuringPullKeepsTheLaunchFenced(t *testing.T) {
+	fake, cli := newFakeDockerDaemon(t, false)
+	d := newTestDockerSupervisor(t, cli)
+	reg := loadDispatcherTestRegistry(t, dockerTestRegistry)
+	agentSpec := protocol.AgentSpec{ID: "agent-docker", Name: "Docker", ClassName: "rustic_ai.core.test.Agent"}
+	guild := &protocol.GuildSpec{ID: "guild-docker", Name: "Docker guild", Description: "d", Agents: []protocol.AgentSpec{agentSpec}}
+	launch := buildTestLaunch(t, guild, &agentSpec, protocol.CredentialRequirements{}, secrets.NewEnvSecretProvider())
+
+	done := make(chan error, 1)
+	go func() { done <- d.Launch(context.Background(), guild.ID, &agentSpec, reg, launch) }()
+	<-fake.pulling
+	d.Fence(context.Background())
+	close(fake.release)
+
+	err := <-done
+	assert.ErrorIs(t, err, ErrLaunchStopped)
+	assert.Zero(t, fake.creates.Load())
+	got := d.ListManaged()
+	require.Len(t, got, 1)
+	assert.Equal(t, StateFenced, got[0].State, "listed as fenced until its stop")
+	require.NoError(t, d.Stop(context.Background(), guild.ID, agentSpec.ID))
+	assert.Empty(t, d.ListManaged())
+}
+
+// A launch that fails before its container runs is listed failed with its reason (B14).
+func TestDockerLaunch_ListsALaunchFailureWithItsReason(t *testing.T) {
+	_, cli := newFakeDockerDaemon(t, true)
+	d := newTestDockerSupervisor(t, cli)
+	reg := loadDispatcherTestRegistry(t, "entries: []\n")
+	spec := &protocol.AgentSpec{ID: "a1", ClassName: "rustic_ai.missing.Agent"}
+
+	require.Error(t, d.Launch(context.Background(), "g1", spec, reg, envvars.AgentLaunch{LaunchID: "L1", Generation: 1}))
+
+	got := d.ListManaged()
+	require.Len(t, got, 1)
+	assert.Equal(t, StateFailed, got[0].State)
+	assert.Equal(t, string(launchevents.ReasonAgentClassNotFound), got[0].Reason)
+}
+
+// The orphan sweep runs before the node writes its first record, so a Docker daemon that hangs
+// can't hold the node's start: the sweep gives up after its timeout (B20).
+func TestSweepDockerOrphans_GivesUpOnAHungDaemon(t *testing.T) {
+	hang := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/_ping") {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		<-hang
+	}))
+	t.Cleanup(server.Close)
+	t.Cleanup(func() { close(hang) })
+	t.Setenv("DOCKER_HOST", "tcp://"+strings.TrimPrefix(server.URL, "http://"))
+	previous := dockerSweepTimeout
+	dockerSweepTimeout = 200 * time.Millisecond
+	t.Cleanup(func() { dockerSweepTimeout = previous })
+
+	started := time.Now()
+	err := SweepDockerOrphans(context.Background(), "node-1")
+	assert.Less(t, time.Since(started), 3*time.Second)
+	assert.Error(t, err)
 }

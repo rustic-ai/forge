@@ -1,3 +1,4 @@
+from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -5,7 +6,10 @@ import pytest
 
 from rustic_ai.core.agents.system.models import AgentLaunchRequest, ConflictResponse
 from rustic_ai.core.guild import AgentSpec, GuildTopics
-from rustic_ai.core.guild.agent_ext.mixins.health import HeartbeatStatus
+from rustic_ai.core.guild.agent_ext.mixins.health import (
+    HealthCheckRequest,
+    HeartbeatStatus,
+)
 from rustic_ai.core.guild.agent_ext.depends.dependency_resolver import DependencySpec
 from rustic_ai.core.guild.metastore.models import AgentStatus, GuildStatus
 from rustic_ai.core.state.models import (
@@ -88,6 +92,7 @@ def launching_manager(running: bool = False):
         register_agent=Mock(side_effect=lambda _: calls.append("register")),
         is_agent_running=Mock(return_value=running),
         launch_agent=Mock(side_effect=lambda *_, **__: calls.append("spawn")),
+        execution_engine=SimpleNamespace(current_launch_id=lambda *_: None),
     )
     manager.metastore.ensure_agent.side_effect = lambda *_: (
         calls.append("persist") or {"created": True}
@@ -814,3 +819,32 @@ def test_removing_an_agent_drops_its_health():
         manager._stop_launching()
 
     manager._forget_agent_health.assert_called_once_with(ctx, "reviewer-a")
+
+
+@pytest.mark.parametrize(
+    "checktime",
+    [
+        pytest.param(lambda: datetime.now().isoformat(), id="naive-local"),
+        pytest.param(lambda: datetime.now(timezone.utc).isoformat(), id="aware-utc"),
+    ],
+)
+def test_health_check_answers_a_naive_or_an_aware_time(checktime):
+    """A health check from an older gateway carries a naive local time; from this release, aware
+    UTC. Either one is answered with an aware time and a real latency (rustic-studio
+    agent-state-authority.md, "Times"; I-54)."""
+    manager = object.__new__(GuildManagerAgent)
+    manager.agent_spec = SimpleNamespace(qos=SimpleNamespace(latency=None))
+    manager.launch_triggered = True
+    sent = []
+    ctx = SimpleNamespace(
+        payload=HealthCheckRequest.model_validate({"checktime": checktime()}),
+        send=sent.append,
+    )
+
+    # The processor's own method, without the message dispatch around it.
+    GuildManagerAgent.send_heartbeat.__wfn__(manager, ctx)
+
+    assert len(sent) == 1
+    heartbeat = sent[0]
+    assert heartbeat.checktime.utcoffset() is not None
+    assert 0 <= heartbeat.checkmeta["observed_latency"] < 5000

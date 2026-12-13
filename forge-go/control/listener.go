@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"sync"
 	"time"
 
 	"github.com/rustic-ai/forge/forge-go/protocol"
@@ -21,6 +22,8 @@ const (
 type ControlMessageWrapper struct {
 	Command string          `json:"command"`
 	Payload json.RawMessage `json:"payload"`
+	// Stamp is set on commands the leader sends a node; nil from an older leader.
+	Stamp *protocol.CommandStamp `json:"stamp,omitempty"`
 }
 
 // ControlQueueListener listens for and dispatches incoming control requests.
@@ -31,6 +34,116 @@ type ControlQueueListener struct {
 	OnSpawn          func(ctx context.Context, req *protocol.SpawnRequest)
 	OnStop           func(ctx context.Context, req *protocol.StopRequest)
 	OnPrepareRuntime func(ctx context.Context, req *protocol.PrepareRuntimeRequest)
+
+	agents agentQueues[func()]
+}
+
+type acceptedKey struct{}
+
+type stampKey struct{}
+
+// withStamp carries a command's stamp to its handler.
+func withStamp(ctx context.Context, stamp *protocol.CommandStamp) context.Context {
+	if stamp == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, stampKey{}, stamp)
+}
+
+// stampOf is the stamp the command being handled carries; nil from an older leader.
+func stampOf(ctx context.Context) *protocol.CommandStamp {
+	stamp, _ := ctx.Value(stampKey{}).(*protocol.CommandStamp)
+	return stamp
+}
+
+// agentQueues keeps each agent's pending commands in queue order, for one worker per agent.
+type agentQueues[T any] struct {
+	mu     sync.Mutex
+	queues map[string][]T
+}
+
+// push appends item to key's queue and reports whether the queue was idle: the caller then starts
+// its worker.
+func (q *agentQueues[T]) push(key string, item T) (idle bool) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.queues == nil {
+		q.queues = map[string][]T{}
+	}
+	pending, busy := q.queues[key]
+	q.queues[key] = append(pending, item)
+	return !busy
+}
+
+// front is key's first pending item.
+func (q *agentQueues[T]) front(key string) T {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return q.queues[key][0]
+}
+
+// pop removes key's first item and reports whether more wait; an empty queue goes, so the next
+// push starts a worker.
+func (q *agentQueues[T]) pop(key string) (more bool) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	rest := q.queues[key][1:]
+	if len(rest) == 0 {
+		delete(q.queues, key)
+		return false
+	}
+	q.queues[key] = rest
+	return true
+}
+
+// drain hands key's items, in order, to f under the queues' lock, then drops the queue: no item
+// for key is pushed while f runs.
+func (q *agentQueues[T]) drain(key string, f func([]T)) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	f(q.queues[key])
+	delete(q.queues, key)
+}
+
+// Accepted tells the listener a spawn's launch is listed, so the next command for its agent may
+// run: a stop taken after a spawn finds the spawn's preparation and cancels it
+// (agent-state-authority.md, "commands for one agent accepted in order"). It is safe to call more
+// than once, and without a listener.
+func Accepted(ctx context.Context) {
+	if accept, ok := ctx.Value(acceptedKey{}).(func()); ok {
+		accept()
+	}
+}
+
+// inOrder runs one agent's commands in queue order on that agent's worker; other agents' commands
+// don't wait. A spawn holds its agent's next command only until its launch is accepted (listed),
+// not for its whole preparation.
+func (l *ControlQueueListener) inOrder(guildID, agentID string, run func()) {
+	key := agentKey(guildID, agentID)
+	if l.agents.push(key, run) {
+		go l.work(key)
+	}
+}
+
+func (l *ControlQueueListener) work(key string) {
+	for {
+		l.agents.front(key)()
+		if !l.agents.pop(key) {
+			return
+		}
+	}
+}
+
+// spawnInOrder runs a spawn and returns once its launch is accepted or the handler returned.
+func spawnInOrder(ctx context.Context, handle func(context.Context)) {
+	accepted := make(chan struct{})
+	var once sync.Once
+	accept := func() { once.Do(func() { close(accepted) }) }
+	go func() {
+		defer accept()
+		handle(context.WithValue(ctx, acceptedKey{}, accept))
+	}()
+	<-accepted
 }
 
 // NewControlQueueListener creates a listener on the default control queue.
@@ -85,7 +198,7 @@ func (l *ControlQueueListener) Start(ctx context.Context) {
 					var req protocol.PrepareRuntimeRequest
 					if err := json.Unmarshal(wrapper.Payload, &req); err == nil {
 						telemetry.AddQueueConsume(l.requestQueueKey, "prepare_runtime")
-						go l.OnPrepareRuntime(ctx, &req)
+						go l.OnPrepareRuntime(withStamp(ctx, wrapper.Stamp), &req)
 					} else {
 						telemetry.AddQueueProcessingError(l.requestQueueKey, "prepare_runtime", "json_unmarshal")
 						slog.Error("ControlQueueListener failed to parse PrepareRuntimeRequest payload", "err", err)
@@ -99,9 +212,12 @@ func (l *ControlQueueListener) Start(ctx context.Context) {
 						spanCtx := propagator.Extract(ctx, propagation.MapCarrier(req.TraceContext))
 						spanCtx, span := otel.Tracer("forge.control").Start(spanCtx, "queue.consume")
 						span.End()
+						spanCtx = withStamp(spanCtx, wrapper.Stamp)
 
 						telemetry.AddQueueConsume(l.requestQueueKey, "spawn")
-						go l.OnSpawn(spanCtx, &req)
+						l.inOrder(req.GuildID, req.AgentSpec.ID, func() {
+							spawnInOrder(spanCtx, func(ctx context.Context) { l.OnSpawn(ctx, &req) })
+						})
 					} else {
 						telemetry.AddQueueProcessingError(l.requestQueueKey, "spawn", "json_unmarshal")
 						slog.Error("ControlQueueListener failed to parse SpawnRequest payload", "err", err)
@@ -112,7 +228,8 @@ func (l *ControlQueueListener) Start(ctx context.Context) {
 					var req protocol.StopRequest
 					if err := json.Unmarshal(wrapper.Payload, &req); err == nil {
 						telemetry.AddQueueConsume(l.requestQueueKey, "stop")
-						go l.OnStop(ctx, &req)
+						stopCtx := withStamp(ctx, wrapper.Stamp)
+						l.inOrder(req.GuildID, req.AgentID, func() { l.OnStop(stopCtx, &req) })
 					} else {
 						telemetry.AddQueueProcessingError(l.requestQueueKey, "stop", "json_unmarshal")
 						slog.Error("ControlQueueListener failed to parse StopRequest payload", "err", err)

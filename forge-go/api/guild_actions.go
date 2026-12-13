@@ -147,7 +147,7 @@ func (s *Server) HandleRetryGuild(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	state, err := guildManagerState(r.Context(), s.statusStore, model)
+	state, err := s.managerState(r.Context(), model)
 	if err != nil {
 		ReplyError(w, http.StatusInternalServerError, "failed to inspect guild runtime state")
 		return
@@ -161,13 +161,15 @@ func (s *Server) HandleRetryGuild(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// No manager takes requests yet: forget the failures that would stop a manager from launching
-	// the agents. One still starting launches them when it comes up; otherwise relaunch it.
+	// No manager takes requests yet: forget the agents' failures that would stop a manager from
+	// launching them. One still starting launches them when it comes up; otherwise relaunch it.
+	// The guild's own error is cleared by the leader in the fenced write that accepts the new
+	// manager launch.
 	if state == managerDown && s.controlPusher == nil {
 		ReplyError(w, http.StatusServiceUnavailable, "forge control plane is unavailable")
 		return
 	}
-	if err := s.store.ClearLaunchFailures(guildID, retryTargets(model, req.AgentIDs, req.RequestedBy)); err != nil {
+	if err := s.store.ClearAgentLaunchFailures(guildID, retryTargets(model, req.AgentIDs, req.RequestedBy)); err != nil {
 		ReplyError(w, http.StatusInternalServerError, "failed to clear launch failures")
 		return
 	}
@@ -228,7 +230,7 @@ func (s *Server) HandleRemoveGuildAgent(w http.ResponseWriter, r *http.Request) 
 		ReplyError(w, http.StatusNotFound, "Agent not found")
 		return
 	}
-	state, err := guildManagerState(r.Context(), s.statusStore, model)
+	state, err := s.managerState(r.Context(), model)
 	if err != nil {
 		ReplyError(w, http.StatusInternalServerError, "failed to inspect guild runtime state")
 		return
@@ -261,14 +263,24 @@ func (s *Server) HandleStopGuild(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	state, err := guildManagerState(r.Context(), s.statusStore, model)
+	state, err := s.managerState(r.Context(), model)
 	if err != nil {
 		ReplyError(w, http.StatusInternalServerError, "failed to inspect guild runtime state")
 		return
 	}
 	if state == managerLive {
+		// The row records the user's intent before the request is forwarded: the manager may be
+		// cut off from the store, or killed by its node's fence, before it gets it, and the leader
+		// then ends the guild's launches instead of placing them again (agent-state-authority.md,
+		// "A stop marks the guild stopping at once").
+		if err := s.store.UpdateGuildStatus(guildID, store.GuildStatusStopping); err != nil {
+			ReplyError(w, http.StatusInternalServerError, "failed to update guild status")
+			return
+		}
 		request := launchevents.StopGuildRequest{GuildID: guildID, UserID: req.UserID}
 		if !s.sendToManager(w, r, guildID, launchevents.StopGuildFormat, request) {
+			// Not sent, and answered with an error: the guild runs as before.
+			_ = s.store.UpdateGuildStatus(guildID, model.Status)
 			return
 		}
 		ReplyJSON(w, http.StatusAccepted, GuildActionResponse{Mode: guildActionRequested})

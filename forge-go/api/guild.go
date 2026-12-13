@@ -106,7 +106,8 @@ func (s *Server) HandleRelaunchGuild(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	isRunning, err := isManagerAgentRunning(r.Context(), s.statusStore, guildModel)
+	state, err := s.managerState(r.Context(), guildModel)
+	isRunning := state != managerDown
 	if err != nil {
 		ReplyError(w, http.StatusInternalServerError, "failed to inspect guild runtime state")
 		return
@@ -136,17 +137,9 @@ func (s *Server) HandleRelaunchGuild(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// isManagerAgentRunning reports whether the guild's manager runs or is starting. A status that
-// records a failed launch is not a running manager: a failed (or terminal) outcome, or the launch
-// the guild's own last_error names, which is how the scheduler records a manager that could not
-// start.
-func isManagerAgentRunning(ctx context.Context, statusStore supervisor.AgentStatusStore, model *store.GuildModel) (bool, error) {
-	state, err := guildManagerState(ctx, statusStore, model)
-	return state != managerDown, err
-}
-
-// guildManagerState tells a running manager from one whose launch is still under way, and both
-// from none (see isManagerAgentRunning for what counts as a failed launch).
+// guildManagerState reads the manager's state from the status store, for a server without leader
+// decisions. A status that records a failed launch is not a running manager: a failed (or
+// terminal) outcome, or the launch the guild's own last_error names.
 func guildManagerState(ctx context.Context, statusStore supervisor.AgentStatusStore, model *store.GuildModel) (managerState, error) {
 	if statusStore == nil {
 		return managerDown, nil

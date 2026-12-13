@@ -1870,6 +1870,10 @@ export interface RegisterNodeRequest {
     'node_id': string | null;
     'capacity': RegisterNodeRequestCapacity;
     'ready_dependency_profiles'?: Array<string>;
+    /**
+     * The node binary\'s Forge version. A server refuses a node that sends none or an older one.
+     */
+    'forge_version'?: string;
 }
 export interface RegisterNodeRequestCapacity {
     'cpus': number;

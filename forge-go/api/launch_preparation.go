@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"sort"
@@ -18,6 +19,7 @@ import (
 	"github.com/rustic-ai/forge/forge-go/guild"
 	"github.com/rustic-ai/forge/forge-go/guild/store"
 	"github.com/rustic-ai/forge/forge-go/lockedenv"
+	"github.com/rustic-ai/forge/forge-go/nodestate"
 	"github.com/rustic-ai/forge/forge-go/protocol"
 	"github.com/rustic-ai/forge/forge-go/registry"
 	"github.com/rustic-ai/forge/forge-go/scheduler"
@@ -328,10 +330,20 @@ func (s *Server) finalizeLaunchPreparation(record *launchPreparationRecord) {
 	}
 	expiresAt := time.Now().UTC().Add(launchPreparationTTL)
 	for _, agent := range record.agents {
-		scheduler.GlobalPreparedPlacementMap.Reserve(scheduler.PreparedPlacement{
+		reserved, err := scheduler.GlobalPreparedPlacementMap.Reserve(scheduler.PreparedPlacement{
 			PreparationID: record.response.ID, GuildID: record.guildID, AgentID: agent.spec.ID,
 			NodeID: agent.nodeID, Capacity: scheduler.RequestedCapacity(agent.spec), ExpiresAt: expiresAt,
 		})
+		if err != nil {
+			// A refused reservation (this replica no longer leads) fails the preparation, which
+			// the caller starts again on the new leader.
+			record.response.Status = "failed"
+			record.response.Phase = "complete"
+			record.response.Error = &LaunchPreparationError{Code: "prepared_node_unavailable", Message: preparationFailureMessage("prepared_node_unavailable")}
+			slog.Warn("launch preparation: reservation refused", "preparation_id", record.response.ID, "error", err)
+			return
+		}
+		expiresAt = reserved.ExpiresAt
 	}
 	record.response.Status = "ready"
 	record.response.Phase = "complete"
@@ -352,13 +364,42 @@ func preparationFailureCode(err error, fallback string) string {
 	return fallback
 }
 
+// waitForStamp waits for the leader to read the node's record, as a dispatch does: a server that
+// has only just started reads its built-in node's first record a poll later. A node with no record
+// for a whole lease holds no lease, and its preparation fails.
+func waitForStamp(ctx context.Context, d LeaderDecisions, nodeID string, wait time.Duration) (protocol.CommandStamp, error) {
+	deadline := time.Now().Add(wait)
+	for {
+		if stamp, ok := d.Stamp(nodeID); ok {
+			return stamp, nil
+		}
+		if time.Now().After(deadline) {
+			return protocol.CommandStamp{}, fmt.Errorf("no record of node %s has been read", nodeID)
+		}
+		select {
+		case <-ctx.Done():
+			return protocol.CommandStamp{}, ctx.Err()
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+}
+
 func (s *Server) prepareOnNode(ctx context.Context, record *launchPreparationRecord, nodeID, kind string, agentSpec protocol.AgentSpec) (bool, error) {
 	requestID := "prepare-" + newLaunchPreparationID()
 	payload, _ := json.Marshal(protocol.PrepareRuntimeRequest{
 		RequestID: requestID, OrganizationID: record.orgID, GuildID: record.guildID, Kind: kind, AgentSpec: agentSpec,
 	})
-	wrapper, _ := json.Marshal(control.ControlMessageWrapper{Command: "prepare_runtime", Payload: payload})
-	if err := s.preparationControl.Push(ctx, "forge:control:node:"+nodeID, wrapper); err != nil {
+	message := control.ControlMessageWrapper{Command: "prepare_runtime", Payload: payload}
+	if s.decisions != nil {
+		// A prepare is stamped from the node's latest record, as a spawn is.
+		stamp, err := waitForStamp(ctx, s.decisions, nodeID, nodestate.LeaseTTL)
+		if err != nil {
+			return false, err
+		}
+		message.Stamp = &stamp
+	}
+	wrapper, _ := json.Marshal(message)
+	if err := s.preparationControl.Push(ctx, scheduler.NodeControlTopic(nodeID), wrapper); err != nil {
 		return false, err
 	}
 	response, err := s.preparationControl.WaitResponse(ctx, requestID, launchPreparationTTL)

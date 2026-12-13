@@ -38,10 +38,6 @@ func (f *fakeStatusStore) WriteStatus(_ context.Context, guildID, agentID string
 	return nil
 }
 
-func (f *fakeStatusStore) RefreshStatus(_ context.Context, _, _ string, _ time.Duration) error {
-	return nil
-}
-
 func (f *fakeStatusStore) GetStatus(_ context.Context, guildID, agentID string) (*supervisor.AgentStatusJSON, error) {
 	f.mu.RLock()
 	defer f.mu.RUnlock()
@@ -55,18 +51,42 @@ func (f *fakeStatusStore) DeleteStatus(_ context.Context, guildID, agentID strin
 	return nil
 }
 
+func (f *fakeStatusStore) PutStatusGuarded(_ context.Context, guildID, agentID string, status *supervisor.AgentStatusJSON, _ time.Duration) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	key := guildID + ":" + agentID
+	if !supervisor.StatusWriteAllowed(f.statuses[key], status) {
+		return false, nil
+	}
+	f.statuses[key] = status
+	return true, nil
+}
+
+func (f *fakeStatusStore) DeleteStatusGuarded(_ context.Context, guildID, agentID, launchID string, generation int64) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	key := guildID + ":" + agentID
+	if !supervisor.StatusOfLaunch(f.statuses[key], launchID, generation) {
+		return false, nil
+	}
+	delete(f.statuses, key)
+	return true, nil
+}
+
 // orderTrackingSupervisor records when Launch is called, for testing call ordering.
 type orderTrackingSupervisor struct {
-	mu        sync.Mutex
-	launched  map[string]string // key -> launch id
-	stopped   map[string]struct{}
-	callOrder []string
+	mu          sync.Mutex
+	launched    map[string]string // key -> launch id
+	generations map[string]int64  // key -> generation
+	stopped     map[string]struct{}
+	callOrder   []string
 }
 
 func newOrderTrackingSupervisor() *orderTrackingSupervisor {
 	return &orderTrackingSupervisor{
-		launched: make(map[string]string),
-		stopped:  make(map[string]struct{}),
+		launched:    make(map[string]string),
+		generations: make(map[string]int64),
+		stopped:     make(map[string]struct{}),
 	}
 }
 
@@ -75,9 +95,10 @@ func (o *orderTrackingSupervisor) Launch(_ context.Context, guildID string, agen
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if runningLaunch, exists := o.launched[key]; exists {
-		return &supervisor.AlreadyManagedError{GuildID: guildID, AgentID: agentSpec.ID, LaunchID: runningLaunch}
+		return &supervisor.AlreadyManagedError{GuildID: guildID, AgentID: agentSpec.ID, LaunchID: runningLaunch, Generation: o.generations[key]}
 	}
 	o.launched[key] = launch.LaunchID
+	o.generations[key] = launch.Generation
 	o.callOrder = append(o.callOrder, "launch:"+key)
 	return nil
 }
@@ -87,6 +108,8 @@ func (o *orderTrackingSupervisor) Stop(_ context.Context, guildID, agentID strin
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	o.stopped[key] = struct{}{}
+	delete(o.launched, key)
+	o.callOrder = append(o.callOrder, "stop:"+key)
 	return nil
 }
 
@@ -185,62 +208,6 @@ func loadInfraEventKinds(t *testing.T, backend *recordingEventBackend, guildID s
 		kinds = append(kinds, event.Kind)
 	}
 	return kinds
-}
-
-func TestHandleSpawn_SkipsIfRunningOnDifferentNode(t *testing.T) {
-	rdb, ss, sup, backend, handler := setupIdempotencyTest(t)
-	ctx := context.Background()
-
-	// Pre-write status: running on a different node
-	_ = ss.WriteStatus(ctx, "g1", "a1", &supervisor.AgentStatusJSON{
-		State: "running", NodeID: "other-node", Timestamp: time.Now(),
-	}, 30*time.Second)
-
-	handler.handleSpawn(ctx, &protocol.SpawnRequest{
-		RequestID: "req-skip-running",
-		GuildID:   "g1",
-		AgentSpec: protocol.AgentSpec{ID: "a1", ClassName: "rustic_ai.core.test.Agent"},
-	})
-
-	// Should NOT have launched
-	sup.mu.Lock()
-	assert.Empty(t, sup.launched)
-	sup.mu.Unlock()
-
-	// Should have sent a success response
-	b, err := rdb.BRPop(ctx, 2*time.Second, "forge:control:response:req-skip-running").Result()
-	require.NoError(t, err)
-	var resp protocol.SpawnResponse
-	require.NoError(t, json.Unmarshal([]byte(b[1]), &resp))
-	assert.True(t, resp.Success)
-	assert.Contains(t, resp.Message, "already running")
-	assert.Equal(t, []string{"agent.spawn.received", "agent.spawn.skipped_existing_remote"}, loadInfraEventKinds(t, backend, "g1"))
-}
-
-func TestHandleSpawn_SkipsIfStartingOnDifferentNode(t *testing.T) {
-	rdb, ss, sup, _, handler := setupIdempotencyTest(t)
-	ctx := context.Background()
-
-	_ = ss.WriteStatus(ctx, "g1", "a1", &supervisor.AgentStatusJSON{
-		State: "starting", NodeID: "other-node", Timestamp: time.Now(),
-	}, 30*time.Second)
-
-	handler.handleSpawn(ctx, &protocol.SpawnRequest{
-		RequestID: "req-skip-starting",
-		GuildID:   "g1",
-		AgentSpec: protocol.AgentSpec{ID: "a1", ClassName: "rustic_ai.core.test.Agent"},
-	})
-
-	sup.mu.Lock()
-	assert.Empty(t, sup.launched)
-	sup.mu.Unlock()
-
-	b, err := rdb.BRPop(ctx, 2*time.Second, "forge:control:response:req-skip-starting").Result()
-	require.NoError(t, err)
-	var resp protocol.SpawnResponse
-	require.NoError(t, json.Unmarshal([]byte(b[1]), &resp))
-	assert.True(t, resp.Success)
-	assert.Contains(t, resp.Message, "already starting")
 }
 
 func TestHandleSpawn_ProceedsIfStartingOnSameNode(t *testing.T) {

@@ -3598,6 +3598,9 @@ type RegisterNodeJSONBody struct {
 		Gpus   *int `json:"gpus,omitempty"`
 		Memory int  `json:"memory"`
 	} `json:"capacity"`
+
+	// ForgeVersion The node binary's Forge version. A server refuses a node that sends none or an older one.
+	ForgeVersion            *string   `json:"forge_version,omitempty"`
 	NodeId                  string    `json:"node_id"`
 	ReadyDependencyProfiles *[]string `json:"ready_dependency_profiles,omitempty"`
 }

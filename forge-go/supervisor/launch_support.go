@@ -56,30 +56,69 @@ var ErrLaunchStopped = errors.New("launch stopped before the agent started")
 
 // AlreadyManagedError refuses a launch of an agent this supervisor already runs.
 type AlreadyManagedError struct {
-	GuildID  string
-	AgentID  string
-	LaunchID string
+	GuildID    string
+	AgentID    string
+	LaunchID   string
+	Generation int64
 }
 
 func (e *AlreadyManagedError) Error() string {
 	return fmt.Sprintf("agent %s is already managed in guild %s", e.AgentID, e.GuildID)
 }
 
+// HeldLaunch names the launch a supervisor runs for an agent.
+type HeldLaunch struct {
+	LaunchID   string
+	Generation int64
+}
+
 // LaunchTracker is implemented by supervisors that can tell, before a launch, whether they
-// already run the agent. ManagedLaunch returns the running launch's id and true while the
-// agent is managed and neither stopped nor failed.
+// already run the agent. ManagedLaunch returns the running launch and true while the agent is
+// managed and neither stopped nor failed.
 type LaunchTracker interface {
-	ManagedLaunch(guildID, agentID string) (launchID string, managed bool)
+	ManagedLaunch(guildID, agentID string) (launch HeldLaunch, managed bool)
 }
 
 // ManagedLaunch asks sup whether it already runs the agent. A supervisor that cannot tell
 // reports false; its Launch still refuses a duplicate with an AlreadyManagedError.
-func ManagedLaunch(sup AgentSupervisor, guildID, agentID string) (string, bool) {
+func ManagedLaunch(sup AgentSupervisor, guildID, agentID string) (HeldLaunch, bool) {
 	tracker, ok := sup.(LaunchTracker)
 	if !ok || !hasSupervisor(sup) {
-		return "", false
+		return HeldLaunch{}, false
 	}
 	return tracker.ManagedLaunch(guildID, agentID)
+}
+
+// putLaunchStatus writes a launch's status through the guard (agent-state-authority.md,
+// "Guarded status"), with the one status TTL: a status of a higher generation, or a failure of
+// this one, stays.
+func putLaunchStatus(ctx context.Context, store AgentStatusStore, guildID, agentID string, status *AgentStatusJSON) {
+	if store == nil {
+		return
+	}
+	if _, err := store.PutStatusGuarded(ctx, guildID, agentID, status, StatusTTL); err != nil {
+		slog.Warn("failed to write agent status", "guild_id", guildID, "agent_id", agentID,
+			"launch_id", status.LaunchID, "generation", status.Generation, "state", status.State, "error", err)
+	}
+}
+
+// launchStatusOf is the status of an agent's launch in a live state, under nodeID.
+func launchStatusOf(agent *ManagedAgent, state AgentState, nodeID string, pid int) *AgentStatusJSON {
+	return &AgentStatusJSON{
+		State: string(state), NodeID: nodeID, PID: pid, Timestamp: time.Now(),
+		LaunchID: agent.GetLaunchID(), Attempt: agent.Attempt, Generation: agent.GetGeneration(),
+	}
+}
+
+// deleteLaunchStatus removes the agent's status only while it is this launch's and generation's.
+func deleteLaunchStatus(ctx context.Context, store AgentStatusStore, guildID, agentID, launchID string, generation int64) {
+	if store == nil {
+		return
+	}
+	if _, err := store.DeleteStatusGuarded(ctx, guildID, agentID, launchID, generation); err != nil {
+		slog.Warn("failed to remove agent status", "guild_id", guildID, "agent_id", agentID,
+			"launch_id", launchID, "generation", generation, "error", err)
+	}
 }
 
 // Launch size limits. Linux caps each argument and environment string at MAX_ARG_STRLEN
@@ -298,6 +337,7 @@ func removeLaunchFile(path string) {
 	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 		slog.Warn("failed to remove launch manifest", "path", path, "error", err)
 	}
+	_ = os.Remove(path + processRecordSuffix)
 	// Prune the agent's, guild's, organization's and node's directories once empty: deleting a
 	// guild stops every one of its workloads, so its directory goes with its last launch.
 	// os.Remove leaves a directory that still holds another launch's file, and the walk stops
@@ -466,24 +506,26 @@ type launchReporter struct {
 	statusStore AgentStatusStore
 	publisher   *launchevents.Publisher
 	nodeID      string
-	// launchAttempt is the placement attempt the reported launch runs.
-	launchAttempt int
+	// launchAttempt and launchGeneration are the placement attempt and generation the reported
+	// launch runs.
+	launchAttempt    int
+	launchGeneration int64
 }
 
-// forAttempt returns the reporter for a launch's placement attempt.
-func (r launchReporter) forAttempt(attempt int) launchReporter {
+// forLaunch returns the reporter for a launch's placement attempt and generation.
+func (r launchReporter) forLaunch(attempt int, generation int64) launchReporter {
 	r.launchAttempt = attempt
+	r.launchGeneration = generation
 	return r
 }
 
 func (r launchReporter) failed(ctx context.Context, guildID, agentID, launchID string, reason launchevents.Reason, message string, publish bool, attempt *int) {
 	terminal := launchevents.IsTerminal(reason)
-	if r.statusStore != nil {
-		_ = r.statusStore.WriteStatus(ctx, guildID, agentID, &AgentStatusJSON{
-			State: "failed", NodeID: r.nodeID, Timestamp: time.Now(),
-			LaunchID: launchID, Attempt: r.launchAttempt, Reason: string(reason), Terminal: terminal, Message: truncateMessage(message),
-		}, 300*time.Second)
-	}
+	putLaunchStatus(ctx, r.statusStore, guildID, agentID, &AgentStatusJSON{
+		State: "failed", NodeID: r.nodeID, Timestamp: time.Now(),
+		LaunchID: launchID, Attempt: r.launchAttempt, Generation: r.launchGeneration,
+		Reason: string(reason), Terminal: terminal, Message: truncateMessage(message),
+	})
 	if publish && r.publisher != nil && launchID != "" {
 		event := launchevents.Failed(guildID, agentID, launchID, reason, message)
 		if attempt != nil {

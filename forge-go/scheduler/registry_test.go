@@ -2,6 +2,8 @@ package scheduler
 
 import (
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestNodeRegistry_RegistrationAndHeartbeat(t *testing.T) {
@@ -57,7 +59,7 @@ func TestPlacementMap_Lifecycle(t *testing.T) {
 	p := NewPlacementMap()
 
 	payload := []byte(`{"request_id": "test"}`)
-	p.Place("guild-1", "agent-1", "node-1", payload)
+	require.NoError(t, p.Place("guild-1", "agent-1", "node-1", payload))
 
 	orphans := p.AgentsOnNode("node-1")
 	if len(orphans) != 1 {
@@ -68,7 +70,7 @@ func TestPlacementMap_Lifecycle(t *testing.T) {
 		t.Fatalf("Expected payload to match")
 	}
 
-	p.Remove("guild-1", "agent-1")
+	require.NoError(t, p.Remove("guild-1", "agent-1"))
 	if len(p.AgentsOnNode("node-1")) != 0 {
 		t.Fatalf("Expected 0 placed agents after removal")
 	}

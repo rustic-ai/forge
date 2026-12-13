@@ -27,10 +27,6 @@ func (m *mockStatusStore) WriteStatus(_ context.Context, guildID, agentID string
 	return nil
 }
 
-func (m *mockStatusStore) RefreshStatus(_ context.Context, _, _ string, _ time.Duration) error {
-	return nil
-}
-
 func (m *mockStatusStore) GetStatus(_ context.Context, guildID, agentID string) (*supervisor.AgentStatusJSON, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -43,6 +39,29 @@ func (m *mockStatusStore) DeleteStatus(_ context.Context, guildID, agentID strin
 	defer m.mu.Unlock()
 	delete(m.statuses, guildID+":"+agentID)
 	return nil
+}
+
+func (m *mockStatusStore) PutStatusGuarded(_ context.Context, guildID, agentID string, status *supervisor.AgentStatusJSON, _ time.Duration) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	key := guildID + ":" + agentID
+	if !supervisor.StatusWriteAllowed(m.statuses[key], status) {
+		return false, nil
+	}
+	stored := *status
+	m.statuses[key] = &stored
+	return true, nil
+}
+
+func (m *mockStatusStore) DeleteStatusGuarded(_ context.Context, guildID, agentID, launchID string, generation int64) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	key := guildID + ":" + agentID
+	if !supervisor.StatusOfLaunch(m.statuses[key], launchID, generation) {
+		return false, nil
+	}
+	delete(m.statuses, key)
+	return true, nil
 }
 
 // mockControlPusher implements protocol.ControlPusher and records pushed messages.

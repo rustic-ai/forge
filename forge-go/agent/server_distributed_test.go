@@ -18,8 +18,10 @@ import (
 
 	"github.com/rustic-ai/forge/forge-go/control"
 	"github.com/rustic-ai/forge/forge-go/guild/store"
+	"github.com/rustic-ai/forge/forge-go/nodestate"
 	"github.com/rustic-ai/forge/forge-go/protocol"
 	"github.com/rustic-ai/forge/forge-go/scheduler"
+	"github.com/rustic-ai/forge/forge-go/version"
 )
 
 func TestStartServer_EnrichesMessagingConfigForNodeDispatch(t *testing.T) {
@@ -36,10 +38,9 @@ func TestStartServer_EnrichesMessagingConfigForNodeDispatch(t *testing.T) {
 
 	port := getTestPort(9450, 0)
 	cfg := &ServerConfig{
-		DatabaseURL:        "file:testserverdispatch?mode=memory&cache=shared",
-		RedisURL:           s.Addr(),
-		ListenAddress:      port,
-		LeaderElectionMode: "redis",
+		DatabaseURL:   "file:testserverdispatch?mode=memory&cache=shared",
+		RedisURL:      s.Addr(),
+		ListenAddress: port,
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -95,7 +96,8 @@ func TestStartServer_EnrichesMessagingConfigForNodeDispatch(t *testing.T) {
 	require.NotEmpty(t, createdGuildID)
 
 	nodeReq := map[string]interface{}{
-		"node_id": "node-dispatch-1",
+		"forge_version": version.Version,
+		"node_id":       "node-dispatch-1",
 		"capacity": map[string]interface{}{
 			"cpus":   4,
 			"memory": 4096,
@@ -107,6 +109,7 @@ func TestStartServer_EnrichesMessagingConfigForNodeDispatch(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, http.StatusCreated, nResp.StatusCode)
 	_ = nResp.Body.Close()
+	claimNodeRecord(t, rdb, "node-dispatch-1")
 
 	spawnReq := protocol.SpawnRequest{
 		RequestID:          "dispatch-spawn-1",
@@ -140,7 +143,7 @@ func TestStartServer_EnrichesMessagingConfigForNodeDispatch(t *testing.T) {
 
 	foundEcho := false
 	for i := 0; i < 3; i++ {
-		res, err := rdb.BRPop(context.Background(), 5*time.Second, "forge:control:node:node-dispatch-1").Result()
+		res, err := rdb.BRPop(context.Background(), 3*scheduler.RecordPollInterval, "forge:control:node:node-dispatch-1").Result()
 		require.NoError(t, err)
 
 		var wrapper control.ControlMessageWrapper
@@ -192,6 +195,10 @@ func TestStartServer_EnrichesMessagingConfigForNodeDispatch(t *testing.T) {
 	}
 	require.True(t, foundPlacement)
 	assert.Equal(t, "node-dispatch-1", placement.NodeID)
+	assert.Equal(t, int64(1), placement.Generation, "intake mints the new launch's generation")
+	var dispatched protocol.SpawnRequest
+	require.NoError(t, json.Unmarshal(placement.Payload, &dispatched))
+	assert.Equal(t, int64(1), dispatched.Generation, "the spawn carries it to the node")
 }
 
 func TestStartServer_AcceptedSpawnSurvivesUntilNodeAvailable(t *testing.T) {
@@ -208,10 +215,9 @@ func TestStartServer_AcceptedSpawnSurvivesUntilNodeAvailable(t *testing.T) {
 
 	port := getTestPort(9460, 0)
 	cfg := &ServerConfig{
-		DatabaseURL:        "file:testserveraccepted?mode=memory&cache=shared",
-		RedisURL:           s.Addr(),
-		ListenAddress:      port,
-		LeaderElectionMode: "redis",
+		DatabaseURL:   "file:testserveraccepted?mode=memory&cache=shared",
+		RedisURL:      s.Addr(),
+		ListenAddress: port,
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -293,7 +299,8 @@ func TestStartServer_AcceptedSpawnSurvivesUntilNodeAvailable(t *testing.T) {
 	require.Error(t, err)
 
 	nodeReq := map[string]interface{}{
-		"node_id": "node-dispatch-late",
+		"forge_version": version.Version,
+		"node_id":       "node-dispatch-late",
 		"capacity": map[string]interface{}{
 			"cpus":   4,
 			"memory": 4096,
@@ -306,15 +313,25 @@ func TestStartServer_AcceptedSpawnSurvivesUntilNodeAvailable(t *testing.T) {
 	require.Equal(t, http.StatusCreated, nResp.StatusCode)
 	_ = nResp.Body.Close()
 
-	require.NoError(t, dispatchAcceptedSpawn(context.Background(), control.NewRedisControlTransport(rdb), scheduler.GlobalPlacementMap, scheduler.GlobalScheduler, createdGuildID, "echo-agent"))
+	// The node's record lets the leader stamp the dispatch; its loop then sends the accepted spawn.
+	claimNodeRecord(t, rdb, "node-dispatch-late")
 
-	res, err := rdb.BRPop(context.Background(), 5*time.Second, "forge:control:node:node-dispatch-late").Result()
+	res, err := rdb.BRPop(context.Background(), 3*scheduler.RecordPollInterval, "forge:control:node:node-dispatch-late").Result()
 	require.NoError(t, err)
 	var wrapper control.ControlMessageWrapper
 	require.NoError(t, json.Unmarshal([]byte(res[1]), &wrapper))
 	var dispatched protocol.SpawnRequest
 	require.NoError(t, json.Unmarshal(wrapper.Payload, &dispatched))
 	assert.Equal(t, protocol.SpawnResponseModeNone, dispatched.ResponseMode)
+}
+
+// claimNodeRecord writes the node's lease record, which the leader stamps its commands from.
+func claimNodeRecord(t *testing.T, rdb *redis.Client, nodeID string) {
+	t.Helper()
+	require.NoError(t, nodestate.NewRedisLeaseStore(rdb).Claim(context.Background(), &nodestate.NodeRecord{
+		NodeID: nodeID, Incarnation: "inc-1", Seq: 1, ForgeVersion: version.Version,
+		Capacity: nodestate.Capacity{CPUs: 4, Memory: 4096}, WrittenAt: time.Now(),
+	}, nodestate.LeaseTTL))
 }
 
 func registerDistributedTestEchoAgent(t *testing.T, databaseURL string) {
@@ -351,14 +368,13 @@ entries:
 	scheduler.GlobalScheduler = scheduler.NewScheduler(scheduler.GlobalNodeRegistry)
 
 	cfg := &ServerConfig{
-		DatabaseURL:        "file:testserverwithclient?mode=memory&cache=shared",
-		RedisURL:           "",
-		EmbeddedRedisAddr:  redisAddr,
-		ListenAddress:      listenAddr,
-		LeaderElectionMode: "redis",
-		WithClient:         true,
-		ClientNodeID:       "embedded-node-1",
-		ClientMetricsAddr:  "127.0.0.1:0",
+		DatabaseURL:       "file:testserverwithclient?mode=memory&cache=shared",
+		RedisURL:          "",
+		EmbeddedRedisAddr: redisAddr,
+		ListenAddress:     listenAddr,
+		WithClient:        true,
+		ClientNodeID:      "embedded-node-1",
+		ClientMetricsAddr: "127.0.0.1:0",
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -419,11 +435,10 @@ func TestStartServer_FailsWhenEmbeddedRedisAddressOccupied(t *testing.T) {
 	defer func() { _ = ln.Close() }()
 
 	cfg := &ServerConfig{
-		DatabaseURL:        "file:testserveroccupiedredis?mode=memory&cache=shared",
-		RedisURL:           "",
-		EmbeddedRedisAddr:  ln.Addr().String(),
-		ListenAddress:      reserveLocalAddr(t),
-		LeaderElectionMode: "redis",
+		DatabaseURL:       "file:testserveroccupiedredis?mode=memory&cache=shared",
+		RedisURL:          "",
+		EmbeddedRedisAddr: ln.Addr().String(),
+		ListenAddress:     reserveLocalAddr(t),
 	}
 
 	err = StartServer(context.Background(), cfg)
@@ -437,10 +452,9 @@ func TestStartServer_FailsWhenHTTPAddressOccupied(t *testing.T) {
 	defer func() { _ = ln.Close() }()
 
 	cfg := &ServerConfig{
-		DatabaseURL:        "file:testserveroccupiedhttp?mode=memory&cache=shared",
-		EmbeddedRedisAddr:  reserveLocalAddr(t),
-		ListenAddress:      ln.Addr().String(),
-		LeaderElectionMode: "redis",
+		DatabaseURL:       "file:testserveroccupiedhttp?mode=memory&cache=shared",
+		EmbeddedRedisAddr: reserveLocalAddr(t),
+		ListenAddress:     ln.Addr().String(),
 	}
 
 	err = StartServer(context.Background(), cfg)
@@ -465,13 +479,12 @@ entries:
 	t.Setenv("FORGE_AGENT_REGISTRY", regPath)
 
 	cfg := &ServerConfig{
-		DatabaseURL:        "file:testserveroccupiedmetrics?mode=memory&cache=shared",
-		EmbeddedRedisAddr:  reserveLocalAddr(t),
-		ListenAddress:      reserveLocalAddr(t),
-		LeaderElectionMode: "redis",
-		WithClient:         true,
-		ClientNodeID:       "embedded-node-occupied-metrics",
-		ClientMetricsAddr:  metricsListener.Addr().String(),
+		DatabaseURL:       "file:testserveroccupiedmetrics?mode=memory&cache=shared",
+		EmbeddedRedisAddr: reserveLocalAddr(t),
+		ListenAddress:     reserveLocalAddr(t),
+		WithClient:        true,
+		ClientNodeID:      "embedded-node-occupied-metrics",
+		ClientMetricsAddr: metricsListener.Addr().String(),
 	}
 
 	err = StartServer(context.Background(), cfg)

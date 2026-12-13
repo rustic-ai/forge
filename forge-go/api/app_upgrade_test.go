@@ -68,7 +68,7 @@ func (p *upgradeTestPusher) Push(ctx context.Context, _ string, payload []byte) 
 			return err
 		}
 		p.stops++
-		return p.status.DeleteStatus(ctx, req.GuildID, req.AgentID)
+		return testDeleteStatus(ctx, p.status, req.GuildID, req.AgentID)
 	case "spawn":
 		var req protocol.SpawnRequest
 		if err := json.Unmarshal(wrapper.Payload, &req); err != nil {
@@ -98,7 +98,7 @@ func (p *upgradeTestPusher) startGuild(ctx context.Context, req protocol.SpawnRe
 	if p.launchIDs {
 		running.LaunchID = req.LaunchID
 	}
-	if err := p.status.WriteStatus(ctx, req.GuildID, req.GuildID+"#manager_agent", running, time.Hour); err != nil {
+	if err := testWriteStatus(ctx, p.status, req.GuildID, req.GuildID+"#manager_agent", running, time.Hour); err != nil {
 		return err
 	}
 	model, err := p.db.GetGuild(req.GuildID)
@@ -116,14 +116,14 @@ func (p *upgradeTestPusher) startGuild(ctx context.Context, req protocol.SpawnRe
 		if p.launchIDs {
 			state.LaunchID = launchevents.NewLaunchID()
 		}
-		if err := p.status.WriteStatus(ctx, req.GuildID, agent.ID, state, time.Hour); err != nil {
+		if err := testWriteStatus(ctx, p.status, req.GuildID, agent.ID, state, time.Hour); err != nil {
 			return err
 		}
 		if p.crashing[agent.Name] {
 			guildID, agentID := req.GuildID, agent.ID
 			time.AfterFunc(50*time.Millisecond, func() {
 				restarting := &supervisor.AgentStatusJSON{State: "restarting", Timestamp: time.Now()}
-				_ = p.status.WriteStatus(context.Background(), guildID, agentID, restarting, time.Hour)
+				_ = testWriteStatus(context.Background(), p.status, guildID, agentID, restarting, time.Hour)
 			})
 		}
 	}
@@ -303,7 +303,7 @@ func (env *upgradeTestEnv) clearStatuses(t *testing.T, guildID string) {
 	model, err := env.db.GetGuild(guildID)
 	require.NoError(t, err)
 	for _, id := range guildWorkloadIDs(model) {
-		require.NoError(t, env.status.DeleteStatus(context.Background(), guildID, id))
+		require.NoError(t, testDeleteStatus(context.Background(), env.status, guildID, id))
 	}
 }
 
@@ -508,7 +508,7 @@ func TestGuildUpgradeWaitsForTheNextRestart(t *testing.T) {
 	require.Equal(t, http.StatusConflict, rr.Code, rr.Body.String())
 
 	// A relaunch while some workloads run (only the manager died) doesn't apply it.
-	require.NoError(t, env.status.DeleteStatus(context.Background(), model.ID, model.ID+"#manager_agent"))
+	require.NoError(t, testDeleteStatus(context.Background(), env.status, model.ID, model.ID+"#manager_agent"))
 	rr = env.call(t, http.MethodPost, "/api/guilds/waiting-guild/relaunch", nil)
 	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
 	time.Sleep(100 * time.Millisecond)
@@ -621,8 +621,8 @@ func TestGuildUpgradeIgnoresAStaleLaunchStatus(t *testing.T) {
 	env.pusher.beforeSpawn = func(req protocol.SpawnRequest) {
 		ctx := context.Background()
 		failed := &supervisor.AgentStatusJSON{State: "failed", Timestamp: time.Now(), LaunchID: old, Reason: "crashed", Terminal: true}
-		require.NoError(t, env.status.WriteStatus(ctx, req.GuildID, req.GuildID+"#manager_agent", failed, time.Hour))
-		require.NoError(t, env.status.WriteStatus(ctx, req.GuildID, assistant, failed, time.Hour))
+		require.NoError(t, testWriteStatus(ctx, env.status, req.GuildID, req.GuildID+"#manager_agent", failed, time.Hour))
+		require.NoError(t, testWriteStatus(ctx, env.status, req.GuildID, assistant, failed, time.Hour))
 		_, _, err := env.db.RecordLaunchStatus(req.GuildID, assistant, store.LaunchStatusUpdate{
 			LastError: launchFailureJSON(t, old, "crashed", "the old launch crashed"), SetLastError: true,
 		})
@@ -658,8 +658,8 @@ func TestGuildUpgradeWaitsPastAStaleRunningStatus(t *testing.T) {
 	env.pusher.beforeSpawn = func(req protocol.SpawnRequest) {
 		ctx := context.Background()
 		running := &supervisor.AgentStatusJSON{State: "running", Timestamp: time.Now(), LaunchID: old}
-		require.NoError(t, env.status.WriteStatus(ctx, req.GuildID, req.GuildID+"#manager_agent", running, time.Hour))
-		require.NoError(t, env.status.WriteStatus(ctx, req.GuildID, assistant, running, time.Hour))
+		require.NoError(t, testWriteStatus(ctx, env.status, req.GuildID, req.GuildID+"#manager_agent", running, time.Hour))
+		require.NoError(t, testWriteStatus(ctx, env.status, req.GuildID, assistant, running, time.Hour))
 	}
 
 	id := env.start(t, model.ID, env.plan(t, model.ID), upgradeApplyRestartNow)

@@ -29,7 +29,7 @@ func TestStatusKeyLifecycle(t *testing.T) {
 	store := NewRedisAgentStatusStore(rdb)
 
 	// Write running status
-	err = store.WriteStatus(ctx, guildID, agentID, &AgentStatusJSON{
+	err = testWriteStatus(ctx, store, guildID, agentID, &AgentStatusJSON{
 		State:     "running",
 		NodeID:    nodeID,
 		PID:       pid,
@@ -52,23 +52,26 @@ func TestStatusKeyLifecycle(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, ttl > 28*time.Second && ttl <= 30*time.Second, "Expected ~30s TTL, got %v", ttl)
 
-	// Fast-forward and refresh
+	// Fast-forward and rewrite: a supervisor's tick renews the status by writing it again.
 	mr.FastForward(15 * time.Second)
-	err = store.RefreshStatus(ctx, guildID, agentID, 30*time.Second)
+	written, err := store.PutStatusGuarded(ctx, guildID, agentID, &AgentStatusJSON{
+		State: "running", NodeID: nodeID, PID: pid, Timestamp: time.Now(),
+	}, 30*time.Second)
 	require.NoError(t, err)
+	require.True(t, written)
 
 	ttl, _ = rdb.TTL(ctx, key).Result()
 	assert.True(t, ttl > 28*time.Second && ttl <= 30*time.Second, "Expected TTL to reset to 30s, got %v", ttl)
 
 	// Restarting
-	err = store.WriteStatus(ctx, guildID, agentID, &AgentStatusJSON{State: "restarting", Timestamp: time.Now()}, 30*time.Second)
+	err = testWriteStatus(ctx, store, guildID, agentID, &AgentStatusJSON{State: "restarting", Timestamp: time.Now()}, 30*time.Second)
 	require.NoError(t, err)
 	status, err = store.GetStatus(ctx, guildID, agentID)
 	require.NoError(t, err)
 	assert.Equal(t, "restarting", status.State)
 
 	// Failed (300s TTL)
-	err = store.WriteStatus(ctx, guildID, agentID, &AgentStatusJSON{State: "failed", Timestamp: time.Now()}, 300*time.Second)
+	err = testWriteStatus(ctx, store, guildID, agentID, &AgentStatusJSON{State: "failed", Timestamp: time.Now()}, 300*time.Second)
 	require.NoError(t, err)
 	status, err = store.GetStatus(ctx, guildID, agentID)
 	require.NoError(t, err)
@@ -78,7 +81,7 @@ func TestStatusKeyLifecycle(t *testing.T) {
 	assert.True(t, ttl > 298*time.Second && ttl <= 300*time.Second, "Expected Failed TTL to be 300s, got %v", ttl)
 
 	// Delete
-	err = store.DeleteStatus(ctx, guildID, agentID)
+	err = testDeleteStatus(ctx, store, guildID, agentID)
 	require.NoError(t, err)
 
 	status, err = store.GetStatus(ctx, guildID, agentID)

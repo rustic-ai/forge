@@ -9,7 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -23,43 +22,6 @@ import (
 	"github.com/rustic-ai/forge/forge-go/registry"
 	"github.com/rustic-ai/forge/forge-go/secrets"
 )
-
-type memStatusStore struct {
-	mu       sync.Mutex
-	statuses map[string]AgentStatusJSON
-}
-
-func newMemStatusStore() *memStatusStore {
-	return &memStatusStore{statuses: map[string]AgentStatusJSON{}}
-}
-
-func (m *memStatusStore) WriteStatus(_ context.Context, guildID, agentID string, status *AgentStatusJSON, _ time.Duration) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.statuses[guildID+"/"+agentID] = *status
-	return nil
-}
-
-func (m *memStatusStore) RefreshStatus(context.Context, string, string, time.Duration) error {
-	return nil
-}
-
-func (m *memStatusStore) GetStatus(_ context.Context, guildID, agentID string) (*AgentStatusJSON, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	status, ok := m.statuses[guildID+"/"+agentID]
-	if !ok {
-		return nil, nil
-	}
-	return &status, nil
-}
-
-func (m *memStatusStore) DeleteStatus(_ context.Context, guildID, agentID string) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	delete(m.statuses, guildID+"/"+agentID)
-	return nil
-}
 
 type staticSecrets map[string]string
 

@@ -36,3 +36,40 @@ func TestPrometheusHandlerExportsFacadeMetrics(t *testing.T) {
 		}
 	}
 }
+
+// The counters of agent-state-authority.md, "What Forge records", are exported.
+func TestPrometheusHandlerExportsAuthorityCounters(t *testing.T) {
+	AddLaunchWithdrawal("dispatch_timeout")
+	AddLaunchAdoption()
+	AddLaunchStop(true)
+	AddDuplicateLaunch()
+	AddNodeLeaseLoss("n1")
+	AddNodeFence("n1")
+	AddNodeLeaseExpired("n1")
+	AddLeaderChange(LeaderTakeover)
+	AddLeaderlessSeconds(2)
+	AddLeaderTokenRefusal()
+	AddIntakeRedelivery()
+	AddLeaderForward()
+	AddPacedReplacement()
+	AddNodeVersionRefusal()
+	SetNodeInventorySize("n1", 3)
+
+	rec := httptest.NewRecorder()
+	PrometheusHandler().ServeHTTP(rec, httptest.NewRequest("GET", "/metrics", nil))
+	body, err := io.ReadAll(rec.Result().Body)
+	if err != nil {
+		t.Fatalf("read metrics body: %v", err)
+	}
+	for _, name := range []string{
+		"forge_launch_withdrawals_total", "forge_launch_adoptions_total", "forge_launch_stops_total",
+		"forge_launch_duplicates_total", "forge_node_lease_losses_total", "forge_node_fences_total",
+		"forge_node_leases_expired_total", "forge_leader_changes_total", "forge_leaderless_seconds_total",
+		"forge_leader_token_refusals_total", "forge_intake_redeliveries_total", "forge_leader_forwards_total",
+		"forge_replacements_paced_total", "forge_node_version_refusals_total", "forge_node_inventory_entries",
+	} {
+		if !strings.Contains(string(body), name) {
+			t.Fatalf("expected metric %q in output", name)
+		}
+	}
+}

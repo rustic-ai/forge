@@ -7338,6 +7338,10 @@
                       "type": "string"
                     },
                     "type": "array"
+                  },
+                  "forge_version": {
+                    "description": "The node binary's Forge version. A server refuses a node that sends none or an older one.",
+                    "type": "string"
                   }
                 },
                 "required": [
@@ -7353,6 +7357,9 @@
         "responses": {
           "201": {
             "description": "Successful Response"
+          },
+          "426": {
+            "description": "The node runs an older Forge than the server, or sent no version. Upgrade nodes before servers."
           }
         },
         "summary": "Register Node"

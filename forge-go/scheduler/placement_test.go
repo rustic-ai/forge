@@ -7,101 +7,114 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/rustic-ai/forge/forge-go/protocol"
 )
 
-func TestMarkDispatched_NewEntry(t *testing.T) {
+func TestAccept_MintsAGenerationPerLaunch(t *testing.T) {
 	pm := NewPlacementMap()
-	attempts := pm.MarkDispatched("g1", "a1", "node1", []byte(`{"test":1}`))
+	first, err := pm.Accept("g1", "a1", spawnPayload(t, "g1", "a1", launchA, 0), false)
+	require.NoError(t, err)
+	assert.Equal(t, SpawnAccepted, first.State)
+	assert.Equal(t, int64(1), first.Generation)
+	assert.Equal(t, int64(1), spawnGeneration(first.Payload), "the payload carries the generation")
 
-	assert.Equal(t, 1, attempts)
+	second, err := pm.Accept("g1", "a1", spawnPayload(t, "g1", "a1", launchB, 0), false)
+	require.NoError(t, err)
+	assert.Equal(t, int64(2), second.Generation)
+	assert.Equal(t, launchB, second.LaunchID)
+	assert.Equal(t, 0, second.Attempts, "a new launch starts a fresh budget")
+}
 
-	entry, ok := pm.Find("g1", "a1")
-	require.True(t, ok)
+func TestMarkDispatched_CountsAttemptsAndRecordsTheStamp(t *testing.T) {
+	pm := NewPlacementMap()
+	accept(t, pm, "g1", "a1", launchA)
+	assert.Equal(t, 1, dispatched(t, pm, "g1", "a1", "node1"))
+
+	entry := mustFind(t, pm, "g1", "a1")
 	assert.Equal(t, SpawnDispatched, entry.State)
 	assert.Equal(t, "node1", entry.NodeID)
-	assert.Equal(t, 1, entry.Attempts)
+	assert.Equal(t, "inc-node1", entry.NodeIncarnation, "the incarnation the send was stamped with")
+	assert.Equal(t, int64(1), entry.NodeEpoch)
 	assert.False(t, entry.DispatchedAt.IsZero())
+	_, attempt := spawnLaunch(entry.Payload)
+	assert.Equal(t, 1, attempt, "the payload carries the attempt")
+
+	assert.Equal(t, 2, dispatched(t, pm, "g1", "a1", "node2"))
+	assert.Equal(t, "node2", mustFind(t, pm, "g1", "a1").NodeID)
 }
 
-func TestMarkDispatched_IncrementAttempts(t *testing.T) {
+// A resend of row 16a or row 4 keeps the attempt count.
+func TestMarkDispatched_AResendCountsNoAttempt(t *testing.T) {
 	pm := NewPlacementMap()
-	pm.MarkDispatched("g1", "a1", "node1", []byte(`{}`))
-	attempts := pm.MarkDispatched("g1", "a1", "node2", []byte(`{"retry":true}`))
-
-	assert.Equal(t, 2, attempts)
-
-	entry, ok := pm.Find("g1", "a1")
-	require.True(t, ok)
-	assert.Equal(t, "node2", entry.NodeID)
-	assert.Equal(t, 2, entry.Attempts)
+	p := accept(t, pm, "g1", "a1", launchA)
+	dispatched(t, pm, "g1", "a1", "node1")
+	entry, err := pm.MarkDispatched("g1", "a1", launchA, p.Generation, "node1",
+		protocol.CommandStamp{NodeIncarnation: "inc-node1", NodeEpoch: 2}, false, SpawnDispatched)
+	require.NoError(t, err)
+	assert.Equal(t, 1, entry.Attempts)
+	assert.Equal(t, int64(2), entry.NodeEpoch)
 }
 
-func TestMarkDispatched_ResetFromFailed(t *testing.T) {
-	pm := NewPlacementMap()
-	pm.MarkDispatched("g1", "a1", "node1", []byte(`{}`))
-	pm.MarkDispatched("g1", "a1", "node1", []byte(`{}`)) // attempts=2
-	pm.MarkFailed("g1", "a1")
-
-	attempts := pm.MarkDispatched("g1", "a1", "node2", []byte(`{}`))
-	assert.Equal(t, 1, attempts, "attempts should reset from Failed state")
+// A dispatch is a compare-and-swap on the placement's launch, generation and state: it can't bring
+// back a stopped launch, send a replaced generation, or send one placement twice.
+func TestMarkDispatched_RefusesAPlacementThatChanged(t *testing.T) {
+	stamp := protocol.CommandStamp{NodeIncarnation: "inc-node1", NodeEpoch: 1}
+	t.Run("stopped", func(t *testing.T) {
+		pm := NewPlacementMap()
+		p := accept(t, pm, "g1", "a1", launchA)
+		_, ok, err := pm.Tombstone("g1", "a1", launchA)
+		require.NoError(t, err)
+		require.True(t, ok)
+		_, err = pm.MarkDispatched("g1", "a1", launchA, p.Generation, "node1", stamp, true, SpawnAccepted)
+		assert.ErrorIs(t, err, ErrPlacementChanged)
+		_, placed := pm.Find("g1", "a1")
+		assert.False(t, placed, "the stopped launch stays stopped")
+	})
+	t.Run("another launch", func(t *testing.T) {
+		pm := NewPlacementMap()
+		p := accept(t, pm, "g1", "a1", launchA)
+		accept(t, pm, "g1", "a1", launchB)
+		_, err := pm.MarkDispatched("g1", "a1", launchA, p.Generation, "node1", stamp, true, SpawnAccepted)
+		assert.ErrorIs(t, err, ErrPlacementChanged)
+	})
+	t.Run("another generation", func(t *testing.T) {
+		pm := NewPlacementMap()
+		p := accept(t, pm, "g1", "a1", launchA)
+		_, ok := pm.Replace("g1", "a1", launchA, nil, time.Now(), "exec_failed", "")
+		require.True(t, ok)
+		_, err := pm.MarkDispatched("g1", "a1", launchA, p.Generation, "node1", stamp, true, SpawnAccepted)
+		assert.ErrorIs(t, err, ErrPlacementChanged)
+	})
+	t.Run("already dispatched", func(t *testing.T) {
+		pm := NewPlacementMap()
+		p := accept(t, pm, "g1", "a1", launchA)
+		_, err := pm.MarkDispatched("g1", "a1", launchA, p.Generation, "node1", stamp, true, SpawnAccepted)
+		require.NoError(t, err)
+		_, err = pm.MarkDispatched("g1", "a1", launchA, p.Generation, "node2", stamp, true, SpawnAccepted)
+		assert.ErrorIs(t, err, ErrPlacementChanged)
+		assert.Equal(t, "node1", mustFind(t, pm, "g1", "a1").NodeID)
+	})
 }
 
-func TestMarkDispatched_PreservesAttemptsIfActive(t *testing.T) {
+func TestMarkAcknowledgedOnAndRunningOn(t *testing.T) {
 	pm := NewPlacementMap()
-	pm.MarkDispatched("g1", "a1", "node1", []byte(`{}`))
-	pm.MarkAcknowledged("g1", "a1")
-
-	attempts := pm.MarkDispatched("g1", "a1", "node2", []byte(`{}`))
-	assert.Equal(t, 2, attempts, "attempts should increment from Acknowledged state")
-}
-
-func TestIsActivelyTracked_ByState(t *testing.T) {
-	pm := NewPlacementMap()
-
-	assert.False(t, pm.IsActivelyTracked("g1", "missing"), "missing entry should not be tracked")
-
-	pm.MarkDispatched("g1", "a1", "node1", nil)
-	assert.True(t, pm.IsActivelyTracked("g1", "a1"), "Dispatched should be tracked")
-
-	pm.MarkAcknowledged("g1", "a1")
-	assert.True(t, pm.IsActivelyTracked("g1", "a1"), "Acknowledged should be tracked")
-
-	pm.MarkRunning("g1", "a1")
-	assert.True(t, pm.IsActivelyTracked("g1", "a1"), "Running should be tracked")
-
-	pm.MarkFailed("g1", "a1")
-	assert.False(t, pm.IsActivelyTracked("g1", "a1"), "Failed should not be tracked")
-}
-
-func TestMarkAcknowledged(t *testing.T) {
-	pm := NewPlacementMap()
-	pm.MarkDispatched("g1", "a1", "node1", nil)
-	pm.MarkAcknowledged("g1", "a1")
-
-	entry, ok := pm.Find("g1", "a1")
-	require.True(t, ok)
+	accept(t, pm, "g1", "a1", launchA)
+	dispatched(t, pm, "g1", "a1", "node1")
+	dispatched(t, pm, "g1", "a1", "node1")
+	require.NoError(t, pm.MarkAcknowledgedOn("g1", "a1", launchA, "inc", 3, true))
+	entry := mustFind(t, pm, "g1", "a1")
 	assert.Equal(t, SpawnAcknowledged, entry.State)
 	assert.False(t, entry.AckedAt.IsZero())
-}
+	assert.False(t, entry.PreparingSince.IsZero(), "this leader's clock times the preparation")
 
-func TestMarkRunning(t *testing.T) {
-	pm := NewPlacementMap()
-	pm.MarkDispatched("g1", "a1", "node1", nil)
-	pm.MarkRunning("g1", "a1")
-
-	entry, ok := pm.Find("g1", "a1")
-	require.True(t, ok)
+	require.NoError(t, pm.MarkRunningOn("g1", "a1", launchA, "inc", 3))
+	entry = mustFind(t, pm, "g1", "a1")
 	assert.Equal(t, SpawnRunning, entry.State)
-}
-
-func TestMarkFailed(t *testing.T) {
-	pm := NewPlacementMap()
-	pm.MarkDispatched("g1", "a1", "node1", nil)
-	pm.MarkFailed("g1", "a1")
-
-	entry, ok := pm.Find("g1", "a1")
-	require.True(t, ok)
-	assert.Equal(t, SpawnFailed, entry.State)
+	assert.Equal(t, 0, entry.Attempts, "a launch that ran gets a fresh budget")
+	assert.Equal(t, int64(3), entry.NodeEpoch)
+	_, carried := spawnLaunch(entry.Payload)
+	assert.Equal(t, 0, carried)
 }
 
 func TestGetStaleDispatches(t *testing.T) {
@@ -197,7 +210,7 @@ func TestGetFailedOlderThan(t *testing.T) {
 
 func TestPlace_BackwardCompat(t *testing.T) {
 	pm := NewPlacementMap()
-	pm.Place("g1", "a1", "node1", []byte(`{}`))
+	require.NoError(t, pm.Place("g1", "a1", "node1", []byte(`{}`)))
 
 	entry, ok := pm.Find("g1", "a1")
 	require.True(t, ok)
@@ -207,7 +220,7 @@ func TestPlace_BackwardCompat(t *testing.T) {
 	assert.Equal(t, 1, entry.Attempts)
 }
 
-func TestConcurrentMarkDispatched(t *testing.T) {
+func TestConcurrentAcceptAndDispatch(t *testing.T) {
 	pm := NewPlacementMap()
 	var wg sync.WaitGroup
 
@@ -215,15 +228,38 @@ func TestConcurrentMarkDispatched(t *testing.T) {
 		wg.Add(1)
 		go func(idx int) {
 			defer wg.Done()
-			guildID := "g1"
 			agentID := "agent-" + string(rune('a'+idx%26))
-			pm.MarkDispatched(guildID, agentID, "node1", nil)
+			p, err := pm.Accept("g1", agentID, nil, false)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			// A concurrent accept of the same agent may replace it first.
+			_, _ = pm.MarkDispatched("g1", agentID, p.LaunchID, p.Generation, "node1", protocol.CommandStamp{}, true, SpawnAccepted)
 		}(i)
 	}
 
 	wg.Wait()
-	// No panic = success. Verify some entries exist.
-	entry, ok := pm.Find("g1", "agent-a")
+	_, ok := pm.Find("g1", "agent-a")
 	assert.True(t, ok)
-	assert.Equal(t, SpawnDispatched, entry.State)
+}
+
+// accept places a new launch of the agent, as intake does.
+func accept(t *testing.T, pm *PlacementMap, guildID, agentID, launchID string) AgentPlacement {
+	t.Helper()
+	p, err := pm.Accept(guildID, agentID, spawnPayload(t, guildID, agentID, launchID, 0), false)
+	require.NoError(t, err)
+	return p
+}
+
+// dispatched sends the agent's placement to nodeID, counting an attempt, stamped as from a record
+// of incarnation "inc-<node>" and epoch 1, and returns its attempt count.
+func dispatched(t *testing.T, pm *PlacementMap, guildID, agentID, nodeID string) int {
+	t.Helper()
+	p := mustFind(t, pm, guildID, agentID)
+	entry, err := pm.MarkDispatched(guildID, agentID, p.LaunchID, p.Generation, nodeID,
+		protocol.CommandStamp{NodeIncarnation: "inc-" + nodeID, NodeEpoch: 1}, true,
+		SpawnAccepted, SpawnDispatched, SpawnAcknowledged, SpawnRetryWait)
+	require.NoError(t, err)
+	return entry.Attempts
 }

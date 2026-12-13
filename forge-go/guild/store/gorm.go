@@ -23,8 +23,12 @@ const (
 	DriverPostgres = "postgres"
 )
 
+// schemaMigrationLockKey is the Postgres advisory lock that serializes schema migration.
+const schemaMigrationLockKey int64 = 0x666f726765 // "forge"
+
 type gormStore struct {
-	db *gorm.DB
+	db     *gorm.DB
+	driver string // DriverSQLite or DriverPostgres
 }
 
 // NewGormStore initializes a new GORM-backed Store instance.
@@ -62,36 +66,63 @@ func NewGormStore(driverName, dsn string) (Store, error) {
 		}
 	}
 
-	// AutoMigrate the schema
-	if err := db.AutoMigrate(
-		&GuildModel{}, &GuildRelaunchModel{}, &AgentModel{}, &GuildRoutes{},
-		&Blueprint{}, &BlueprintSharedWithOrganization{}, &BlueprintCommand{},
-		&BlueprintStarterPrompt{}, &Tag{}, &BlueprintTag{}, &BlueprintCategory{},
-		&BlueprintReview{}, &CatalogAgentEntry{}, &BlueprintAgentLink{},
-		&BlueprintGuild{}, &UserGuild{}, &AgentIcon{}, &BlueprintAgentIcon{},
-		&Board{}, &BoardMessage{},
-		&SecretMetadataModel{},
-		&AppInstall{},
-		&AppOrgBlueprint{},
-		&AppSignerPin{},
-		&AppGuildUpgrade{},
-		&AppStoreSource{},
-		&DependencyImplementation{}, &DependencyProfile{}, &DependencyBinding{},
-		&AppAgentEntry{}, &AgentOverride{},
-	); err != nil {
-		return nil, fmt.Errorf("failed to auto-migrate database schema: %w", err)
+	// Replicas start together on Postgres, and AutoMigrate is not safe to run concurrently: the
+	// migration runs under an advisory lock held on one pinned connection.
+	migrate := func(db *gorm.DB) error {
+		// AutoMigrate the schema
+		if err := db.AutoMigrate(
+			&GuildModel{}, &GuildRelaunchModel{}, &AgentModel{}, &GuildRoutes{},
+			&Blueprint{}, &BlueprintSharedWithOrganization{}, &BlueprintCommand{},
+			&BlueprintStarterPrompt{}, &Tag{}, &BlueprintTag{}, &BlueprintCategory{},
+			&BlueprintReview{}, &CatalogAgentEntry{}, &BlueprintAgentLink{},
+			&BlueprintGuild{}, &UserGuild{}, &AgentIcon{}, &BlueprintAgentIcon{},
+			&Board{}, &BoardMessage{},
+			&SecretMetadataModel{},
+			&AppInstall{},
+			&AppOrgBlueprint{},
+			&AppSignerPin{},
+			&AppGuildUpgrade{},
+			&AppStoreSource{},
+			&DependencyImplementation{}, &DependencyProfile{}, &DependencyBinding{},
+			&AppAgentEntry{}, &AgentOverride{},
+			&AgentGeneration{}, &PlacementRow{},
+		); err != nil {
+			return fmt.Errorf("failed to auto-migrate database schema: %w", err)
+		}
+		if err := ensureLeaderTable(db); err != nil {
+			return err
+		}
+		if err := ensurePlacementIndexes(db); err != nil {
+			return err
+		}
+		if err := runSchemaParityMigrations(db); err != nil {
+			return fmt.Errorf("failed to run schema parity migrations: %w", err)
+		}
+		if err := deleteStaleCatalogAgents(db); err != nil {
+			return fmt.Errorf("failed to remove app classes from the global agent catalog: %w", err)
+		}
+		if err := stripManagerGuildSpecCopies(db); err != nil {
+			return fmt.Errorf("failed to strip guild spec copies from guild manager rows: %w", err)
+		}
+
+		return nil
 	}
-	if err := runSchemaParityMigrations(db); err != nil {
-		return nil, fmt.Errorf("failed to run schema parity migrations: %w", err)
+	if strings.ToLower(driverName) == DriverPostgres {
+		err = db.Connection(func(conn *gorm.DB) error {
+			if err := conn.Exec("SELECT pg_advisory_lock(?)", schemaMigrationLockKey).Error; err != nil {
+				return fmt.Errorf("lock schema migration: %w", err)
+			}
+			defer conn.Exec("SELECT pg_advisory_unlock(?)", schemaMigrationLockKey)
+			return migrate(conn.Session(&gorm.Session{NewDB: true}))
+		})
+	} else {
+		err = migrate(db)
 	}
-	if err := deleteStaleCatalogAgents(db); err != nil {
-		return nil, fmt.Errorf("failed to remove app classes from the global agent catalog: %w", err)
-	}
-	if err := stripManagerGuildSpecCopies(db); err != nil {
-		return nil, fmt.Errorf("failed to strip guild spec copies from guild manager rows: %w", err)
+	if err != nil {
+		return nil, err
 	}
 
-	return &gormStore{db: db}, nil
+	return &gormStore{db: db, driver: strings.ToLower(driverName)}, nil
 }
 
 func (s *gormStore) Add(orgID, name string) error {
@@ -217,7 +248,6 @@ func runSchemaParityMigrations(db *gorm.DB) error {
 		`ALTER TABLE IF EXISTS agent_entry DROP COLUMN IF EXISTS is_official;`,
 		`ALTER TABLE IF EXISTS agent_entry DROP COLUMN IF EXISTS created_at;`,
 		`ALTER TABLE IF EXISTS agent_entry DROP COLUMN IF EXISTS updated_at;`,
-		`ALTER TABLE IF EXISTS guild_routes DROP COLUMN IF EXISTS mark_forwarded;`,
 		`ALTER TABLE IF EXISTS guilds DROP COLUMN IF EXISTS gateway;`,
 		`ALTER TABLE IF EXISTS guilds DROP COLUMN IF EXISTS created_at;`,
 		`ALTER TABLE IF EXISTS guilds DROP COLUMN IF EXISTS updated_at;`,
@@ -457,6 +487,7 @@ func (s *gormStore) PurgeGuild(guild *GuildModel) error {
 			{&AppGuildUpgrade{}, "guild_id = ?"},
 			{&GuildRoutes{}, "guild_id = ?"},
 			{&AgentModel{}, "guild_id = ?"},
+			{&AgentGeneration{}, "guild_id = ?"},
 		}
 		for _, deletion := range deletions {
 			if err := tx.Unscoped().Where(deletion.where, guild.ID).Delete(deletion.query).Error; err != nil {
@@ -672,23 +703,42 @@ func (s *gormStore) ClearLaunchFailures(guildID string, agentIDs []string) error
 		if err := tx.Model(&GuildModel{}).Where("id = ?", guildID).Updates(guildChanges).Error; err != nil {
 			return err
 		}
+		return clearAgentFailures(tx, guildID, agentIDs, "")
+	})
+}
 
-		agents := tx.Model(&AgentModel{}).Where("guild_id = ?", guildID)
-		if agentIDs != nil {
-			if len(agentIDs) == 0 {
-				return nil
+func (s *gormStore) ClearAgentLaunchFailures(guildID string, agentIDs []string) error {
+	return s.db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Where("id = ?", guildID).First(&GuildModel{}).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrNotFound
 			}
-			agents = agents.Where("id IN ?", agentIDs)
-		}
-		if err := agents.Session(&gorm.Session{}).Update("last_error", NullableJSON(nil)).Error; err != nil {
 			return err
 		}
-		errored := tx.Model(&AgentModel{}).Where("guild_id = ? AND status = ?", guildID, AgentStatusError)
-		if agentIDs != nil {
-			errored = errored.Where("id IN ?", agentIDs)
-		}
-		return errored.Update("status", AgentStatusPendingLaunch).Error
+		return clearAgentFailures(tx, guildID, agentIDs, guildID+"#manager_agent")
 	})
+}
+
+// clearAgentFailures forgets the recorded launch failures of the guild's agents (nil: all of
+// them, empty: none), leaving out the agent named by except.
+func clearAgentFailures(tx *gorm.DB, guildID string, agentIDs []string, except string) error {
+	if agentIDs != nil && len(agentIDs) == 0 {
+		return nil
+	}
+	scope := func(q *gorm.DB) *gorm.DB {
+		q = q.Where("guild_id = ?", guildID)
+		if agentIDs != nil {
+			q = q.Where("id IN ?", agentIDs)
+		}
+		if except != "" {
+			q = q.Where("id <> ?", except)
+		}
+		return q
+	}
+	if err := scope(tx.Model(&AgentModel{})).Update("last_error", NullableJSON(nil)).Error; err != nil {
+		return err
+	}
+	return scope(tx.Model(&AgentModel{})).Where("status = ?", AgentStatusError).Update("status", AgentStatusPendingLaunch).Error
 }
 
 func (s *gormStore) Close() error {

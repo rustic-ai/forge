@@ -133,16 +133,18 @@ func NewProcessSupervisor(statusStore AgentStatusStore, opts ...ProcessSuperviso
 	return p
 }
 
-func (p *ProcessSupervisor) reporter() launchReporter {
-	return launchReporter{statusStore: p.statusStore, publisher: p.launchPublisher, nodeID: "local-node"}
+// statusNodeID is the node id this supervisor writes in statuses, launch events and metrics: the
+// node that runs it, so the node's handler recognises its own launches. "local-node" is kept
+// only for a supervisor built without one.
+func (p *ProcessSupervisor) statusNodeID() string {
+	if p.nodeID != "" {
+		return p.nodeID
+	}
+	return "local-node"
 }
 
-// failLaunch ends a launch that failed before its process ran: the agent is failed and its
-// manifest removed. The caller reports the failure.
-func (p *ProcessSupervisor) failLaunch(agent *ManagedAgent, err error) {
-	agent.SetState(StateFailed)
-	agent.LastError = err
-	removeLaunchFile(agent.LaunchFile)
+func (p *ProcessSupervisor) reporter() launchReporter {
+	return launchReporter{statusStore: p.statusStore, publisher: p.launchPublisher, nodeID: p.statusNodeID()}
 }
 
 func (p *ProcessSupervisor) Launch(ctx context.Context, guildID string, agentSpec *protocol.AgentSpec, reg *registry.Registry, launch envvars.AgentLaunch) error {
@@ -152,9 +154,9 @@ func (p *ProcessSupervisor) Launch(ctx context.Context, guildID string, agentSpe
 	p.mu.Lock()
 	if existing, exists := p.agents[key]; exists {
 		state := existing.GetState()
-		if state != StateStopped && state != StateFailed {
+		if heldLaunchState(state) {
 			p.mu.Unlock()
-			return &AlreadyManagedError{GuildID: guildID, AgentID: agentSpec.ID, LaunchID: existing.GetLaunchID()}
+			return &AlreadyManagedError{GuildID: guildID, AgentID: agentSpec.ID, LaunchID: existing.GetLaunchID(), Generation: existing.GetGeneration()}
 		}
 		delete(p.agents, key)
 	}
@@ -162,33 +164,33 @@ func (p *ProcessSupervisor) Launch(ctx context.Context, guildID string, agentSpe
 	agent := NewManagedAgent(guildID, agentSpec.ID)
 	agent.LaunchID = launch.LaunchID
 	agent.Attempt = launch.Attempt
+	agent.Generation = launch.Generation
 	agent.messagingProps = launch.MessagingProperties()
 	manifestPath, err := p.launchFiles.write(guildID, agentSpec.ID, launch)
 	p.agents[key] = agent
 	if err != nil {
-		agent.SetState(StateFailed)
-		agent.LastError = err
 		p.mu.Unlock()
-		return newLaunchError(launchevents.ReasonInternalError, fmt.Errorf("failed to write launch manifest for agent %s: %w", agentSpec.ID, err))
+		return failLaunch(agent, launchevents.ReasonInternalError, fmt.Errorf("failed to write launch manifest for agent %s: %w", agentSpec.ID, err))
 	}
 	agent.LaunchFile = manifestPath
 	p.mu.Unlock()
 
 	entry, err := reg.LookupFor(agentSpec.ClassName, agentSpec.App())
 	if err != nil {
-		p.failLaunch(agent, err)
-		return newLaunchError(launchevents.ReasonAgentClassNotFound, fmt.Errorf("failed to lookup agent class %s: %w", agentSpec.ClassName, err))
+		return failLaunch(agent, launchevents.ReasonAgentClassNotFound, fmt.Errorf("failed to lookup agent class %s: %w", agentSpec.ClassName, err))
 	}
 
 	runtimeCmd, err := resolveAgentCommand(ctx, entry, agentSpec)
 	if err != nil {
-		p.failLaunch(agent, err)
-		return newLaunchError(launchevents.ReasonDependencyInstall, err)
+		return failLaunch(agent, launchevents.ReasonDependencyInstall, err)
 	}
 
 	env := launchEnvironment(launch, manifestPath, entry.Runtime == registry.RuntimeBinary)
 	if err := p.startProcess(ctx, guildID, agent, agentSpec, runtimeCmd, env); err != nil {
 		removeLaunchFile(agent.LaunchFile)
+		if errors.Is(err, ErrLaunchStopped) {
+			return err
+		}
 		_ = p.emitProcessEvent(ctx, guildID, agent.ID, "agent.process.failed", infraevents.SeverityError, "agent process failed before startup completed", nil, map[string]any{
 			"error": err.Error(),
 		})
@@ -221,8 +223,7 @@ func (p *ProcessSupervisor) startProcess(ctx context.Context, guildID string, ag
 		_ = p.emitProcessEvent(ctx, guildID, agent.ID, "agent.process.start_failed", infraevents.SeverityError, "agent process start failed", nil, map[string]any{
 			"reason": "empty_runtime_command",
 		})
-		agent.SetState(StateFailed)
-		return newLaunchError(launchevents.ReasonExecFailed, fmt.Errorf("runtimeCmd is empty"))
+		return failLaunch(agent, launchevents.ReasonExecFailed, fmt.Errorf("runtimeCmd is empty"))
 	}
 
 	// A spawn/request context controls launch preparation, not the lifetime of
@@ -233,13 +234,11 @@ func (p *ProcessSupervisor) startProcess(ctx context.Context, guildID string, ag
 
 	workDir, err := p.ensureAgentWorkDir(guildID, agent.ID)
 	if err != nil {
-		agent.SetState(StateFailed)
-		agent.LastError = err
 		_ = p.emitProcessEvent(ctx, guildID, agent.ID, "agent.process.start_failed", infraevents.SeverityError, "agent process start failed", nil, map[string]any{
 			"error":  err.Error(),
 			"reason": "workdir_prepare_failed",
 		})
-		return newLaunchError(launchevents.ReasonInternalError, fmt.Errorf("failed to prepare working directory for agent %s: %w", agent.ID, err))
+		return failLaunch(agent, launchevents.ReasonInternalError, fmt.Errorf("failed to prepare working directory for agent %s: %w", agent.ID, err))
 	}
 
 	cmd.Dir = workDir
@@ -247,35 +246,29 @@ func (p *ProcessSupervisor) startProcess(ctx context.Context, guildID string, ag
 	env = append([]string{}, env...)
 	if transport := transportFromEnv(env, p.defaultTransport); transport == protocol.AgentTransportSupervisorZMQ {
 		if p.msgBackend == nil {
-			agent.SetState(StateFailed)
-			agent.LastError = fmt.Errorf("supervisor-zmq transport requires a messaging backend")
 			_ = p.emitProcessEvent(ctx, guildID, agent.ID, "agent.process.start_failed", infraevents.SeverityError, "agent process start failed", nil, map[string]any{
 				"reason": "missing_messaging_backend",
 			})
-			return newLaunchError(launchevents.ReasonInternalError, fmt.Errorf("supervisor-zmq transport requires a messaging backend"))
+			return failLaunch(agent, launchevents.ReasonInternalError, fmt.Errorf("supervisor-zmq transport requires a messaging backend"))
 		}
 
 		bridge, err := NewAgentMessagingBridge(ctx, guildID, agent.ID, workDir, p.msgBackend)
 		if err != nil {
-			agent.SetState(StateFailed)
-			agent.LastError = err
 			_ = p.emitProcessEvent(ctx, guildID, agent.ID, "agent.process.start_failed", infraevents.SeverityError, "agent process start failed", nil, map[string]any{
 				"error":  err.Error(),
 				"reason": "bridge_create_failed",
 			})
-			return newLaunchError(launchevents.ReasonInternalError, fmt.Errorf("failed to create agent messaging bridge: %w", err))
+			return failLaunch(agent, launchevents.ReasonInternalError, fmt.Errorf("failed to create agent messaging bridge: %w", err))
 		}
 
 		env, err = applySupervisorTransportEnv(env, bridge, agent.messagingProps)
 		if err != nil {
 			bridge.Close()
-			agent.SetState(StateFailed)
-			agent.LastError = err
 			_ = p.emitProcessEvent(ctx, guildID, agent.ID, "agent.process.start_failed", infraevents.SeverityError, "agent process start failed", nil, map[string]any{
 				"error":  err.Error(),
 				"reason": "transport_env_config_failed",
 			})
-			return newLaunchError(launchevents.ReasonInternalError, fmt.Errorf("failed to configure supervisor transport env: %w", err))
+			return failLaunch(agent, launchevents.ReasonInternalError, fmt.Errorf("failed to configure supervisor transport env: %w", err))
 		}
 		p.setBridge(guildID, agent.ID, bridge)
 	}
@@ -292,13 +285,11 @@ func (p *ProcessSupervisor) startProcess(ctx context.Context, guildID string, ag
 
 	if err := checkLaunchSize(cmd.Args, cmd.Env); err != nil {
 		p.stopBridge(guildID, agent.ID)
-		agent.SetState(StateFailed)
-		agent.LastError = err
 		_ = p.emitProcessEvent(ctx, guildID, agent.ID, "agent.process.start_failed", infraevents.SeverityError, "agent process start failed", nil, map[string]any{
 			"error":  err.Error(),
 			"reason": string(launchevents.ReasonLaunchConfigTooLarge),
 		})
-		return fmt.Errorf("agent %s not started: %w", agent.ID, err)
+		return failLaunch(agent, launchevents.ReasonLaunchConfigTooLarge, fmt.Errorf("agent %s not started: %w", agent.ID, err))
 	}
 
 	stdoutPipe, _ := cmd.StdoutPipe()
@@ -306,38 +297,46 @@ func (p *ProcessSupervisor) startProcess(ctx context.Context, guildID string, ag
 
 	configureCommandForProcessGroup(cmd, p.detachGroup)
 
+	if agent.IsStopRequested() {
+		p.stopBridge(guildID, agent.ID)
+		return fmt.Errorf("agent %s not started: %w", agent.ID, ErrLaunchStopped)
+	}
 	beforeExec(ctx)
 	startBootTime := time.Now()
 	if err := cmd.Start(); err != nil {
 		p.stopBridge(guildID, agent.ID)
-		agent.SetState(StateFailed)
-		agent.LastError = err
 		_ = p.emitProcessEvent(ctx, guildID, agent.ID, "agent.process.start_failed", infraevents.SeverityError, "agent process start failed", nil, map[string]any{
 			"error":  err.Error(),
 			"reason": "cmd_start_failed",
 		})
-		return classifyStartError(fmt.Errorf("failed to start agent process %s: %w", agent.ID, err))
+		return failLaunch(agent, launchevents.ReasonExecFailed, classifyStartError(fmt.Errorf("failed to start agent process %s: %w", agent.ID, err)))
 	}
 
-	telemetry.ObserveSupervisorBootDuration("local-node", "process", time.Since(startBootTime))
+	telemetry.ObserveSupervisorBootDuration(p.statusNodeID(), "process", time.Since(startBootTime))
 
-	agent.SetPID(cmd.Process.Pid)
-	agent.SetProcessGroupID(processGroupID(cmd.Process.Pid))
+	pid, pgid := cmd.Process.Pid, processGroupID(cmd.Process.Pid)
+	if agent.started(pid, pgid) {
+		// A stop or fence came while the process started and found no PID to kill.
+		p.stopBridge(guildID, agent.ID)
+		_ = terminateProcessTreeWithTimeout(pid, pgid, p.detachGroup, 0, fenceKillWait)
+		_ = cmd.Wait()
+		agent.ClearPID()
+		return fmt.Errorf("agent %s not started: %w", agent.ID, ErrLaunchStopped)
+	}
+	recordAgentProcess(agent, guildID)
 	agent.SetState(StateRunning)
 	_ = p.emitProcessEvent(ctx, guildID, agent.ID, "agent.process.started", infraevents.SeverityInfo, "agent process started", nil, map[string]any{
 		"pid": cmd.Process.Pid,
 	})
 
-	logger := slog.With("agent_id", agent.ID, "guild_id", guildID, "node_id", "local-node")
+	logger := slog.With("agent_id", agent.ID, "guild_id", guildID, "node_id", p.statusNodeID())
 
 	go drainAgentOutput(stdoutPipe, logger, slog.LevelInfo, "agent_stdout")
 	go drainAgentOutput(stderrPipe, logger, slog.LevelError, "agent_stderr")
 
 	_ = applyResourceLimits(cmd.Process.Pid, agentSpec)
 
-	if p.statusStore != nil {
-		_ = p.statusStore.WriteStatus(ctx, guildID, agent.ID, &AgentStatusJSON{State: "running", NodeID: "local-node", PID: cmd.Process.Pid, Timestamp: time.Now(), LaunchID: agent.GetLaunchID()}, 30*time.Second)
-	}
+	putLaunchStatus(ctx, p.statusStore, guildID, agent.ID, launchStatusOf(agent, StateRunning, p.statusNodeID(), pid))
 
 	go p.monitorProcess(guildID, agent, agentSpec, cmd, runtimeCmd, env)
 
@@ -428,17 +427,14 @@ func (p *ProcessSupervisor) monitorProcess(guildID string, agent *ManagedAgent, 
 			select {
 			case <-ticker.C:
 				if agent.GetState() == StateRunning {
-					if p.statusStore != nil {
-						_ = p.statusStore.RefreshStatus(ctx, guildID, agent.ID, 30*time.Second)
-					}
 					pid := agent.GetPID()
 					if pid > 0 {
 						if proc, err := process.NewProcess(int32(pid)); err == nil {
 							if cpuPct, err := proc.CPUPercent(); err == nil {
-								telemetry.SetAgentCPUCores(guildID, agent.ID, "local-node", cpuPct)
+								telemetry.SetAgentCPUCores(guildID, agent.ID, p.statusNodeID(), cpuPct)
 							}
 							if memInfo, err := proc.MemoryInfo(); err == nil {
-								telemetry.SetAgentMemoryBytes(guildID, agent.ID, "local-node", float64(memInfo.RSS))
+								telemetry.SetAgentMemoryBytes(guildID, agent.ID, p.statusNodeID(), float64(memInfo.RSS))
 							}
 						}
 					}
@@ -463,7 +459,7 @@ func (p *ProcessSupervisor) monitorProcess(guildID string, agent *ManagedAgent, 
 		exitCode = fmt.Sprintf("%d", exitErr.ExitCode())
 	}
 
-	telemetry.AddAgentExitCode(guildID, agent.ID, "local-node", exitCode)
+	telemetry.AddAgentExitCode(guildID, agent.ID, p.statusNodeID(), exitCode)
 
 	if agent.IsStopRequested() {
 		// Stop owns the terminal transition. The launcher can exit before a
@@ -481,8 +477,8 @@ func (p *ProcessSupervisor) monitorProcess(guildID string, agent *ManagedAgent, 
 			p.terminationGracePeriod,
 			p.terminationKillWait,
 		); cleanupErr != nil {
-			agent.SetState(StateFailed)
-			agent.LastError = cleanupErr
+			agent.setLastError(cleanupErr)
+			agent.Fail(string(launchevents.ReasonInternalError))
 			_ = p.emitProcessEvent(ctx, guildID, agent.ID, "agent.process.failed", infraevents.SeverityError, "agent process tree survived launcher exit", nil, map[string]any{
 				"error":            cleanupErr.Error(),
 				"process_group_id": processGroupID,
@@ -502,23 +498,24 @@ func (p *ProcessSupervisor) monitorProcess(guildID string, agent *ManagedAgent, 
 	if reason, terminal := terminalStartupFailure(result); terminal {
 		// The runner found a failure no restart clears (a bad spec, a missing class or
 		// credential): stop here and report it, unless the agent already did.
-		agent.SetState(StateFailed)
-		agent.LastError = fmt.Errorf("agent startup failed: %s", reason)
+		agent.setLastError(fmt.Errorf("agent startup failed: %s", reason))
+		agent.Fail(string(reason))
 		removeLaunchFile(agent.LaunchFile)
 		_ = p.emitProcessEvent(ctx, guildID, agent.ID, "agent.process.failed", infraevents.SeverityError, "agent process failed during startup", nil, map[string]any{
 			"exit_code": exitCode,
 			"reason":    string(reason),
 		})
-		p.reporter().forAttempt(agent.Attempt).failed(ctx, guildID, agent.ID, launchID, reason, fmt.Sprintf("agent startup failed (%s), exit code %s", reason, exitCode), !result.Reported, nil)
+		p.reporter().forLaunch(agent.Attempt, agent.Generation).failed(ctx, guildID, agent.ID, launchID, reason, fmt.Sprintf("agent startup failed (%s), exit code %s", reason, exitCode), !result.Reported, nil)
 		return
 	}
 
 	agent.SetState(StateRestarting)
-	agent.LastError = err
-
-	if p.statusStore != nil {
-		_ = p.statusStore.WriteStatus(ctx, guildID, agent.ID, &AgentStatusJSON{State: "restarting", Timestamp: time.Now(), LaunchID: launchID}, RestartingStatusTTL)
+	agent.setLastError(err)
+	if agent.GetState() != StateRestarting {
+		return // fenced or stopped meanwhile: it writes no status
 	}
+
+	putLaunchStatus(ctx, p.statusStore, guildID, agent.ID, launchStatusOf(agent, StateRestarting, p.statusNodeID(), 0))
 
 	if shouldResetRestarts(ctx, p.msgBackend, guildID, agent.ID, launchID, agent.StartedAt) {
 		agent.RestartCount = 0
@@ -528,13 +525,13 @@ func (p *ProcessSupervisor) monitorProcess(guildID string, agent *ManagedAgent, 
 
 	delay := ComputeBackoff(agent.RestartCount)
 	if delay == 0 {
-		agent.SetState(StateFailed)
+		agent.Fail(string(launchevents.ReasonCrashLoop))
 		removeLaunchFile(agent.LaunchFile)
 		_ = p.emitProcessEvent(ctx, guildID, agent.ID, "agent.process.failed", infraevents.SeverityError, "agent process failed after retry exhaustion", &agent.RestartCount, map[string]any{
 			"exit_code": exitCode,
 		})
 		attempt := agent.RestartCount
-		p.reporter().forAttempt(agent.Attempt).failed(ctx, guildID, agent.ID, launchID, launchevents.ReasonCrashLoop, fmt.Sprintf("agent exited %d times before it stayed up; last exit code %s", attempt-1, exitCode), true, &attempt)
+		p.reporter().forLaunch(agent.Attempt, agent.Generation).failed(ctx, guildID, agent.ID, launchID, launchevents.ReasonCrashLoop, fmt.Sprintf("agent exited %d times before it stayed up; last exit code %s", attempt-1, exitCode), true, &attempt)
 		return
 	}
 	if result != nil && result.Phase == string(launchevents.PhaseFailed) {
@@ -555,25 +552,28 @@ func (p *ProcessSupervisor) monitorProcess(guildID string, agent *ManagedAgent, 
 	case <-time.After(delay):
 		if !agent.IsStopRequested() {
 			if err := p.startProcess(ctx, guildID, agent, agentSpec, runtimeCmd, env); err != nil {
+				if errors.Is(err, ErrLaunchStopped) {
+					return // stopped or fenced while it restarted; the stop owns the rest
+				}
 				slog.Error("failed to restart process-managed agent", "guild_id", guildID, "agent_id", agent.ID, "error", err)
-				agent.SetState(StateFailed)
-				agent.LastError = err
+				agent.Fail(string(LaunchFailureReason(err, launchevents.ReasonExecFailed)))
 				removeLaunchFile(agent.LaunchFile)
 				_ = p.emitProcessEvent(ctx, guildID, agent.ID, "agent.process.failed", infraevents.SeverityError, "agent process failed during restart", &agent.RestartCount, map[string]any{
 					"error": err.Error(),
 				})
 				attempt := agent.RestartCount
-				p.reporter().forAttempt(agent.Attempt).failed(ctx, guildID, agent.ID, launchID, LaunchFailureReason(err, launchevents.ReasonExecFailed), err.Error(), true, &attempt)
+				p.reporter().forLaunch(agent.Attempt, agent.Generation).failed(ctx, guildID, agent.ID, launchID, LaunchFailureReason(err, launchevents.ReasonExecFailed), err.Error(), true, &attempt)
 			}
 		}
 	case <-agent.stopCh:
+		if agent.GetState() == StateFenced {
+			return // fenced: it stays listed as fenced and writes no status
+		}
 		agent.SetState(StateStopped)
 		_ = p.emitProcessEvent(ctx, guildID, agent.ID, "agent.process.stopped", infraevents.SeverityInfo, "agent process stopped", nil, map[string]any{
 			"exit_code": exitCode,
 		})
-		if p.statusStore != nil {
-			_ = p.statusStore.DeleteStatus(ctx, guildID, agent.ID)
-		}
+		deleteLaunchStatus(ctx, p.statusStore, guildID, agent.ID, agent.GetLaunchID(), agent.GetGeneration())
 	}
 }
 
@@ -621,15 +621,13 @@ func (p *ProcessSupervisor) Stop(ctx context.Context, guildID, agentID string) e
 		}
 	}
 	agent.ClearProcessGroupID()
-	agent.SetState(StateStopped)
+	agent.MarkStopped()
 	_ = p.emitProcessEvent(ctx, guildID, agent.ID, "agent.process.stopped", infraevents.SeverityInfo, "agent process stopped", nil, nil)
 
 	removeLaunchFile(agent.LaunchFile)
 
-	if p.statusStore != nil {
-		_ = p.statusStore.DeleteStatus(ctx, agent.GuildID, agent.ID)
-		_ = p.statusStore.DeleteStatus(ctx, unknownGuildKey, agent.ID)
-	}
+	deleteLaunchStatus(ctx, p.statusStore, agent.GuildID, agent.ID, agent.GetLaunchID(), agent.GetGeneration())
+	deleteLaunchStatus(ctx, p.statusStore, unknownGuildKey, agent.ID, agent.GetLaunchID(), agent.GetGeneration())
 	slog.Info("owned agent process tree stopped",
 		"guild_id", normalizeGuildID(guildID),
 		"agent_id", agentID,
@@ -664,17 +662,17 @@ func waitForAgentExit(ctx context.Context, agent *ManagedAgent, pid int) error {
 }
 
 // ManagedLaunch implements LaunchTracker.
-func (p *ProcessSupervisor) ManagedLaunch(guildID, agentID string) (string, bool) {
+func (p *ProcessSupervisor) ManagedLaunch(guildID, agentID string) (HeldLaunch, bool) {
 	p.mu.RLock()
 	agent, exists := p.agents[scopedAgentKey(normalizeGuildID(guildID), agentID)]
 	p.mu.RUnlock()
 	if !exists {
-		return "", false
+		return HeldLaunch{}, false
 	}
-	if state := agent.GetState(); state == StateStopped || state == StateFailed {
-		return "", false
+	if state := agent.GetState(); !heldLaunchState(state) {
+		return HeldLaunch{}, false
 	}
-	return agent.GetLaunchID(), true
+	return HeldLaunch{LaunchID: agent.GetLaunchID(), Generation: agent.GetGeneration()}, true
 }
 
 func (p *ProcessSupervisor) Status(ctx context.Context, guildID, agentID string) (string, error) {
@@ -858,4 +856,14 @@ func (p *ProcessSupervisor) emitProcessEvent(ctx context.Context, guildID, agent
 		Message:         message,
 		Detail:          detail,
 	})
+}
+
+// ListManaged lists the launches this supervisor holds, for the node's inventory.
+func (p *ProcessSupervisor) ListManaged() []ManagedLaunchInfo {
+	return listManagedAgents(&p.mu, p.agents)
+}
+
+// Fence kills every launch without the stop grace; each stays listed as fenced until its stop.
+func (p *ProcessSupervisor) Fence(_ context.Context) {
+	fenceManagedAgents(&p.mu, p.agents, func(agent *ManagedAgent) { killProcessTree(agent, p.detachGroup) })
 }

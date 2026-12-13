@@ -7,6 +7,7 @@ import subprocess
 import pytest
 
 from rustic_ai.core.agents.system.launch import (
+    SILENCE_REASONS,
     TERMINAL_REASONS,
     AgentLaunchEvent,
     AgentLaunchPhase,
@@ -35,6 +36,21 @@ def samples(helper_bin):
 def test_go_reason_codes_equal_cores(samples):
     assert samples["reasons"] == [r.value for r in LaunchFailureReason]
     assert set(samples["terminal_reasons"]) == {r.value for r in TERMINAL_REASONS}
+
+
+def test_go_silence_reasons_equal_cores(samples):
+    assert set(samples["silence_reasons"]) == {r.value for r in SILENCE_REASONS}
+
+
+def test_go_evidence_events_validate_as_core_events(samples):
+    recovered, adopted = [
+        AgentLaunchEvent.model_validate(e) for e in samples["evidence_events"]
+    ]
+    assert recovered.phase == AgentLaunchPhase.RECOVERED
+    assert recovered.detail["withdrawn_reason"] == "dispatch_timeout"
+    assert adopted.phase == AgentLaunchPhase.ADOPTED
+    assert adopted.detail["generation"] == 5
+    assert isinstance(adopted.detail["replaced_launch_id"], str)
 
 
 def test_go_launch_events_validate_as_core_events(samples):

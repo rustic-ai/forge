@@ -26,6 +26,7 @@ import (
 	"github.com/rustic-ai/forge/forge-go/guild/store"
 	"github.com/rustic-ai/forge/forge-go/launchevents"
 	"github.com/rustic-ai/forge/forge-go/messaging"
+	"github.com/rustic-ai/forge/forge-go/nodestate"
 	"github.com/rustic-ai/forge/forge-go/protocol"
 	"github.com/rustic-ai/forge/forge-go/registry"
 	"github.com/rustic-ai/forge/forge-go/scheduler"
@@ -39,6 +40,9 @@ import (
 const defaultEmbeddedRedisAddr = "127.0.0.1:6379"
 
 func StartServer(ctx context.Context, cfg *ServerConfig) error {
+	if cfg.LeaderElectionMode == "raft" {
+		return fmt.Errorf("leader election mode %q is gone: the database's leader lease makes the leader", cfg.LeaderElectionMode)
+	}
 	if err := dependencies.ValidateMode(cfg.ClientDependencyPrewarmMode); err != nil {
 		return err
 	}
@@ -180,6 +184,7 @@ func StartServer(ctx context.Context, cfg *ServerConfig) error {
 		msgBackend   messaging.Backend
 		controlPlane control.ControlPlane
 		statusStore  supervisor.AgentStatusStore
+		nodeRecords  nodestate.LeaseStore
 	)
 
 	if natsURL != "" {
@@ -213,6 +218,12 @@ func StartServer(ctx context.Context, cfg *ServerConfig) error {
 				l.Info("Cleared agent statuses left by the previous run", "count", removed)
 			}
 		}
+		natsLeases, err := nodestate.NewNATSLeaseStore(nc)
+		if err != nil {
+			nc.Close()
+			return fmt.Errorf("failed to create NATS node lease store: %w", err)
+		}
+		nodeRecords = natsLeases
 		msgBackend = natsBackend
 		controlPlane = natsCP
 		statusStore = natsStatus
@@ -224,6 +235,7 @@ func StartServer(ctx context.Context, cfg *ServerConfig) error {
 		msgBackend = messaging.NewRedisBackend(redisClient)
 		controlPlane = control.NewRedisControlTransport(redisClient)
 		statusStore = supervisor.NewRedisAgentStatusStore(redisClient)
+		nodeRecords = nodestate.NewRedisLeaseStore(redisClient)
 		// rusticai-forge leaves Redis out: agents and guild managers get it
 		// from the host that runs them on Redis.
 		registry.AddHostExtraDeps(protocol.RedisMessagingPackage)
@@ -254,16 +266,59 @@ func StartServer(ctx context.Context, cfg *ServerConfig) error {
 	}
 
 	var wg sync.WaitGroup
-	queueListener := control.NewControlQueueListener(controlPlane)
-	responder := control.NewControlQueueResponder(controlPlane)
-
+	nodeID := serverNodeID(cfg)
+	elector := leader.NewDBElector(leader.DBElectorConfig{
+		DB:         db,
+		Holder:     nodeID,
+		APIAddress: deriveManagerAPIBaseURL(cfg.ListenAddress, cfg.ManagerAPIBaseURL),
+		SQLite:     driverName == store.DriverSQLite,
+	})
+	// Placements are durable: the map is a cache of the placements table, written under the
+	// leader token (agent-state-authority.md, "Placements are durable").
+	scheduler.GlobalPlacementMap.SetDurable(db, elector.Token)
+	scheduler.GlobalPreparedPlacementMap.SetDurable(db, elector.Token)
+	intakeTransport, ok := controlPlane.(control.IntakeTransport)
+	if !ok {
+		return fmt.Errorf("control plane %T can't keep requests until their writes commit", controlPlane)
+	}
+	term := newLeaderTerm()
+	leading := termElector{elector, term}
 	// Reports typed launch events (rusticai-core's launch protocol) to guilds.
 	launchPublisher, err := launchevents.NewPublisher(msgBackend)
 	if err != nil {
 		return fmt.Errorf("failed to create launch event publisher: %w", err)
 	}
 
-	queueListener.OnSpawn = func(ctx context.Context, req *protocol.SpawnRequest) {
+	builtInNode := builtInNodeID(cfg)
+	reconciler := scheduler.NewReconciler(scheduler.GlobalNodeRegistry, scheduler.GlobalPlacementMap, controlPlane, leading, statusStore, scheduler.DefaultReconcilerConfig(),
+		scheduler.WithNodeRecords(nodeRecords),
+		scheduler.WithLeaderToken(elector.Token),
+		scheduler.WithPreparedPlacements(scheduler.GlobalPreparedPlacementMap),
+		scheduler.WithLaunchPublisher(launchPublisher), scheduler.WithGuildStore(fencedGuildStore{Store: db, token: elector.Token}),
+		scheduler.WithGenerations(fencedGenerations{db: db, token: elector.Token}), scheduler.WithBuiltInNode(builtInNode))
+	// Every term, the first included, starts before the lease is first tried: a term acquired at
+	// once on SQLite is never missed.
+	elector.OnNewTerm(func(token int64) {
+		term.begin(serverCtx, token, elector.Token, func(termCtx context.Context) error {
+			return startLeaderTerm(termCtx, db, intakeTransport, reconciler, token, elector.Token,
+				driverName == store.DriverSQLite && !term.hadTerm())
+		})
+	})
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		if err := elector.Acquire(serverCtx); err != nil && err != context.Canceled {
+			slog.Default().Error("Leader lease failed", "error", err)
+		}
+	}()
+	// On clean shutdown the lease is released, guarded by its token, once intake has stopped.
+	defer func() { _ = elector.Resign(context.Background()) }()
+
+	queueListener := control.NewIntakeListener(intakeTransport, control.ControlQueueRequestKey, nodeID)
+	queueListener.Active = leading.IsLeader
+	responder := control.NewControlQueueResponder(controlPlane)
+
+	queueListener.OnSpawn = func(ctx context.Context, req *protocol.SpawnRequest) error {
 		agentID := req.AgentSpec.ID
 		// Every launch carries an id: its status, events and placement name it.
 		if req.LaunchID == "" {
@@ -273,9 +328,10 @@ func StartServer(ctx context.Context, cfg *ServerConfig) error {
 		// supplied by a spawn caller; reload the persisted launch metadata below.
 		req.DependencyProfiles = nil
 
-		// The same launch again is a no-op; a new launch replaces a placement unless the old
-		// launch is still live, in which case the new one is refused with a typed event.
-		switch scheduler.AdmitSpawn(ctx, scheduler.GlobalPlacementMap, statusStore, launchPublisher, req) {
+		// The same launch again is a no-op; a new launch replaces a placement unless a launch of
+		// the agent is still live, in which case the reply names the live launch, so a relaunch or
+		// Retry of a live agent ends with it running.
+		switch admission, liveLaunch := reconciler.AdmitSpawn(ctx, req); admission {
 		case scheduler.SpawnDuplicate:
 			slog.Default().Info("Skipping duplicate spawn, launch already tracked",
 				"guild", req.GuildID, "agent", agentID, "launch_id", req.LaunchID)
@@ -283,33 +339,45 @@ func StartServer(ctx context.Context, cfg *ServerConfig) error {
 				RequestID: req.RequestID,
 				Success:   true,
 				Message:   "spawn request already accepted",
+				LaunchID:  liveLaunch,
 			})
-			return
+			return nil
 		case scheduler.SpawnRefused:
-			_ = responder.SendError(ctx, req.RequestID, "spawn_rejected: agent has a live launch")
-			return
+			_ = responder.SendResponse(ctx, req.RequestID, &protocol.SpawnResponse{
+				RequestID: req.RequestID,
+				Success:   true,
+				Message:   "the agent runs under its live launch",
+				LaunchID:  liveLaunch,
+			})
+			return nil
 		}
 
-		// Load guild model once; used for both messaging config and spec attachment.
 		gm, err := db.GetGuild(req.GuildID)
 		if err != nil {
 			_ = responder.SendError(ctx, req.RequestID, "failed to load persisted guild for spawn dispatch")
-			return
+			return nil
 		}
-		if req.MessagingConfig == nil {
-			req.MessagingConfig = &protocol.MessagingConfig{
-				BackendModule: gm.BackendModule,
-				BackendClass:  gm.BackendClass,
-				BackendConfig: map[string]interface{}(gm.BackendConfig),
-			}
+		// A spawn for a guild that is stopping or stopped is dropped.
+		if gm.Status == store.GuildStatusStopping || gm.Status == store.GuildStatusStopped {
+			slog.Default().Info("Dropping a spawn for a stopped guild", "guild", req.GuildID, "agent", agentID, "status", gm.Status)
+			_ = responder.SendError(ctx, req.RequestID, fmt.Sprintf("guild %s is %s", req.GuildID, gm.Status))
+			return nil
+		}
+		// The messaging configuration, guild spec and organization come from the database, never
+		// from the caller, so a minimal spawn works and a caller's spec can't bypass what the
+		// store holds (agent-state-authority.md, "Intake rebuilds the spec from the database").
+		req.OrganizationID = gm.OrganizationID
+		req.MessagingConfig = &protocol.MessagingConfig{
+			BackendModule: gm.BackendModule,
+			BackendClass:  gm.BackendClass,
+			BackendConfig: map[string]interface{}(gm.BackendConfig),
 		}
 		// Distributed workers may not have DB access. Attach the full guild spec so the
-		// runtime can build FORGE_GUILD_JSON from the spawn payload alone.
-		if req.ClientProperties == nil {
-			req.ClientProperties = protocol.JSONB{}
-		}
-		if _, exists := req.ClientProperties["guild_spec"]; !exists {
-			req.ClientProperties["guild_spec"] = store.ToGuildSpec(gm)
+		// runtime can build FORGE_GUILD_JSON from the spawn payload alone. The node reads only
+		// guild_spec and organization_id from client_properties, so the caller's are replaced.
+		req.ClientProperties = protocol.JSONB{
+			"guild_spec":      store.ToGuildSpec(gm),
+			"organization_id": gm.OrganizationID,
 		}
 
 		managerID := gm.ID + "#manager_agent"
@@ -320,14 +388,14 @@ func StartServer(ctx context.Context, cfg *ServerConfig) error {
 			managerRequest, buildErr := guild.BuildPersistedGuildManagerSpawnRequest(gm)
 			if buildErr != nil {
 				_ = responder.SendError(ctx, req.RequestID, "failed to rebuild persisted guild manager for spawn dispatch")
-				return
+				return nil
 			}
 			req.AgentSpec = managerRequest.AgentSpec
 		} else {
 			persistedAgent, loadErr := db.GetAgent(req.GuildID, agentID)
 			if loadErr != nil {
 				_ = responder.SendError(ctx, req.RequestID, "failed to load persisted agent for spawn dispatch")
-				return
+				return nil
 			}
 			// The persisted record is authoritative for both the clean runtime spec and
 			// Forge-owned placement metadata. Caller-supplied values never reach workers.
@@ -345,7 +413,7 @@ func StartServer(ctx context.Context, cfg *ServerConfig) error {
 		resolvedRequirements, err := api.ResolveAgentCredentialRequirements(&req.AgentSpec, req.DependencyProfiles, credentialRegistry, db, gm.OrganizationID)
 		if err != nil {
 			_ = responder.SendError(ctx, req.RequestID, fmt.Sprintf("failed to resolve agent credential requirements: %v", err))
-			return
+			return nil
 		}
 		req.Requirements = resolvedRequirements
 
@@ -353,79 +421,44 @@ func StartServer(ctx context.Context, cfg *ServerConfig) error {
 		payloadBytes, err := json.Marshal(req)
 		if err != nil {
 			_ = responder.SendError(ctx, req.RequestID, fmt.Sprintf("failed to serialize accepted spawn request: %v", err))
-			return
+			return nil
 		}
-		scheduler.GlobalPlacementMap.MarkAccepted(req.GuildID, agentID, payloadBytes)
+		// A new launch gets its generation here, minted in the fenced write of its placement row;
+		// retries and re-placements get theirs from the reconciler, in that row
+		// (agent-state-authority.md, "One generation per launch"). A new launch of the guild
+		// manager clears the guild's launch error in the same write. A refused write redelivers
+		// the request in its place, and the spawn is answered only after the write commits.
+		accepted, err := scheduler.GlobalPlacementMap.Accept(req.GuildID, agentID, payloadBytes, agentID == managerID)
+		if err != nil {
+			return fmt.Errorf("accept the spawn: %w", err)
+		}
 		_ = responder.SendResponse(ctx, req.RequestID, &protocol.SpawnResponse{
 			RequestID: req.RequestID,
 			Success:   true,
 			Message:   "spawn request accepted",
+			LaunchID:  accepted.LaunchID,
 		})
 
 		go func() {
-			if err := dispatchAcceptedSpawn(serverCtx, controlPlane, scheduler.GlobalPlacementMap, scheduler.GlobalScheduler, req.GuildID, agentID); err != nil {
+			if err := reconciler.DispatchAccepted(serverCtx, req.GuildID, agentID); err != nil {
 				slog.Default().Warn("Accepted spawn dispatch deferred to reconciler", "guild", req.GuildID, "agent", agentID, "error", err)
 			}
 		}()
+		return nil
 	}
-	queueListener.OnStop = func(ctx context.Context, req *protocol.StopRequest) {
-		placement, ok := scheduler.GlobalPlacementMap.Find(req.GuildID, req.AgentID)
-		if !ok {
-			slog.Default().Warn("No placement found for stop request", "guild", req.GuildID, "agent", req.AgentID)
-			return
-		}
-		payloadBytes, _ := json.Marshal(req)
-		wrapper := control.ControlMessageWrapper{
-			Command: "stop",
-			Payload: payloadBytes,
-		}
-		wrapperBytes, _ := json.Marshal(wrapper)
-		_ = controlPlane.Push(ctx, "forge:control:node:"+placement.NodeID, wrapperBytes)
-		scheduler.GlobalPlacementMap.Remove(req.GuildID, req.AgentID)
+	// A stop turns the agent's placement into a stopping tombstone, or tombstones every inventory
+	// listing of the agent when no placement holds it, and is sent once that write commits.
+	queueListener.OnStop = func(ctx context.Context, req *protocol.StopRequest) error {
+		return reconciler.ApplyStop(ctx, req)
 	}
 
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		queueListener.Start(serverCtx)
+		queueListener.Run(serverCtx)
 		slog.Default().Info("Control queue listener shut down")
 	}()
 
-	hostname, _ := os.Hostname()
-	nodeID := fmt.Sprintf("server-%s-%s", hostname, cfg.ListenAddress)
-
-	var elector leader.LeaderElector
-
-	switch {
-	case cfg.LeaderElectionMode == "raft":
-		raftCfg := leader.RaftConfig{
-			NodeID:          nodeID,
-			RaftBindAddr:    cfg.RaftBindAddr,
-			GossipBindAddr:  cfg.GossipBindAddr,
-			GossipJoinPeers: cfg.GossipJoinPeers,
-		}
-		var err error
-		elector, err = leader.NewRaftElector(raftCfg)
-		if err != nil {
-			return fmt.Errorf("failed to start raft elector: %w", err)
-		}
-	case redisClient != nil:
-		elector = leader.NewRedisElector(redisClient, nodeID, "forge:control:leader", 5*time.Second)
-	default:
-		l.Info("No Redis available; using single-node leader elector")
-		elector = leader.NewSingleNodeElector()
-	}
-
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		if err := elector.Acquire(serverCtx); err != nil && err != context.Canceled {
-			slog.Default().Error("LeaderElector failed", "error", err)
-		}
-	}()
-
-	reconciler := scheduler.NewReconciler(scheduler.GlobalNodeRegistry, scheduler.GlobalPlacementMap, controlPlane, elector, statusStore, scheduler.DefaultReconcilerConfig(),
-		scheduler.WithLaunchPublisher(launchPublisher), scheduler.WithGuildStore(db))
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
@@ -462,7 +495,9 @@ func StartServer(ctx context.Context, cfg *ServerConfig) error {
 		WithMaxFileUploadBytes(maxFileUploadBytes).
 		WithObservability(cfg.TelemetryMode, cfg.TelemetrySQLiteDBPath).
 		WithModelFit("", nil).
-		WithLaunchPreparationControl(controlPlane)
+		WithLaunchPreparationControl(controlPlane).
+		WithLeadership(serverLeadership{elector: leading, db: db}).
+		WithLeaderDecisions(reconciler)
 	if err := httpServer.ValidateConfiguration(); err != nil {
 		return err
 	}
@@ -508,6 +543,8 @@ func StartServer(ctx context.Context, cfg *ServerConfig) error {
 			clientMetricsAddr = ":9091"
 		}
 		clientCfg := &ClientConfig{
+			// The built-in node of the leading replica never fences: it lives and dies with its server.
+			LeaseExempt:             elector.IsLeader,
 			ServerURL:               clientServerURL,
 			RedisURL:                redisAddr,
 			NATSUrl:                 natsURL,
@@ -515,7 +552,7 @@ func StartServer(ctx context.Context, cfg *ServerConfig) error {
 			CPUs:                    cfg.ClientCPUs,
 			Memory:                  cfg.ClientMemory,
 			GPUs:                    cfg.ClientGPUs,
-			NodeID:                  cfg.ClientNodeID,
+			NodeID:                  builtInNode,
 			MetricsAddr:             clientMetricsAddr,
 			DefaultSupervisor:       cfg.ClientDefaultSupervisor,
 			DefaultTransport:        cfg.ClientDefaultTransport,
@@ -593,66 +630,10 @@ func StartServer(ctx context.Context, cfg *ServerConfig) error {
 	return runErr
 }
 
-func dispatchAcceptedSpawn(ctx context.Context, controlPlane control.ControlPlane, placements *scheduler.PlacementMap, sched *scheduler.Scheduler, guildID, agentID string) error {
-	placement, ok := placements.Find(guildID, agentID)
-	if !ok || placement.State != scheduler.SpawnAccepted {
-		return nil
-	}
-
-	var req protocol.SpawnRequest
-	if err := json.Unmarshal(placement.Payload, &req); err != nil {
-		return err
-	}
-
-	nodeID := ""
-	usingPreparedPlacement := false
-	if prepared, found := scheduler.GlobalPreparedPlacementMap.Find(guildID, agentID); found {
-		if !prepared.ExpiresAt.After(time.Now().UTC()) {
-			return fmt.Errorf("preparation_expired: prepared placement for agent %s expired", agentID)
-		}
-		if !scheduler.GlobalNodeRegistry.IsHealthy(prepared.NodeID) {
-			return fmt.Errorf("prepared_node_unavailable: node %s is no longer healthy", prepared.NodeID)
-		}
-		nodeID = prepared.NodeID
-		usingPreparedPlacement = true
-	} else {
-		var err error
-		nodeID, err = sched.ScheduleWithDependencyProfiles(req.AgentSpec, req.DependencyProfiles)
-		if err != nil {
-			placements.MarkAccepted(guildID, agentID, placement.Payload)
-			if entry, found := placements.Find(guildID, agentID); found {
-				entry.Attempts = placement.Attempts + 1
-				placements.Put(entry)
-			}
-			return err
-		}
-	}
-
-	attempts := placements.MarkDispatched(req.GuildID, req.AgentSpec.ID, nodeID, placement.Payload)
-	// MarkDispatched writes this attempt's number into the payload; send that one.
-	payload := placement.Payload
-	if dispatched, found := placements.Find(guildID, agentID); found && len(dispatched.Payload) > 0 {
-		payload = dispatched.Payload
-	}
-	wrapper := control.ControlMessageWrapper{
-		Command: "spawn",
-		Payload: payload,
-	}
-	wrapperBytes, _ := json.Marshal(wrapper)
-	if err := controlPlane.Push(ctx, "forge:control:node:"+nodeID, wrapperBytes); err != nil {
-		placements.MarkAccepted(guildID, agentID, placement.Payload)
-		if entry, found := placements.Find(guildID, agentID); found {
-			entry.Attempts = attempts
-			placements.Put(entry)
-		}
-		return err
-	}
-	if usingPreparedPlacement {
-		scheduler.GlobalPreparedPlacementMap.Consume(guildID, agentID)
-	}
-
-	slog.Default().Info("Scheduled accepted agent to node", "guild", req.GuildID, "agent", req.AgentSpec.ID, "node_id", nodeID, "attempt", attempts)
-	return nil
+// serverNodeID names this server replica in the leader row.
+func serverNodeID(cfg *ServerConfig) string {
+	hostname, _ := os.Hostname()
+	return fmt.Sprintf("server-%s-%s", hostname, cfg.ListenAddress)
 }
 
 func deriveManagerAPIBaseURL(listenAddress, explicit string) string {
@@ -697,4 +678,17 @@ func waitForServerReady(ctx context.Context, baseURL string, timeout time.Durati
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
+}
+
+// builtInNodeID is the node id of this server's built-in node (--with-client): --client-node-id,
+// else the hostname. It is empty when the server runs no built-in node.
+func builtInNodeID(cfg *ServerConfig) string {
+	if !cfg.WithClient {
+		return ""
+	}
+	if id := strings.TrimSpace(cfg.ClientNodeID); id != "" {
+		return id
+	}
+	hostname, _ := os.Hostname()
+	return hostname
 }

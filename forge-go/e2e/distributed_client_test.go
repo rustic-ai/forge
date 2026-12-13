@@ -81,10 +81,9 @@ agents:
 	dbPath := filepath.Join(dbDir, "forge_dist_server.db")
 
 	srvCfg := &agent.ServerConfig{
-		DatabaseURL:        "sqlite:///" + dbPath,
-		RedisURL:           mr.Addr(),
-		ListenAddress:      serverHTTPAddr,
-		LeaderElectionMode: "redis",
+		DatabaseURL:   "sqlite:///" + dbPath,
+		RedisURL:      mr.Addr(),
+		ListenAddress: serverHTTPAddr,
 	}
 	go func() {
 		_ = agent.StartServer(serverCtx, srvCfg)

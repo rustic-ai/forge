@@ -36,6 +36,9 @@ type AgentLaunch struct {
 	LaunchID string
 	// Attempt is the scheduler's placement attempt this launch runs (SpawnRequest.Attempt).
 	Attempt int
+	// Generation is the generation this launch runs (SpawnRequest.Generation); every status of
+	// the launch carries it.
+	Generation int64
 	// Env holds credentials and Forge's runtime settings, as KEY=VALUE.
 	Env []string
 	// Manifest holds the specs and messaging settings; never credentials.

@@ -163,13 +163,13 @@ func (d *DispatchingSupervisor) Status(ctx context.Context, guildID, agentID str
 }
 
 // ManagedLaunch implements LaunchTracker by asking every backing supervisor.
-func (d *DispatchingSupervisor) ManagedLaunch(guildID, agentID string) (string, bool) {
+func (d *DispatchingSupervisor) ManagedLaunch(guildID, agentID string) (HeldLaunch, bool) {
 	for _, sup := range []AgentSupervisor{d.processSup, d.dockerSup, d.bwrapSup} {
-		if launchID, ok := ManagedLaunch(sup, guildID, agentID); ok {
-			return launchID, true
+		if held, ok := ManagedLaunch(sup, guildID, agentID); ok {
+			return held, true
 		}
 	}
-	return "", false
+	return HeldLaunch{}, false
 }
 
 func (d *DispatchingSupervisor) StopAll(ctx context.Context) error {
@@ -196,4 +196,30 @@ func resolvedTransportFromEnv(env []string, defaultTransport string) protocol.Ag
 		}
 	}
 	return protocol.NormalizeAgentTransportMode(defaultTransport)
+}
+
+// ListManaged is the union of what the wrapped supervisors hold.
+func (d *DispatchingSupervisor) ListManaged() []ManagedLaunchInfo {
+	var out []ManagedLaunchInfo
+	for _, sup := range []AgentSupervisor{d.processSup, d.dockerSup, d.bwrapSup} {
+		if hasSupervisor(sup) {
+			out = append(out, ListManaged(sup)...)
+		}
+	}
+	return out
+}
+
+// Fence fences every wrapped supervisor at once.
+func (d *DispatchingSupervisor) Fence(ctx context.Context) {
+	var wg sync.WaitGroup
+	for _, sup := range []AgentSupervisor{d.processSup, d.dockerSup, d.bwrapSup} {
+		if hasSupervisor(sup) {
+			wg.Add(1)
+			go func(sup AgentSupervisor) {
+				defer wg.Done()
+				Fence(ctx, sup)
+			}(sup)
+		}
+	}
+	wg.Wait()
 }

@@ -190,3 +190,20 @@ func validRange(constraint string) error {
 	_, err := checkRange(semver{}, constraint)
 	return err
 }
+
+// NodeForgeVersionAccepted reports whether a server running server accepts a node running node:
+// nodes run the same Forge as their servers or a newer one (compatibility-policy.md, "Nodes and
+// servers"). A node that sends no version predates the rule and is refused. A development build
+// counts as the release after its tag, as in runningVersion. A version that can't be compared,
+// such as "dev", is accepted, as EngineSatisfied accepts it.
+func NodeForgeVersionAccepted(node, server string) bool {
+	if strings.TrimSpace(node) == "" {
+		return false
+	}
+	n, okNode := runningVersion(node)
+	s, okServer := runningVersion(server)
+	if !okNode || !okServer {
+		return true
+	}
+	return n.compare(s) >= 0
+}

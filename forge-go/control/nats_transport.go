@@ -2,6 +2,7 @@ package control
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -190,6 +191,41 @@ func (t *NATSControlTransport) Pop(ctx context.Context, queueKey string, timeout
 	}
 	return msgs[0].Data, nil
 }
+
+// Take fetches one request without acknowledging it: Ack removes it once its write commits,
+// Redeliver asks for it again, and one its taker never answers is redelivered when the consumer's
+// ack wait passes.
+func (t *NATSControlTransport) Take(ctx context.Context, queueKey, _ string, timeout time.Duration) (*Delivery, error) {
+	if err := t.ensureStream(queueKey); err != nil {
+		return nil, err
+	}
+	sub, err := t.getOrCreateSub(queueKey)
+	if err != nil {
+		return nil, err
+	}
+	fetchCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	msgs, err := sub.Fetch(1, nats.Context(fetchCtx))
+	if err == nats.ErrTimeout || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+		return nil, nil
+	}
+	if err != nil {
+		t.invalidateSub(queueKey)
+		return nil, fmt.Errorf("control: take from %q: %w", queueKey, err)
+	}
+	if len(msgs) == 0 {
+		return nil, nil
+	}
+	msg := msgs[0]
+	return &Delivery{
+		Data:      msg.Data,
+		Ack:       func(context.Context) error { return msg.AckSync() },
+		Redeliver: func(context.Context) error { return msg.Nak() },
+	}, nil
+}
+
+// Recover needs no work on NATS: a request no taker acknowledged is redelivered by the server.
+func (t *NATSControlTransport) Recover(context.Context, string) error { return nil }
 
 // Close cleans up cached pull subscriptions.
 func (t *NATSControlTransport) Close() {
