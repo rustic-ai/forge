@@ -228,6 +228,15 @@ type AppFilesError struct {
 	Err          error
 }
 
+// Message is what a launch failure with this error says (cause
+// forge_misconfigured).
+func (e *AppFilesError) Message() string {
+	if errors.Is(e.Kind, ErrAppFilesMismatch) {
+		return fmt.Sprintf("This machine's copy of %s %s doesn't match the installed one", e.App, e.Version)
+	}
+	return fmt.Sprintf("This machine has no copy of %s %s", e.App, e.Version)
+}
+
 func (e *AppFilesError) Error() string        { return e.Err.Error() }
 func (e *AppFilesError) Unwrap() error        { return e.Err }
 func (e *AppFilesError) Is(target error) bool { return target == e.Kind }

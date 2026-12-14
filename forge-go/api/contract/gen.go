@@ -2779,10 +2779,13 @@ type LaunchDependencyNeed struct {
 	AppId      *string  `json:"app_id,omitempty"`
 
 	// Capabilities What the bound profile must be able to do; a profile lacking one doesn't satisfy the need.
-	Capabilities            *[]string `json:"capabilities,omitempty"`
-	Key                     string    `json:"key"`
-	PreferredImplementation *string   `json:"preferred_implementation,omitempty"`
-	ProvidedType            *string   `json:"provided_type,omitempty"`
+	Capabilities *[]string `json:"capabilities,omitempty"`
+	Key          string    `json:"key"`
+
+	// NoFittingVersion Present when the need is unbound because its profile has no stored version that fits the agent's lock.
+	NoFittingVersion        *LaunchNoFittingVersion `json:"no_fitting_version,omitempty"`
+	PreferredImplementation *string                 `json:"preferred_implementation,omitempty"`
+	ProvidedType            *string                 `json:"provided_type,omitempty"`
 
 	// Reasons Why bindings that exist for the key don't satisfy it.
 	Reasons *[]string `json:"reasons,omitempty"`
@@ -2887,6 +2890,25 @@ type LaunchGuildReq struct {
 	//     gateway (Optional[GatewayConfig]): Configuration for the automatic GatewayAgent.
 	Spec   GuildSpec `json:"spec"`
 	UserId string    `json:"user_id"`
+}
+
+// LaunchNoFittingVersion A profile none of whose stored implementation versions fits an app version's lock.
+type LaunchNoFittingVersion struct {
+	AppId string `json:"app_id"`
+
+	// AppVersion The app version whose lock no version fits.
+	AppVersion       string `json:"app_version"`
+	ImplementationId string `json:"implementation_id"`
+	ProfileId        string `json:"profile_id"`
+
+	// ProfileName The profile's display name, else its id.
+	ProfileName string `json:"profile_name"`
+
+	// SavedVersion The implementation version the profile names.
+	SavedVersion string `json:"saved_version"`
+
+	// VersionsConsidered Every stored version of the implementation, oldest first.
+	VersionsConsidered []string `json:"versions_considered"`
 }
 
 // LaunchOAuthActionRequest defines model for LaunchOAuthActionRequest.

@@ -1,10 +1,10 @@
 package api
 
 import (
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -120,10 +120,13 @@ func TestAddedAgentWithAnotherImplementationGetsItsOwnEnvironment(t *testing.T) 
 	model.Properties[guild.AppRecordKey] = (&guildAppRecord{ID: app.ID, Version: app.Version}).toProperty()
 	require.NoError(t, db.UpdateGuild(model))
 
-	// The app locks the class's environment.
+	// The app locks the class's environment; its versions are chosen to fit
+	// the lock, read from this machine's apps folder.
+	useAppsDir(t)
+	lockSum := writeAppLock(t, app.ID, app.Version, "locks/model.txt", "httpx==0.28.1 --hash=sha256:aaaa\n")
 	require.NoError(t, db.CreateAppInstall(&store.AppInstall{AppID: app.ID, Version: app.Version, OrgID: testOrgID, BlueprintID: "bp", Manifest: store.JSONB{
 		"locks": map[string]interface{}{"python": "3.13", "platform": []interface{}{}, "environments": map[string]interface{}{className: "locks/model.txt"}},
-		"files": map[string]interface{}{"locks/model.txt": strings.Repeat("a", 64)},
+		"files": map[string]interface{}{"locks/model.txt": lockSum},
 	}}))
 	require.NoError(t, db.ReplaceAppAgentEntries(app.ID, app.Version, []store.AppAgentEntry{{
 		AppID: app.ID, Version: app.Version, ClassName: className, Entry: store.RawJSON(`{}`), Catalog: store.RawJSON(`{}`),
@@ -141,8 +144,9 @@ func TestAddedAgentWithAnotherImplementationGetsItsOwnEnvironment(t *testing.T) 
 			DependencyMap: map[string]protocol.DependencySpec{"llm": profile.Spec()}}
 		rr := jsonRequest(t, http.MethodPost, ts.URL+"/manager/guilds/"+guildID+"/agents/ensure",
 			EnsureAgentRequest{Version: "1", AgentSpec: &agent, DependencyProfiles: []string{profileID}}, nil)
+		body, _ := io.ReadAll(rr.Body)
 		_ = rr.Body.Close()
-		require.Equal(t, http.StatusCreated, rr.StatusCode)
+		require.Equal(t, http.StatusCreated, rr.StatusCode, string(body))
 		stored, err := db.GetAgent(guildID, agent.ID)
 		require.NoError(t, err)
 		spec := store.ToAgentSpec(stored)
@@ -156,6 +160,7 @@ func TestAddedAgentWithAnotherImplementationGetsItsOwnEnvironment(t *testing.T) 
 
 	gpt, mini, local := add("GPT", "gpt"), add("Mini", "mini"), add("Local", "local")
 	require.Equal(t, []string{"example-resolver==1.5.1"}, gpt.ForgeLock.Resolvers)
+	require.Equal(t, "1.0.0", gpt.DependencyMap["llm"].ImplementationVersion, "the added agent records the version it was bound to")
 	require.Equal(t, []string{"example-local-resolver==1.0.0"}, local.ForgeLock.Resolvers)
 	require.Equal(t, key(gpt), key(mini), "models of one implementation share an environment")
 	require.NotEqual(t, key(gpt), key(local), "a model of another implementation gets its own environment")

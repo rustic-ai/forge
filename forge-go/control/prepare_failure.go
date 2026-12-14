@@ -37,11 +37,7 @@ func prepareFailure(kind string, err error) *protocol.PrepareFailure {
 	case errors.As(err, &appFiles):
 		failure.Reason = string(launchevents.ReasonInternalError)
 		failure.Cause = string(launchevents.CauseForgeMisconfigured)
-		if errors.Is(err, lockedenv.ErrAppFilesMismatch) {
-			failure.Message = fmt.Sprintf("This machine's copy of %s %s doesn't match the installed one", appFiles.App, appFiles.Version)
-		} else {
-			failure.Message = fmt.Sprintf("This machine has no copy of %s %s", appFiles.App, appFiles.Version)
-		}
+		failure.Message = appFiles.Message()
 		failure.Lines = scrubbedLines(err.Error())
 	case errors.As(err, &uvErr):
 		failure.Cause = string(uvErr.LaunchCause())

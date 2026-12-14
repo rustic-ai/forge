@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/rustic-ai/forge/forge-go/guild/store"
 	"github.com/rustic-ai/forge/forge-go/protocol"
@@ -85,6 +86,9 @@ type Catalog struct {
 	// classIDs maps a resolver class, normalized (NormalizeResolverClass),
 	// to the implementation ids that have it, readable or not.
 	classIDs map[string][]string
+	// versions is what a profile is chosen from at another version of its
+	// implementation (implementation-version-per-launch.md).
+	versions catalogVersions
 }
 
 // LoadCatalog reads an organization's profiles, with their implementations,
@@ -94,13 +98,18 @@ func LoadCatalog(db store.DependencyStore, orgID string) (*Catalog, error) {
 	if err != nil {
 		return nil, err
 	}
-	impls, unreadable, err := loadImplementations(db, orgID)
+	impls, unreadable, skipped, addedAt, err := loadImplementations(db, orgID)
+	if err != nil {
+		return nil, err
+	}
+	checks, err := db.ListDependencyVersionChecks(orgID)
 	if err != nil {
 		return nil, err
 	}
 	catalog := &Catalog{
 		OrgID: orgID, Profiles: map[string]*Profile{}, Problems: map[string]string{},
 		Implementations: impls, Unreadable: map[string]string{}, classIDs: map[string][]string{},
+		versions: newCatalogVersions(skipped, addedAt, checks),
 	}
 	for _, impl := range impls {
 		catalog.addClass(impl.ClassName, impl.ID)
@@ -116,6 +125,7 @@ func LoadCatalog(db store.DependencyStore, orgID string) (*Catalog, error) {
 			continue
 		}
 		catalog.Profiles[profile.ID] = profile
+		catalog.versions.rows[profile.ID] = &rows[i]
 	}
 	if catalog.Bindings, err = db.ListDependencyBindings(orgID); err != nil {
 		return nil, err
@@ -149,27 +159,35 @@ type unreadableRow struct {
 
 // loadImplementations reads every implementation an organization sees, by
 // implementationKey. One that can't be decoded is left out and returned in
-// unreadable.
-func loadImplementations(db store.DependencyStore, orgID string) (map[string]*Implementation, []unreadableRow, error) {
+// unreadable. skipped lists, per id, the stored versions left out (unreadable,
+// or engines this Forge doesn't meet), and addedAt says when each readable
+// version was stored.
+func loadImplementations(db store.DependencyStore, orgID string) (map[string]*Implementation, []unreadableRow, map[string][]string, map[string]time.Time, error) {
 	rows, err := db.ListOrgDependencyImplementations(orgID, "")
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, nil, err
 	}
 	out := make(map[string]*Implementation, len(rows))
 	var unreadable []unreadableRow
+	skipped := map[string][]string{}
+	addedAt := map[string]time.Time{}
 	for i := range rows {
 		impl, err := FromRecord(&rows[i])
 		if err != nil {
 			unreadable = append(unreadable, unreadableRow{id: rows[i].ID, className: rows[i].ClassName, reason: err.Error()})
+			skipped[rows[i].ID] = append(skipped[rows[i].ID], rows[i].Version)
 			continue
 		}
 		// A version whose engines this Forge doesn't meet is left out
 		// (compatibility-policy.md, catalog filtering).
 		if impl.ForgeAccepts() {
 			out[implementationKey(impl.ID, impl.Version)] = impl
+			addedAt[implementationKey(impl.ID, impl.Version)] = rows[i].AddedAt
+		} else {
+			skipped[impl.ID] = append(skipped[impl.ID], impl.Version)
 		}
 	}
-	return out, unreadable, nil
+	return out, unreadable, skipped, addedAt, nil
 }
 
 func implementationKey(id, version string) string { return id + "@" + version }
@@ -352,6 +370,14 @@ type AgentInput struct {
 	Explicit map[string]protocol.DependencySpec
 	// LaunchProfiles maps a key bound at launch to the profile chosen.
 	LaunchProfiles map[string]string
+	// LaunchVersions maps a key bound at launch to the implementation
+	// version a stored spec recorded for it: the version is kept, not
+	// chosen again.
+	LaunchVersions map[string]string
+	// Lock is what the agent's lock pins, which the version of each profile
+	// it is bound to must fit; nil for an agent without a lock, which gets
+	// each profile's saved version.
+	Lock *LockPins
 }
 
 // Input is what a guild's needs are resolved against.
@@ -370,8 +396,13 @@ type BoundNeed struct {
 	Need      registry.Need
 	Level     string
 	ProfileID string
-	// Spec is what the need resolves to. Bound at app or org level, it goes
-	// into the guild's dependency_map unless the key collides.
+	// ImplementationVersion is the version of the profile's implementation
+	// the need is bound to: the profile's saved version, or another stored
+	// version that fits the agent's lock.
+	ImplementationVersion string
+	// Spec is what the need resolves to, with the implementation version.
+	// Bound at app or org level, it goes into the guild's dependency_map
+	// unless the key collides.
 	Spec protocol.DependencySpec
 	// Package is the resolver's package, installed into the agent's
 	// environment.
@@ -379,6 +410,22 @@ type BoundNeed struct {
 	// Via names the profile whose resolver injects this need, for a
 	// resolver's own need.
 	Via string
+}
+
+// NoFittingVersion says why a need is unbound when its binding's profile
+// has no stored version that fits an agent's lock.
+type NoFittingVersion struct {
+	ProfileID   string
+	ProfileName string
+	// ImplementationID is the profile's implementation, SavedVersion the
+	// version it names, and VersionsConsidered every stored version of the
+	// implementation, oldest first.
+	ImplementationID   string
+	SavedVersion       string
+	VersionsConsidered []string
+	// AppID and AppVersion are the app version whose lock no version fits.
+	AppID      string
+	AppVersion string
 }
 
 // UnboundNeed is a need no level binds.
@@ -394,6 +441,9 @@ type UnboundNeed struct {
 	ViaNames []string
 	// Reasons say why bindings that exist for the key don't fit the need.
 	Reasons []string
+	// NoFittingVersion is set when a binding's profile is passed over
+	// because none of its stored versions fits an agent's lock.
+	NoFittingVersion *NoFittingVersion
 }
 
 // Resolution is how a guild's needs are bound.
@@ -402,6 +452,10 @@ type Resolution struct {
 	Unbound []UnboundNeed
 }
 
+// maxSharedRounds bounds how often Resolve goes over the agents again when it
+// finds more agents sharing a guild-scoped need.
+const maxSharedRounds = 4
+
 // Resolve binds every agent's needs: a key the agent or the guild already
 // binds is kept; a launch choice binds an agent-scoped need; any other need
 // takes the app's binding, then the organization's default. A binding whose
@@ -409,27 +463,61 @@ type Resolution struct {
 // next level, and a need nothing fits is unbound, with the reasons. A
 // resolver's own needs are resolved the same way, recursively; a cycle is an
 // error, and so is a launch choice for a shared need or one that doesn't fit.
+//
+// Each need is bound to a version of its profile's implementation that fits
+// the agent's lock (implementation-version-per-launch.md): the saved version
+// if it fits, else the newest stored version that fits. A need shared by the
+// whole guild gets one version, which must fit every agent that shares it.
 func Resolve(catalog *Catalog, in Input) (*Resolution, error) {
-	r := &resolver{catalog: catalog, in: in, res: &Resolution{}, unbound: map[string]*UnboundNeed{}}
-	if in.App != nil {
-		r.appID = in.App.ID
-	}
+	locks := map[string]*LockPins{}
+	groups := map[string][]string{}
 	for _, agent := range in.Agents {
+		locks[agent.ID] = agent.Lock
 		for _, need := range agent.Needs {
-			if err := r.walk(agent, need, "", nil); err != nil {
-				return nil, err
+			if need.Shared() && !containsString(groups[need.Key], agent.ID) {
+				groups[need.Key] = append(groups[need.Key], agent.ID)
 			}
 		}
 	}
-	keys := make([]string, 0, len(r.unbound))
-	for key := range r.unbound {
-		keys = append(keys, key)
+	for round := 1; ; round++ {
+		r := &resolver{catalog: catalog, in: in, res: &Resolution{}, unbound: map[string]*UnboundNeed{}, shared: map[string][]*LockPins{}}
+		if in.App != nil {
+			r.appID = in.App.ID
+		}
+		for key, ids := range groups {
+			for _, id := range ids {
+				r.shared[key] = append(r.shared[key], locks[id])
+			}
+		}
+		for _, agent := range in.Agents {
+			for _, need := range agent.Needs {
+				if err := r.walk(agent, need, "", nil); err != nil {
+					return nil, err
+				}
+			}
+		}
+		// A resolver's own shared need is found only by walking: when it
+		// adds an agent to a shared need, go over the agents again.
+		grown := false
+		for _, bound := range r.res.Bound {
+			if bound.Level != LevelLaunch && bound.Need.Shared() && !containsString(groups[bound.Need.Key], bound.AgentID) {
+				groups[bound.Need.Key] = append(groups[bound.Need.Key], bound.AgentID)
+				grown = true
+			}
+		}
+		if grown && round < maxSharedRounds {
+			continue
+		}
+		keys := make([]string, 0, len(r.unbound))
+		for key := range r.unbound {
+			keys = append(keys, key)
+		}
+		sort.Strings(keys)
+		for _, key := range keys {
+			r.res.Unbound = append(r.res.Unbound, *r.unbound[key])
+		}
+		return r.res, nil
 	}
-	sort.Strings(keys)
-	for _, key := range keys {
-		r.res.Unbound = append(r.res.Unbound, *r.unbound[key])
-	}
-	return r.res, nil
 }
 
 type resolver struct {
@@ -438,6 +526,9 @@ type resolver struct {
 	appID   string
 	res     *Resolution
 	unbound map[string]*UnboundNeed
+	// shared holds, per key of a guild-scoped need, the locks of every agent
+	// that shares it.
+	shared map[string][]*LockPins
 }
 
 // walk binds one need. via is the profile whose resolver needs it; chain
@@ -454,12 +545,48 @@ func (r *resolver) walk(agent AgentInput, need registry.Need, via string, chain 
 	if spec, ok := r.in.GuildExplicit[need.Key]; ok && (spec.ProvidedType == "" || need.Type == "" || spec.ProvidedType == need.Type) {
 		return nil
 	}
-	profile, level, reasons := r.catalog.boundProfile(r.appID, need)
+	profile, level, reasons, noFit, err := r.boundVersion(agent, need, chain)
+	if err != nil {
+		return err
+	}
 	if profile != nil {
 		return r.bind(agent, need, profile, level, via, chain)
 	}
-	r.markUnbound(agent, need, via, reasons)
+	r.markUnbound(agent, need, via, reasons, noFit)
 	return nil
+}
+
+// boundVersion is boundProfile with a version chosen for the agent: the app's
+// binding, else the organization's default, the first whose profile has a
+// version that fits. reasons say why the bindings passed over don't fit, and
+// noFit is set when one was passed over for its versions.
+func (r *resolver) boundVersion(agent AgentInput, need registry.Need, chain []string) (profile *Profile, level string, reasons []string, noFit *NoFittingVersion, err error) {
+	for _, level := range []string{LevelApp, LevelOrg} {
+		if level == LevelApp && r.appID == "" {
+			continue
+		}
+		profileID, problem := r.catalog.bindingFor(level, r.appID, need)
+		if problem == "" && profileID == "" {
+			continue
+		}
+		var chosen *Profile
+		var missing *NoFittingVersion
+		if problem == "" {
+			chosen, problem, missing, err = r.choose(profileID, agent, need, chain)
+			if err != nil {
+				return nil, "", nil, nil, err
+			}
+		}
+		if problem != "" {
+			reasons = append(reasons, level+" binding: "+problem)
+			if noFit == nil {
+				noFit = missing
+			}
+			continue
+		}
+		return chosen, level, reasons, nil, nil
+	}
+	return nil, "", reasons, noFit, nil
 }
 
 // boundProfile is the profile the app's binding of the need gives it, else
@@ -498,12 +625,23 @@ func (c *Catalog) DefaultProfile(appID string, need registry.Need) string {
 
 // bindLaunch binds a need to the profile chosen for it at launch. Only an
 // agent-scoped need is bound at launch (a shared one binds once, at app or
-// organization level), and the profile must fit it.
+// organization level), and the profile must fit it. A version a stored spec
+// recorded for the key is kept while it is stored.
 func (r *resolver) bindLaunch(agent AgentInput, need registry.Need, profileID string, chain []string) error {
 	if need.Shared() {
 		return SpecErrorf("need %q of agent %q is used at guild or organization scope; it is bound for the app or the organization, not chosen at launch", need.Key, agent.Name)
 	}
-	profile, problem := r.catalog.fit(profileID, need)
+	if recorded := agent.LaunchVersions[need.Key]; recorded != "" {
+		if profile := r.catalog.ProfileAt(profileID, recorded); profile != nil {
+			if _, problem := r.catalog.fit(profileID, need); problem == "" {
+				return r.bind(agent, need, profile, LevelLaunch, "", chain)
+			}
+		}
+	}
+	profile, problem, _, err := r.choose(profileID, agent, need, chain)
+	if err != nil {
+		return err
+	}
 	if problem != "" {
 		return SpecErrorf("need %q of agent %q can't use the profile chosen at launch: %s", need.Key, agent.Name, problem)
 	}
@@ -513,9 +651,15 @@ func (r *resolver) bindLaunch(agent AgentInput, need registry.Need, profileID st
 // bind records a need's profile and walks the needs of its resolver.
 func (r *resolver) bind(agent AgentInput, need registry.Need, profile *Profile, level, via string, chain []string) error {
 	r.res.Bound = append(r.res.Bound, BoundNeed{
-		AgentID: agent.ID, Need: need, Level: level, ProfileID: profile.ID,
-		Spec: profile.Spec(), Package: profile.Package, Via: via,
+		AgentID: agent.ID, Need: need, Level: level, ProfileID: profile.ID, ImplementationVersion: profile.ImplementationVersion,
+		Spec: profile.BoundSpec(), Package: profile.Package, Via: via,
 	})
+	return r.walkResolverNeeds(agent, need, profile, chain)
+}
+
+// walkResolverNeeds walks the needs of a bound profile's resolver, for the
+// same agent.
+func (r *resolver) walkResolverNeeds(agent AgentInput, need registry.Need, profile *Profile, chain []string) error {
 	if len(profile.Needs) == 0 {
 		return nil
 	}
@@ -576,7 +720,7 @@ func (n ImplementationNeed) keyFor(profile *Profile) (string, error) {
 	return value, nil
 }
 
-func (r *resolver) markUnbound(agent AgentInput, need registry.Need, via string, reasons []string) {
+func (r *resolver) markUnbound(agent AgentInput, need registry.Need, via string, reasons []string, noFit *NoFittingVersion) {
 	// One entry per key and type: a binding of the key serves the agents
 	// and the resolvers that need it alike.
 	id := need.Key + "\x00" + need.Type
@@ -601,6 +745,10 @@ func (r *resolver) markUnbound(agent AgentInput, need registry.Need, via string,
 		if !containsString(entry.Reasons, reason) {
 			entry.Reasons = append(entry.Reasons, reason)
 		}
+	}
+	if entry.NoFittingVersion == nil && noFit != nil {
+		copied := *noFit
+		entry.NoFittingVersion = &copied
 	}
 	if !containsString(entry.AgentIDs, agent.ID) {
 		entry.AgentIDs = append(entry.AgentIDs, agent.ID)
@@ -729,11 +877,15 @@ func (r *Resolution) ApplyToAgent(agent *protocol.AgentSpec, guildMap map[string
 }
 
 // sameDependency reports whether a stored guild entry is a binding's spec.
-// A stored entry may have lost its type, so the type counts only when both
-// carry one.
+// A stored entry may have lost its type, and one stored before versions were
+// recorded has none, so the type and the version count only when both carry
+// one.
 func sameDependency(stored, bound protocol.DependencySpec) bool {
 	if stored.ProvidedType == "" || bound.ProvidedType == "" {
 		stored.ProvidedType, bound.ProvidedType = "", ""
+	}
+	if stored.ImplementationVersion == "" || bound.ImplementationVersion == "" {
+		stored.ImplementationVersion, bound.ImplementationVersion = "", ""
 	}
 	return reflect.DeepEqual(stored, bound)
 }

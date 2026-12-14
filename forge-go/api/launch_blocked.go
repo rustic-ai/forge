@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"net/http"
 
+	"github.com/rustic-ai/forge/forge-go/dependencies"
 	"github.com/rustic-ai/forge/forge-go/guild"
 	"github.com/rustic-ai/forge/forge-go/guild/store"
 	"github.com/rustic-ai/forge/forge-go/protocol"
@@ -69,10 +70,17 @@ func (s *Server) evaluateAgentRequirements(spec *protocol.GuildSpec, dependencyP
 		}
 		return LaunchPreflightResponse{}, err
 	}
-	profiles, err := newProfileSource(s.store, orgID).load()
+	catalog, err := dependencies.LoadCatalog(s.store, orgID)
 	if err != nil {
-		return blockOnEffects(err)
+		return blockOnEffects(fmt.Errorf("load dependency profiles: %w", err))
 	}
+	profiles := map[string]configuredDependencyProfile{}
+	for id, profile := range catalog.Profiles {
+		profiles[id] = configuredFromProfile(profile)
+	}
+	// A stored agent's credentials are its profiles' at the versions its
+	// bindings record (implementation-version-per-launch.md).
+	versions := guild.AgentProfileVersions(catalog, spec, nil)
 	wanted := make(map[string]bool, len(agentIDs))
 	for _, id := range agentIDs {
 		wanted[id] = true
@@ -83,7 +91,7 @@ func (s *Server) evaluateAgentRequirements(spec *protocol.GuildSpec, dependencyP
 		if !wanted[agent.ID] {
 			continue
 		}
-		agentRequirements, err := resolveAgentCredentialRequirements(agent, dependencyProfiles[agent.ID], reg, profiles, orgID)
+		agentRequirements, err := resolveAgentCredentialRequirements(agent, dependencyProfiles[agent.ID], reg, profilesAt(catalog, profiles, versions[agent.ID]), orgID)
 		if err != nil {
 			return blockOnEffects(err)
 		}

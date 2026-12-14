@@ -437,7 +437,7 @@ func StartServer(ctx context.Context, cfg *ServerConfig) error {
 			return nil
 		}
 
-		resolvedRequirements, err := api.ResolveAgentCredentialRequirements(&req.AgentSpec, req.DependencyProfiles, credentialRegistry, db, gm.OrganizationID)
+		resolvedRequirements, err := api.ResolveAgentCredentialRequirements(&req.AgentSpec, store.ToGuildSpec(gm).DependencyMap, req.DependencyProfiles, credentialRegistry, db, gm.OrganizationID)
 		if err != nil {
 			_ = responder.SendError(ctx, req.RequestID, fmt.Sprintf("failed to resolve agent credential requirements: %v", err))
 			return nil

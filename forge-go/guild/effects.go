@@ -97,6 +97,10 @@ type EffectsInput struct {
 	// at launch and those the binding plan binds, which a new launch writes
 	// into the dependency maps.
 	AgentProfiles map[string][]string
+	// AgentVersions maps an agent id to the implementation version each of
+	// its profiles is bound at (the binding plan's choice, or a stored
+	// spec's); a profile it doesn't list is taken at its saved version.
+	AgentVersions map[string]map[string]string
 	// AgentIDs limits the agents evaluated (a retry, an added agent); nil
 	// evaluates every agent. The guild's map is evaluated either way.
 	AgentIDs []string
@@ -145,7 +149,11 @@ func EffectsOf(in EffectsInput) ([]GuildEffect, error) {
 			}
 		}
 		for _, profileID := range in.AgentProfiles[agent.ID] {
-			if profile := in.Catalog.Profiles[profileID]; profile != nil {
+			profile := in.Catalog.ProfileAt(profileID, in.AgentVersions[agent.ID][profileID])
+			if profile == nil {
+				profile = in.Catalog.Profiles[profileID]
+			}
+			if profile != nil {
 				if err := e.profile(profile, agent, false); err != nil {
 					return nil, err
 				}
@@ -213,17 +221,13 @@ func (e *effectsWalk) dependency(dep protocol.DependencySpec, agent *protocol.Ag
 	return nil
 }
 
-// profileOf finds the organization's profile whose spec dep is.
+// profileOf finds the organization's profile whose spec dep is, built at the
+// implementation version dep records (its saved version when it records
+// none).
 func (e *effectsWalk) profileOf(dep protocol.DependencySpec) *dependencies.Profile {
 	normal := dep
 	normal.ClassName = dependencies.NormalizeResolverClass(dep.ClassName)
-	ids := make([]string, 0, len(e.in.Catalog.Profiles))
-	for id := range e.in.Catalog.Profiles {
-		ids = append(ids, id)
-	}
-	sort.Strings(ids)
-	for _, id := range ids {
-		profile := e.in.Catalog.Profiles[id]
+	for _, profile := range e.in.Catalog.ProfilesForSpec(normal) {
 		if sameDependency(normal, profile.Spec()) {
 			return profile
 		}
@@ -232,7 +236,8 @@ func (e *effectsWalk) profileOf(dep protocol.DependencySpec) *dependencies.Profi
 }
 
 // profile evaluates a profile: its implementation id's newest declaration, on
-// the profile's properties with its pinned version's schema defaults.
+// the profile's properties with the schema defaults of the version it is
+// bound at (implementation-version-per-launch.md, "Effects and consent").
 func (e *effectsWalk) profile(profile *dependencies.Profile, agent *protocol.AgentSpec, guildMap bool) error {
 	pinned := e.in.Catalog.Version(profile.ImplementationID, profile.ImplementationVersion)
 	return e.implementation(profile.ImplementationID, profile.ID, profile.Properties, pinned, agent, guildMap)

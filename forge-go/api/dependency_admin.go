@@ -334,7 +334,7 @@ func (s *Server) handleSaveDependencyProfile() http.HandlerFunc {
 		}
 		if existing != nil {
 			row.CreatedAt = existing.CreatedAt
-			if !s.checkProfileChange(w, r, existing, profile) {
+			if !s.checkProfileChange(w, r, existing, row, profile) {
 				return
 			}
 		}
@@ -344,10 +344,15 @@ func (s *Server) handleSaveDependencyProfile() http.HandlerFunc {
 			ReplyError(w, http.StatusUnprocessableEntity, err.Error())
 			return
 		}
+		if err := s.keepPendingVersions(orgID, profileID); err != nil {
+			ReplyError(w, http.StatusInternalServerError, "failed to save dependency profile")
+			return
+		}
 		if err := s.store.SaveDependencyProfile(row); err != nil {
 			ReplyError(w, http.StatusInternalServerError, "failed to save dependency profile")
 			return
 		}
+		s.activateVersionsOAuth(orgID, profileID)
 		code := http.StatusOK
 		if existing == nil {
 			code = http.StatusCreated
@@ -361,7 +366,7 @@ func (s *Server) handleSaveDependencyProfile() http.HandlerFunc {
 // resolver needs leave a need of the installed apps newly unbound (409), or
 // one whose resolver package doesn't fit the installed apps that use it. It
 // answers the request when it refuses.
-func (s *Server) checkProfileChange(w http.ResponseWriter, r *http.Request, existing *store.DependencyProfile, next *dependencies.Profile) bool {
+func (s *Server) checkProfileChange(w http.ResponseWriter, r *http.Request, existing, nextRow *store.DependencyProfile, next *dependencies.Profile) bool {
 	catalog, err := dependencies.LoadCatalog(s.store, existing.OrgID)
 	if err != nil {
 		ReplyError(w, http.StatusInternalServerError, "failed to read dependency profiles")
@@ -388,15 +393,9 @@ func (s *Server) checkProfileChange(w http.ResponseWriter, r *http.Request, exis
 	if current != nil && current.Package == next.Package && sameNeeds && !capabilitiesChanged {
 		return true
 	}
-	after := &dependencies.Catalog{OrgID: catalog.OrgID, Profiles: map[string]*dependencies.Profile{}, Problems: map[string]string{}, Bindings: catalog.Bindings}
-	for id, profile := range catalog.Profiles {
-		after.Profiles[id] = profile
-	}
-	for id, problem := range catalog.Problems {
-		after.Problems[id] = problem
-	}
-	after.Profiles[next.ID] = next
-	delete(after.Problems, next.ID)
+	// After the change, each agent may be bound to another stored version
+	// of the profile that fits its lock (implementation-version-per-launch.md).
+	after := catalog.WithSavedProfile(nextRow, next)
 	if capabilitiesChanged {
 		// A need the profile was bound to may want a capability it no
 		// longer has: every need of the installed apps must still bind.
@@ -826,7 +825,7 @@ func (s *Server) handleUpdateProfileImplementation() http.HandlerFunc {
 			ReplyError(w, http.StatusUnprocessableEntity, err.Error())
 			return
 		}
-		if !s.checkProfileChange(w, r, row, profile) {
+		if !s.checkProfileChange(w, r, row, &updated, profile) {
 			return
 		}
 		// As a save does: OAuth is activated before saving, so a version
@@ -835,10 +834,15 @@ func (s *Server) handleUpdateProfileImplementation() http.HandlerFunc {
 			ReplyError(w, http.StatusUnprocessableEntity, err.Error())
 			return
 		}
+		if err := s.keepPendingVersions(orgID, profileID); err != nil {
+			ReplyError(w, http.StatusInternalServerError, "failed to save dependency profile")
+			return
+		}
 		if err := s.store.SaveDependencyProfile(&updated); err != nil {
 			ReplyError(w, http.StatusInternalServerError, "failed to save dependency profile")
 			return
 		}
+		s.activateVersionsOAuth(orgID, profileID)
 		ReplyJSON(w, http.StatusOK, profileResponse(&updated, profile, ""))
 	}
 }
@@ -1048,8 +1052,10 @@ type AddDependencyImplementationRequest struct {
 // from a trusted publisher whatever the app trust mode (an implementation
 // runs code in every agent bound to it), and stores the implementation for
 // the organization. A version already stored with other content is refused:
-// profiles pin versions. Profiles then use it explicitly; nothing moves to a
-// new version on its own.
+// profiles pin versions. A profile's saved version moves only when the admin
+// moves it; the new version can be bound for a chat whose lock the saved
+// version doesn't fit once it passes the checks for new versions
+// (implementation-version-per-launch.md, "New versions"), which start here.
 func (s *Server) handleAddDependencyImplementation() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		orgID, ok := s.dependencyOrg(w, r)
@@ -1065,8 +1071,9 @@ func (s *Server) handleAddDependencyImplementation() http.HandlerFunc {
 			ReplyError(w, status, err.Error())
 			return
 		}
-		// A new version may not drop an effect an older one declares
-		// (effect-consent.md, "Effects across versions").
+		// A version, older or newer, may not declare effects beyond the
+		// newest stored version's (effect-consent.md, "Effects across
+		// versions"; implementation-version-per-launch.md).
 		if impl, err := dependencies.FromRecord(row); err == nil {
 			var dropped *dependencies.EffectDropError
 			if err := dependencies.CheckEffectsKept(s.store, orgID, impl); errors.As(err, &dropped) {
@@ -1090,6 +1097,7 @@ func (s *Server) handleAddDependencyImplementation() http.HandlerFunc {
 			ReplyError(w, http.StatusInternalServerError, "failed to read the stored implementations")
 			return
 		}
+		s.startVersionChecks(orgID)
 		resp, err := implementationResponse(row, catalog, s.Deployment())
 		if err != nil {
 			ReplyError(w, http.StatusInternalServerError, err.Error())

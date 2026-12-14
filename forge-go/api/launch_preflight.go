@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"sort"
 	"strings"
@@ -15,6 +16,7 @@ import (
 	"github.com/rustic-ai/forge/forge-go/dependencies"
 	"github.com/rustic-ai/forge/forge-go/guild"
 	"github.com/rustic-ai/forge/forge-go/guild/store"
+	"github.com/rustic-ai/forge/forge-go/launchevents"
 	"github.com/rustic-ai/forge/forge-go/oauth"
 	"github.com/rustic-ai/forge/forge-go/protocol"
 )
@@ -81,6 +83,24 @@ type LaunchDependencyNeed struct {
 	// Reasons say why bindings that exist for the key don't satisfy it (the
 	// profile provides another type or lacks a capability).
 	Reasons []string `json:"reasons,omitempty"`
+	// NoFittingVersion is present when the need is unbound because its
+	// profile has no stored version that fits the agent's lock.
+	NoFittingVersion *LaunchNoFittingVersion `json:"no_fitting_version,omitempty"`
+}
+
+// LaunchNoFittingVersion says which profile has no stored version that fits
+// an app version's lock (implementation-version-per-launch.md, "No version
+// fits").
+type LaunchNoFittingVersion struct {
+	ProfileID string `json:"profile_id"`
+	// ProfileName is the profile's display name, else its id.
+	ProfileName        string   `json:"profile_name"`
+	ImplementationID   string   `json:"implementation_id"`
+	SavedVersion       string   `json:"saved_version"`
+	VersionsConsidered []string `json:"versions_considered"`
+	// AppID and AppVersion are the app version whose lock no version fits.
+	AppID      string `json:"app_id"`
+	AppVersion string `json:"app_version"`
 }
 
 type LaunchPreflightResponse struct {
@@ -151,7 +171,9 @@ func (s *Server) evaluateRequirements(spec *protocol.GuildSpec, dependencyProfil
 	for id, profile := range depCatalog.Profiles {
 		profiles[id] = configuredFromProfile(profile)
 	}
-	resolved, err := resolveGuildCredentialRequirements(spec, withBound, reg, profiles, orgID)
+	// Each agent's profiles bring the credentials of the version it is bound
+	// at (implementation-version-per-launch.md).
+	resolved, err := resolveGuildCredentialRequirementsAt(spec, withBound, reg, profiles, guild.AgentProfileVersions(depCatalog, spec, plan), depCatalog, orgID)
 	if err != nil {
 		return blockOnEffects(err)
 	}
@@ -192,6 +214,14 @@ func boundProfiles(plan *dependencies.Resolution) []string {
 // organization's profiles caused it (a dependency cycle, a launch choice
 // for a shared need, an untyped need), else 500.
 func replyRequirementsError(w http.ResponseWriter, err error) {
+	if guild.IsLockUnreadable(err) {
+		// A lock this server can't read fails as a misconfiguration
+		// (forge_misconfigured), never with another version.
+		slog.Error("a launch's lock can't be read where its needs are resolved", "reason", launchevents.ReasonInternalError,
+			"cause", launchevents.CauseForgeMisconfigured, "error", err)
+		ReplyError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
 	if dependencies.IsSpecError(err) {
 		ReplyError(w, http.StatusUnprocessableEntity, err.Error())
 		return
@@ -223,6 +253,13 @@ func addDependencyRequirements(response *LaunchPreflightResponse, plan *dependen
 		}
 		if app != nil {
 			dependency.AppID = app.ID
+		}
+		if missing := unbound.NoFittingVersion; missing != nil {
+			dependency.NoFittingVersion = &LaunchNoFittingVersion{
+				ProfileID: missing.ProfileID, ProfileName: missing.ProfileName, ImplementationID: missing.ImplementationID,
+				SavedVersion: missing.SavedVersion, VersionsConsidered: append([]string{}, missing.VersionsConsidered...),
+				AppID: missing.AppID, AppVersion: missing.AppVersion,
+			}
 		}
 		sources := make([]CredentialRequirementSource, 0, len(unbound.AgentIDs))
 		for i, id := range unbound.AgentIDs {

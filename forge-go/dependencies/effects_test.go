@@ -93,6 +93,40 @@ func TestNewVersionMayNotDropAnEffect(t *testing.T) {
 	}
 }
 
+func TestAVersionMayNotGoBeyondTheNewestsEffectsInEitherOrder(t *testing.T) {
+	db := newTestStore(t)
+	saveImplementation(t, db, Implementation{ID: "com.example.browser", Version: "1.3.0", ClassName: "b.Resolver", ProvidedType: "t.Search",
+		Effects: []registry.Effect{testProfileEffect}})
+	// An older version stored after the newest may not declare more.
+	older := &Implementation{ID: "com.example.browser", Version: "1.1.3", ClassName: "b.Resolver", ProvidedType: "t.Search",
+		Effects: []registry.Effect{testWindowEffect, testProfileEffect}}
+	var drop *EffectDropError
+	if err := CheckEffectsKept(db, "org-1", older); !errors.As(err, &drop) || drop.Version != "1.3.0" || drop.OlderVersion != "1.1.3" ||
+		drop.Effects[0] != registry.EffectOpensWindow {
+		t.Fatalf("an older version beyond the newest's effects was accepted: %v", err)
+	}
+	// Conditions count: the newest's effect must apply wherever and
+	// whenever the other's does.
+	narrowed := testProfileEffect
+	narrowed.Where = registry.EffectWhereDesktop
+	newer := &Implementation{ID: "com.example.browser", Version: "1.4.0", ClassName: "b.Resolver", ProvidedType: "t.Search",
+		Effects: []registry.Effect{narrowed}}
+	if err := CheckEffectsKept(db, "org-1", newer); !errors.As(err, &drop) || drop.Effects[0] != registry.EffectBrowserProfile {
+		t.Fatalf("a newer version applying its effect in fewer places was accepted: %v", err)
+	}
+	when := testProfileEffect
+	when.When = map[string]interface{}{"persist": true}
+	newer.Effects = []registry.Effect{when}
+	if err := CheckEffectsKept(db, "org-1", newer); !errors.As(err, &drop) {
+		t.Fatalf("a newer version applying its effect under narrower conditions was accepted: %v", err)
+	}
+	// An older one under narrower conditions than the newest's is covered.
+	older.Effects = []registry.Effect{when}
+	if err := CheckEffectsKept(db, "org-1", older); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestSyncBuiltinsSkipsAVersionDroppingAnEffect(t *testing.T) {
 	db := newTestStore(t)
 	dir := t.TempDir()

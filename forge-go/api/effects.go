@@ -175,10 +175,10 @@ func profileKeysOf(plan *dependencies.Resolution) map[string][]string {
 // guildEffects evaluates a guild's effects and the agreements that can cover
 // them. Every failure is an EffectCheckError.
 func guildEffects(db store.Store, reg *registry.Registry, deployment Deployment, catalog *dependencies.Catalog, spec *protocol.GuildSpec,
-	agentProfiles map[string][]string, agentIDs []string, orgID string, ectx effectContext) ([]guild.GuildEffect, []store.DependencyEffectAgreement, error) {
+	agentProfiles map[string][]string, agentVersions map[string]map[string]string, agentIDs []string, orgID string, ectx effectContext) ([]guild.GuildEffect, []store.DependencyEffectAgreement, error) {
 	readers := &effectReaders{db: db, cache: map[string]*store.AppAgentEntry{}}
 	effects, err := guild.EffectsOf(guild.EffectsInput{
-		Spec: spec, Catalog: catalog, AgentProfiles: agentProfiles, AgentIDs: agentIDs, Registry: reg,
+		Spec: spec, Catalog: catalog, AgentProfiles: agentProfiles, AgentVersions: agentVersions, AgentIDs: agentIDs, Registry: reg,
 		Deployment: string(deployment), AppFor: ectx.appFor, AgentEntry: readers.entry, PropsSchema: readers.propsSchema,
 	})
 	if err != nil {
@@ -430,7 +430,7 @@ func effectRequirementsWith(db store.Store, reg *registry.Registry, deployment D
 			}
 		}
 	}
-	effects, agreements, err := guildEffects(db, reg, deployment, catalog, spec, agentProfiles, agentIDs, orgID, ectx)
+	effects, agreements, err := guildEffects(db, reg, deployment, catalog, spec, agentProfiles, guild.AgentProfileVersions(catalog, spec, plan), agentIDs, orgID, ectx)
 	if err != nil {
 		return nil, err
 	}

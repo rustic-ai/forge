@@ -175,6 +175,9 @@ func (s *Server) WithSecureStores(provider *secrets.CachedProvider) error {
 			return err
 		}
 	}
+	// The other versions a profile may be bound to bring their own
+	// (implementation-version-per-launch.md).
+	s.activateAllVersionsOAuth()
 	s.credentialRegistry = credentialRegistry
 	keychain.SetOAuthManager(s.oauthManager)
 	secretStore := secrets.NewKeychainSecretStore()
@@ -189,11 +192,11 @@ func (s *Server) WithSecureStores(provider *secrets.CachedProvider) error {
 // ResolveAgentCredentialRequirements recomputes the exact Forge-owned
 // credential declaration for one persisted agent. The result is carried only
 // in the internal spawn envelope and is never written into AgentSpec.
-func (s *Server) ResolveAgentCredentialRequirements(agent *protocol.AgentSpec, dependencyProfiles []string, orgID string) (protocol.CredentialRequirements, error) {
+func (s *Server) ResolveAgentCredentialRequirements(agent *protocol.AgentSpec, guildMap map[string]protocol.DependencySpec, dependencyProfiles []string, orgID string) (protocol.CredentialRequirements, error) {
 	if s.credentialRegistry == nil {
 		return protocol.CredentialRequirements{}, fmt.Errorf("credential registry is not configured")
 	}
-	return ResolveAgentCredentialRequirements(agent, dependencyProfiles, s.credentialRegistry, s.store, orgID)
+	return ResolveAgentCredentialRequirements(agent, guildMap, dependencyProfiles, s.credentialRegistry, s.store, orgID)
 }
 
 // activateProfileOAuth lets the OAuth manager request the scopes a
@@ -272,6 +275,7 @@ func (s *Server) Start(ctx context.Context) error {
 	if s.store != nil {
 		s.StartAppUpgradeRecovery(ctx)
 		s.StartAppStoreRefresh(ctx)
+		s.StartImplementationVersionChecks(ctx)
 	}
 	s.StartLogStoreSweep(ctx)
 

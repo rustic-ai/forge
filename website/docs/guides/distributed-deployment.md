@@ -158,6 +158,15 @@ A Forge without its built-in node is **hosted** for effects, whatever its identi
 
 Effects are a field of Forge 0.11.0: an app or implementation that declares them requires `forge >= 0.11.0`, and an older replica leaves such an implementation version out of its catalog. Upgrade every replica before publishing them.
 
+### Implementation versions and releases
+
+Each launch is bound to the stored version of a profile's implementation that fits its agents' locks (see [Dependency profiles and implementation versions](../reference/http-api.md#dependency-profiles-and-implementation-versions)), and the stored guild records it in `implementation_version`. On hosted Forge:
+
+- **Keep every released implementation version.** A chat of an older app version may be bound to an older implementation version; removing it leaves that app version with no version that fits.
+- **Upgrade the servers together, never rolling.** A replica from before this release neither chooses versions nor writes `implementation_version`; a replica from this release reads a stored spec without it as its profile's saved version.
+- **Release in order.** Upgrade the servers, then add the new implementation versions alongside the old ones, then update the apps. Installing an app runs no fit check, so an app version installed before the implementation version it fits is stored shows a dependency requirement with no fitting version at launch until that version is stored and has passed its checks.
+- **Where versions are checked.** The leader runs the checks for new versions; any replica answers a profile or binding change with its fit check. Every replica and node reads locks from the shared apps folder, and a lock it can't read fails the launch with the cause `forge_misconfigured`.
+
 ## Declaring node capacity
 
 Capacity flags tell the scheduler what a node can hold, and the scheduler will never place more work on a node than its declared capacity allows:

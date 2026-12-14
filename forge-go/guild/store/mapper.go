@@ -133,10 +133,14 @@ func FromGuildSpec(spec *protocol.GuildSpec, organizationID, createdBy string) *
 
 	deps := make(JSONB)
 	for k, v := range spec.DependencyMap {
-		deps[k] = map[string]interface{}{
+		entry := map[string]interface{}{
 			"class_name": v.ClassName,
 			"properties": v.Properties,
 		}
+		if v.ImplementationVersion != "" {
+			entry["implementation_version"] = v.ImplementationVersion
+		}
+		deps[k] = entry
 	}
 	model.DependencyMap = deps
 
@@ -186,6 +190,7 @@ func ToGuildSpec(model *GuildModel) *protocol.GuildSpec {
 				if props, _ := vm["properties"].(map[string]interface{}); props != nil {
 					ds.Properties = props
 				}
+				ds.ImplementationVersion, _ = vm["implementation_version"].(string)
 				spec.DependencyMap[k] = ds
 			}
 		}
@@ -239,11 +244,15 @@ func FromAgentSpec(spec *protocol.AgentSpec, guildID string) *AgentModel {
 
 	agentDeps := make(JSONB)
 	for k, v := range spec.DependencyMap {
-		agentDeps[k] = map[string]interface{}{
+		entry := map[string]interface{}{
 			"class_name":    v.ClassName,
 			"provided_type": v.ProvidedType,
 			"properties":    v.Properties,
 		}
+		if v.ImplementationVersion != "" {
+			entry["implementation_version"] = v.ImplementationVersion
+		}
+		agentDeps[k] = entry
 	}
 	m.DependencyMap = agentDeps
 
@@ -302,6 +311,7 @@ func ToAgentSpec(model *AgentModel) *protocol.AgentSpec {
 				if props, ok := vm["properties"].(map[string]interface{}); ok {
 					ds.Properties = props
 				}
+				ds.ImplementationVersion, _ = vm["implementation_version"].(string)
 				spec.DependencyMap[k] = ds
 			}
 		}

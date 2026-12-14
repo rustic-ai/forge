@@ -38,6 +38,11 @@ type DependencySpec struct {
 	ClassName    string                 `json:"class_name" yaml:"class_name"`
 	ProvidedType string                 `json:"provided_type,omitempty" yaml:"provided_type,omitempty"`
 	Properties   map[string]interface{} `json:"properties,omitempty" yaml:"properties,omitempty"`
+	// ImplementationVersion is the version of its profile's implementation a
+	// binding Forge made is bound to (implementation-version-per-launch.md,
+	// "Recording the version"). A stored spec without it is read as its
+	// profile's saved version; readers that don't know it ignore it.
+	ImplementationVersion string `json:"implementation_version,omitempty" yaml:"implementation_version,omitempty"`
 }
 
 func NewDependencySpec(className string) DependencySpec {
@@ -52,6 +57,7 @@ func NewDependencySpec(className string) DependencySpec {
 func (d *DependencySpec) Normalize() {
 	d.ClassName = strings.TrimSpace(d.ClassName)
 	d.ProvidedType = strings.TrimSpace(d.ProvidedType)
+	d.ImplementationVersion = strings.TrimSpace(d.ImplementationVersion)
 	if d.Properties == nil {
 		d.Properties = map[string]interface{}{}
 	}

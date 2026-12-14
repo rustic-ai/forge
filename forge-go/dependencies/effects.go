@@ -3,6 +3,7 @@ package dependencies
 import (
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"sort"
 	"strings"
 
@@ -107,19 +108,61 @@ func (c *Catalog) Version(id, ver string) *Implementation {
 	return c.Implementations[implementationKey(id, ver)]
 }
 
-// DroppedEffects lists the effect ids older declares that impl doesn't.
+// DroppedEffects lists the effect ids older declares that impl doesn't
+// cover: declares with the same id, applying wherever and whenever the older
+// one does (EffectsBeyond).
 func DroppedEffects(older []registry.Effect, impl *Implementation) []string {
-	have := map[string]bool{}
-	for _, effect := range impl.Effects {
-		have[effect.ID] = true
-	}
-	var dropped []string
-	for _, id := range registry.EffectIDs(older) {
-		if !have[id] {
-			dropped = append(dropped, id)
+	return EffectsBeyond(older, impl.Effects)
+}
+
+// EffectsBeyond lists the ids of the effects in effects that newest doesn't
+// cover. An effect is covered by one of newest's with the same id that
+// applies under every condition it does: everywhere, or in the same
+// deployment, and with conditions (when) that are a subset of its own.
+func EffectsBeyond(effects, newest []registry.Effect) []string {
+	var beyond []string
+	for _, effect := range effects {
+		covered := false
+		for _, candidate := range newest {
+			if candidate.ID == effect.ID && (candidate.Where == "" || candidate.Where == effect.Where) && whenWithin(candidate.When, effect.When) {
+				covered = true
+				break
+			}
+		}
+		if !covered && !containsString(beyond, effect.ID) {
+			beyond = append(beyond, effect.ID)
 		}
 	}
-	return dropped
+	sort.Strings(beyond)
+	return beyond
+}
+
+// whenWithin reports whether every condition in narrow is one of wide's: an
+// effect with narrow applies whenever one with wide does.
+func whenWithin(narrow, wide map[string]interface{}) bool {
+	for key, value := range narrow {
+		other, ok := wide[key]
+		if !ok || !reflect.DeepEqual(normalizeWhen(value), normalizeWhen(other)) {
+			return false
+		}
+	}
+	return true
+}
+
+// normalizeWhen makes a when value comparable whether it came from YAML or
+// JSON: numbers as float64.
+func normalizeWhen(value interface{}) interface{} {
+	switch v := value.(type) {
+	case int:
+		return float64(v)
+	case int64:
+		return float64(v)
+	case float32:
+		return float64(v)
+	case uint64:
+		return float64(v)
+	}
+	return value
 }
 
 // EffectDropError refuses a new implementation version that lacks an effect
@@ -135,18 +178,27 @@ func (e *EffectDropError) Error() string {
 }
 
 // CheckEffectsKept refuses impl, a version about to be stored for orgID ("" for
-// a built-in), when it lacks an effect id an older stored version of the same
-// id declares (one the organization sees: its own and the built-in ones). A
-// stored row whose effects can't be decoded is skipped: the evaluator fails
-// closed on it anyway.
+// a built-in), when its effects, or the conditions under which they apply, go
+// beyond those of the newest stored version of the same id that the
+// organization sees (its own and the built-in ones), in either order
+// (implementation-version-per-launch.md, "Effects and consent"): a newer
+// version must cover every older one's effects, and an older one may not
+// declare what the newest doesn't. A stored row whose effects can't be
+// decoded is skipped: the evaluator fails closed on it anyway.
 func CheckEffectsKept(db store.DependencyStore, orgID string, impl *Implementation) error {
 	rows, err := db.ListOrgDependencyImplementations(orgID, "")
 	if err != nil {
 		return fmt.Errorf("read implementation %s: %w", impl.ID, err)
 	}
+	type stored struct {
+		version string
+		effects []registry.Effect
+	}
+	var others []stored
+	var newest *stored
 	for i := range rows {
 		row := &rows[i]
-		if row.ID != impl.ID || version.CompareVersions(row.Version, impl.Version) >= 0 {
+		if row.ID != impl.ID || version.CompareVersions(row.Version, impl.Version) == 0 {
 			continue
 		}
 		var effects []registry.Effect
@@ -155,8 +207,26 @@ func CheckEffectsKept(db store.DependencyStore, orgID string, impl *Implementati
 				continue
 			}
 		}
-		if dropped := DroppedEffects(effects, impl); len(dropped) > 0 {
-			return &EffectDropError{ID: impl.ID, Version: impl.Version, OlderVersion: row.Version, Effects: dropped}
+		others = append(others, stored{version: row.Version, effects: effects})
+	}
+	for i := range others {
+		if version.CompareVersions(others[i].version, impl.Version) > 0 &&
+			(newest == nil || version.CompareVersions(others[i].version, newest.version) > 0) {
+			newest = &others[i]
+		}
+	}
+	if newest != nil {
+		// impl is older than a stored version: it may declare nothing the
+		// newest doesn't.
+		if beyond := EffectsBeyond(impl.Effects, newest.effects); len(beyond) > 0 {
+			return &EffectDropError{ID: impl.ID, Version: newest.version, OlderVersion: impl.Version, Effects: beyond}
+		}
+		return nil
+	}
+	sort.Slice(others, func(i, j int) bool { return version.CompareVersions(others[i].version, others[j].version) < 0 })
+	for _, older := range others {
+		if dropped := EffectsBeyond(older.effects, impl.Effects); len(dropped) > 0 {
+			return &EffectDropError{ID: impl.ID, Version: impl.Version, OlderVersion: older.version, Effects: dropped}
 		}
 	}
 	return nil

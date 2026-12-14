@@ -1768,6 +1768,10 @@ export interface LaunchDependencyNeed {
      * Why bindings that exist for the key don\'t satisfy it.
      */
     'reasons'?: Array<string>;
+    /**
+     * Present when the need is unbound because its profile has no stored version that fits the agent\'s lock.
+     */
+    'no_fitting_version'?: LaunchNoFittingVersion;
 }
 /**
  * The effect of an effect requirement: what an agent or a dependency implementation does outside the chat window, who declares it and who uses it.
@@ -1873,6 +1877,30 @@ export interface LaunchGuildReq {
     'org_id': string;
     'spec': GuildSpec;
     'user_id': string;
+}
+/**
+ * A profile none of whose stored implementation versions fits an app version\'s lock.
+ */
+export interface LaunchNoFittingVersion {
+    'profile_id': string;
+    /**
+     * The profile\'s display name, else its id.
+     */
+    'profile_name': string;
+    'implementation_id': string;
+    /**
+     * The implementation version the profile names.
+     */
+    'saved_version': string;
+    /**
+     * Every stored version of the implementation, oldest first.
+     */
+    'versions_considered': Array<string>;
+    'app_id': string;
+    /**
+     * The app version whose lock no version fits.
+     */
+    'app_version': string;
 }
 export interface LaunchOAuthActionRequest {
     'clientId'?: string;

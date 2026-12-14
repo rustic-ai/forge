@@ -9,6 +9,7 @@ import (
 	"github.com/rustic-ai/forge/forge-go/dependencies"
 	"github.com/rustic-ai/forge/forge-go/protocol"
 	"github.com/rustic-ai/forge/forge-go/registry"
+	"github.com/rustic-ai/forge/forge-go/version"
 )
 
 // RunBinding is a need bound for one local run, and what was chosen for it.
@@ -153,7 +154,7 @@ func fit(need registry.Need, impl *dependencies.Implementation) (runChoice, bool
 
 func chooseImplementation(need registry.Need, impls []*dependencies.Implementation, preferred string) (runChoice, error) {
 	var fits []runChoice
-	for _, impl := range impls {
+	for _, impl := range newestVersions(impls) {
 		if choice, ok := fit(need, impl); ok {
 			fits = append(fits, choice)
 		}
@@ -175,6 +176,29 @@ func chooseImplementation(need registry.Need, impls []*dependencies.Implementati
 		ids = append(ids, choice.impl.ID)
 	}
 	return runChoice{}, fmt.Errorf("need %q (%s) fits several implementations (%s) and none is preferred; bind it before the run", need.Key, need.Type, strings.Join(ids, ", "))
+}
+
+// newestVersions keeps each implementation id's newest version: a folder
+// may hold several versions of one implementation, and a profile made for a
+// run names the newest. The server then binds each agent to the version that
+// fits its lock, as for any launch.
+func newestVersions(impls []*dependencies.Implementation) []*dependencies.Implementation {
+	newest := map[string]*dependencies.Implementation{}
+	var order []string
+	for _, impl := range impls {
+		current, seen := newest[impl.ID]
+		if !seen {
+			order = append(order, impl.ID)
+		}
+		if !seen || version.CompareVersions(impl.Version, current.Version) > 0 {
+			newest[impl.ID] = impl
+		}
+	}
+	out := make([]*dependencies.Implementation, 0, len(order))
+	for _, id := range order {
+		out = append(out, newest[id])
+	}
+	return out
 }
 
 // bindNeedsForRun binds every need of spec that the run's organization

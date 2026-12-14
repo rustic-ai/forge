@@ -6170,6 +6170,54 @@
               "type": "string"
             },
             "description": "Why bindings that exist for the key don't satisfy it."
+          },
+          "no_fitting_version": {
+            "$ref": "#/components/schemas/LaunchNoFittingVersion",
+            "description": "Present when the need is unbound because its profile has no stored version that fits the agent's lock."
+          }
+        }
+      },
+      "LaunchNoFittingVersion": {
+        "type": "object",
+        "title": "LaunchNoFittingVersion",
+        "description": "A profile none of whose stored implementation versions fits an app version's lock.",
+        "required": [
+          "profile_id",
+          "profile_name",
+          "implementation_id",
+          "saved_version",
+          "versions_considered",
+          "app_id",
+          "app_version"
+        ],
+        "properties": {
+          "profile_id": {
+            "type": "string"
+          },
+          "profile_name": {
+            "type": "string",
+            "description": "The profile's display name, else its id."
+          },
+          "implementation_id": {
+            "type": "string"
+          },
+          "saved_version": {
+            "type": "string",
+            "description": "The implementation version the profile names."
+          },
+          "versions_considered": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Every stored version of the implementation, oldest first."
+          },
+          "app_id": {
+            "type": "string"
+          },
+          "app_version": {
+            "type": "string",
+            "description": "The app version whose lock no version fits."
           }
         }
       },

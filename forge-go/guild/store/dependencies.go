@@ -129,6 +129,37 @@ func (DependencyProfile) TableName() string {
 	return "dependency_profile"
 }
 
+// DependencyVersionCheck records the checks a version of a profile's
+// implementation stored after the profile was saved got before it may be
+// chosen for the profile (implementation-version-per-launch.md, "New
+// versions"): the fit check for the installed app versions it would serve,
+// and the credential check. A version that failed them stays stored and is
+// not chosen; one with no record yet is not chosen either.
+type DependencyVersionCheck struct {
+	OrgID                 string `gorm:"primaryKey" json:"org_id"`
+	ProfileID             string `gorm:"primaryKey" json:"profile_id"`
+	ImplementationID      string `gorm:"primaryKey" json:"implementation_id"`
+	ImplementationVersion string `gorm:"primaryKey" json:"implementation_version"`
+	// State is VersionCheckPending, VersionCheckPassed or VersionCheckFailed.
+	State string `json:"state"`
+	// Problem says why a version failed.
+	Problem   string    `json:"problem,omitempty"`
+	CheckedAt time.Time `json:"checked_at"`
+}
+
+// Version check states. A pending version is one a profile save found
+// stored after the profile's previous save and not yet checked: the save
+// doesn't make it usable.
+const (
+	VersionCheckPending = "pending"
+	VersionCheckPassed  = "passed"
+	VersionCheckFailed  = "failed"
+)
+
+func (DependencyVersionCheck) TableName() string {
+	return "dependency_version_check"
+}
+
 // Binding levels: where a binding is set and stored.
 const (
 	BindingLevelOrg = "org"
@@ -236,6 +267,12 @@ type DependencyStore interface {
 	// CountProfileChats counts, per profile id, the organization's chats
 	// that use it, in one query.
 	CountProfileChats(orgID string) (map[string]int, error)
+
+	// SaveDependencyVersionCheck records a version check, replacing an
+	// earlier one of the same profile and version.
+	SaveDependencyVersionCheck(check *DependencyVersionCheck) error
+	// ListDependencyVersionChecks lists an organization's version checks.
+	ListDependencyVersionChecks(orgID string) ([]DependencyVersionCheck, error)
 
 	SaveDependencyBinding(binding *DependencyBinding) error
 	ListDependencyBindings(orgID string) ([]DependencyBinding, error)
@@ -387,6 +424,19 @@ func (s *gormStore) SaveDependencyProfile(profile *DependencyProfile) error {
 	}
 	profile.UpdatedAt = now
 	return upsert(s.db, profile, "org_id", "id")
+}
+
+func (s *gormStore) SaveDependencyVersionCheck(check *DependencyVersionCheck) error {
+	if check.CheckedAt.IsZero() {
+		check.CheckedAt = time.Now().UTC()
+	}
+	return upsert(s.db, check, "org_id", "profile_id", "implementation_id", "implementation_version")
+}
+
+func (s *gormStore) ListDependencyVersionChecks(orgID string) ([]DependencyVersionCheck, error) {
+	var checks []DependencyVersionCheck
+	err := s.db.Where("org_id = ?", orgID).Order("profile_id ASC, implementation_id ASC, implementation_version ASC").Find(&checks).Error
+	return checks, err
 }
 
 func (s *gormStore) GetDependencyProfile(orgID, id string) (*DependencyProfile, error) {

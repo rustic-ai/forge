@@ -30,6 +30,10 @@ func (s *Server) prepareAddedAgent(guildModel *store.GuildModel, agent *protocol
 	}
 	guildSpec := store.ToGuildSpec(guildModel)
 	plan, err := guild.AgentBindingPlan(agent, guildSpec, s.store, guildModel.OrganizationID, launchProfiles)
+	if guild.IsLockUnreadable(err) {
+		// A misconfiguration (forge_misconfigured), never another version.
+		return nil, http.StatusInternalServerError, err
+	}
 	if err != nil {
 		return nil, http.StatusUnprocessableEntity, err
 	}

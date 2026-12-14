@@ -111,11 +111,53 @@ Permissions are read per request from the shared database (the guild's `created_
 
 A route whose path names a user (the history, the canonical sockets) also refuses with `403` a user other than the caller. The creator is never removed from the members (`409`). In local identity mode the local user is the creator of every guild. Routes the manager agent and Forge's own components call (`/manager/…`, `/internal/…`) are outside the check. A request the guild's manager receives as a chat message (stop, add or remove an agent) is the guild's own to handle; the table governs Forge's routes.
 
+## Dependency profiles and implementation versions
+
+An organization binds each dependency an app's agents need to a **profile**: an implementation (a resolver class and its package) with the organization's properties, at one version of the implementation, its **saved version**. An organization keeps every version of an implementation it has stored. Moving a profile to another version is the admin's explicit step (`PUT /catalog/dependency-profiles/{id}/implementation`).
+
+**The version each launch gets.** An agent whose app version locks its environment gets, for each need its bindings serve, a version of the profile's implementation that fits its lock (`dependencies/versions.go`):
+
+1. the saved version, if it fits;
+2. else the newest stored version that fits;
+3. else none: the need is unbound (below).
+
+The whole profile is built from the chosen version: class, provided type, capabilities, its resolver's own needs and their keys, credential requirements and package. The profile's own fields (id, name, properties, aliases, capabilities) are kept. Credentials, the resolver's own needs and effects then use that version.
+
+A version **fits** an agent when its package names a distribution the lock pins, at the same version (names compared PEP 503 normalised, versions as PEP 440 exact versions, extras not compared; a pin that isn't one exact `==` version, or a package the lock pins twice, doesn't fit); when it provides the type and capabilities the need asks for; when the profile's properties validate against its `properties_schema`; when its resolver's own needs resolve against the same lock, at every depth; and when it is usable: this Forge can read it, and it has passed the checks for new versions (below). An implementation whose package the lock doesn't pin, or that has no package (a platform resolver), fits only at the saved version, installed constrained by the lock as before. Each stored row is matched on its own package. A fit is a prediction from the lock: a conflict through extras or other transitive packages shows only when the environment is built, and a build that fails is final, with no retry at another version.
+
+An agent **without a lock** gets the saved version: one with no `forge_lock`, one whose lock an agent override dropped, and one not run by `uvx`.
+
+**One version for a shared need.** Two agents with different locks may get different versions of one profile, each installing its own package. A need used at guild or organization scope is bound once for the chat, at the one version that fits every agent sharing it, else none.
+
+**Where the lock is read.** Preflight, launch, a chat update, a manager-added agent, effects and consent, and the fit check read each locked agent's lock from the apps folder (`FORGE_APPS_DIR`), checked against the installed package's hash, before its needs are resolved. A lock that can't be read (missing, or not matching its hash) fails as a misconfiguration (cause `forge_misconfigured`, with the message "This machine has no copy of …" or "This machine's copy of … doesn't match the installed one"; preflight answers `500` with it). Forge never falls back to the saved version for it.
+
+**Recording the version.** Each dependency spec Forge binds carries `implementation_version`, the version it was bound to, in the agent's or the guild's stored `dependency_map`. Relaunch, re-placement, the spawn intake's credential check and the logs read it, so a chat keeps its version when a new version is stored or the profile moves; a chat update chooses again against the new version's locks. A stored spec without it is read as its profile's saved version. A client that doesn't know the field ignores it.
+
+**No version fits.** The need is unbound, and preflight returns it as a `dependency` requirement whose `dependency.reasons` names the profile, the app version and the versions considered, and whose `dependency.no_fitting_version` says the same as fields:
+
+```json
+"no_fitting_version": {
+  "profile_id": "search",
+  "profile_name": "Browser Search",
+  "implementation_id": "ai.rustic.browser-search",
+  "saved_version": "1.1.3",
+  "versions_considered": ["1.1.3", "1.3.0"],
+  "app_id": "ai.rustic.scout",
+  "app_version": "6.1.0"
+}
+```
+
+`profile_name` is the profile's display name, else its id; `versions_considered` lists every stored version of the implementation, oldest first, those this Forge can't read included.
+
+**New versions.** A version stored after a profile was saved is chosen for it only once it has passed the checks a profile move gets: the fit check for every installed app version it would serve, and the credential check (its OAuth requirements against the provider catalog). The server that leads runs them when a version is added (`POST /catalog/dependency-implementations`) and every minute for versions still waiting, and records the result per profile and version (`dependency_version_check`: `passed`, `failed` with the problem, or `pending`). A version that fails stays stored and is not chosen; the admin can still move the profile to it. A check that runs out of time records nothing and runs again. Saving a profile doesn't make a version still waiting usable unchecked. A chat whose lock the saved version fits never gets another version.
+
+**The fit check.** Saving or moving a profile, and saving a binding, resolve every installed app version the change affects against each locked agent's lock, as a launch would, and build the environments the change adds. A change some app version fits only through another stored version is accepted. One that leaves an app version with no fitting version, or whose packages don't build against a lock, is refused with `409`, `detail` "profile "…"'s packages don't fit the locked packages of …" and the `conflicts` per lock.
+
 ## Effects and agreements
 
 Some agents do things outside the chat window: open a Chrome window on the user's computer, or keep a browser profile with cookies between chats. Whoever causes it declares it, as an **effect**: a dependency implementation in its entry's `effects`, an agent class in `rustic_effects` (written on its registry entry at `forge app pack`), and, for app-packaged classes whose installed packages predate `rustic_effects`, Forge's platform registry under `class_effects`. Forge refuses to start an agent with an effect its guild's owner hasn't agreed to (`api/effects.go`).
 
-**Which effects a launch has.** The guild's dependency map (once per guild), each agent's dependency map and bound profiles, and each agent's class. A resolver's effects are its implementation id's **newest** declaration this Forge can read, whatever version a profile pins; a profile's properties, with its pinned version's schema defaults, decide `when`. A raw resolver spec that matches no profile takes every implementation with its class (a module-path alias, such as `…filesystem.filesystem.FileSystemResolver`, is the catalog's class). An effect applies where its `where` is the deployment's or empty: **desktop** is local identity mode with the built-in node; everything else, desktop Studio connected to a hosted Forge included, is **hosted**.
+**Which effects a launch has.** The guild's dependency map (once per guild), each agent's dependency map and bound profiles, and each agent's class. A resolver's effects are its implementation id's **newest** declaration this Forge can read, whatever version a profile pins or a launch is bound to; a profile's properties, with the schema defaults of the version the agent is bound to (see [Implementation versions](#dependency-profiles-and-implementation-versions)), decide `when`. A raw resolver spec that matches no profile takes every implementation with its class (a module-path alias, such as `…filesystem.filesystem.FileSystemResolver`, is the catalog's class). An effect applies where its `where` is the deployment's or empty: **desktop** is local identity mode with the built-in node; everything else, desktop Studio connected to a hosted Forge included, is **hosted**.
 
 **Who agrees.** An agreement covers one declaration (`source_kind`, `source_id`, `effect_id`, `declaration_sha256`, a hash of the effect's id, where and summary): changing the wording asks again. One with `scope: org` covers every guild of the organization; one with `scope: user` covers the guilds that user owns. The owner is the guild's creator from the database, or the caller of a new launch. Agreements live in the database every server shares.
 
@@ -239,6 +281,10 @@ A withdrawn one also has `withdrawn_by` and `withdrawn_at`.
   "…": "…"
 }
 ```
+
+### Effects across versions
+
+Storing an implementation version, older or newer, is refused (`422`) when its effects, or the conditions under which they apply, go beyond the newest stored version's. A newer version must declare every effect an older one does, applying wherever (`where`: the same deployment, or empty) and whenever (`when`: a subset of the older one's conditions) the older one does; an older version stored after a newer one may declare nothing the newest doesn't cover. Built-in versions a Forge release brings are checked the same way, and one that fails is left out with an error in the log.
 
 ### Install and update review
 

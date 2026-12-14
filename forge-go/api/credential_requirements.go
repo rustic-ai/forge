@@ -2,9 +2,12 @@ package api
 
 import (
 	"fmt"
+	"log/slog"
 	"sort"
 	"strings"
 
+	"github.com/rustic-ai/forge/forge-go/dependencies"
+	"github.com/rustic-ai/forge/forge-go/guild"
 	"github.com/rustic-ai/forge/forge-go/guild/store"
 	"github.com/rustic-ai/forge/forge-go/protocol"
 	"github.com/rustic-ai/forge/forge-go/registry"
@@ -62,10 +65,26 @@ func resolveGuildCredentialRequirements(
 	profiles map[string]configuredDependencyProfile,
 	orgID string,
 ) ([]resolvedAgentCredentialRequirements, error) {
+	return resolveGuildCredentialRequirementsAt(spec, dependencyProfiles, reg, profiles, nil, nil, orgID)
+}
+
+// resolveGuildCredentialRequirementsAt is resolveGuildCredentialRequirements
+// with each agent's profiles at the implementation versions it is bound at
+// (versions, by agent id then profile id; catalog builds them): a version's
+// credential requirements are its own (implementation-version-per-launch.md).
+func resolveGuildCredentialRequirementsAt(
+	spec *protocol.GuildSpec,
+	dependencyProfiles map[string][]string,
+	reg *registry.Registry,
+	profiles map[string]configuredDependencyProfile,
+	versions map[string]map[string]string,
+	catalog *dependencies.Catalog,
+	orgID string,
+) ([]resolvedAgentCredentialRequirements, error) {
 	resolved := make([]resolvedAgentCredentialRequirements, 0, len(spec.Agents))
 	for index := range spec.Agents {
 		agent := &spec.Agents[index]
-		agentRequirements, err := resolveAgentCredentialRequirements(agent, dependencyProfiles[agent.ID], reg, profiles, orgID)
+		agentRequirements, err := resolveAgentCredentialRequirements(agent, dependencyProfiles[agent.ID], reg, profilesAt(catalog, profiles, versions[agent.ID]), orgID)
 		if err != nil {
 			return nil, fmt.Errorf("agent %q: %w", spec.Agents[index].Name, err)
 		}
@@ -75,17 +94,64 @@ func resolveGuildCredentialRequirements(
 }
 
 // ResolveAgentCredentialRequirements resolves one agent against the supplied
-// Forge registry and dependency profile configuration.
-func ResolveAgentCredentialRequirements(agent *protocol.AgentSpec, dependencyProfiles []string, reg *registry.Registry, db store.DependencyStore, orgID string) (protocol.CredentialRequirements, error) {
-	profiles, err := newProfileSource(db, orgID).load()
-	if err != nil {
-		return protocol.CredentialRequirements{}, err
+// Forge registry and dependency profile configuration. Each profile is taken
+// at the implementation version the agent's stored bindings record, in its
+// own map or guildMap, the guild's (implementation-version-per-launch.md).
+func ResolveAgentCredentialRequirements(agent *protocol.AgentSpec, guildMap map[string]protocol.DependencySpec, dependencyProfiles []string, reg *registry.Registry, db store.DependencyStore, orgID string) (protocol.CredentialRequirements, error) {
+	profiles := map[string]configuredDependencyProfile{}
+	var versions map[string]string
+	var catalog *dependencies.Catalog
+	if db != nil && strings.TrimSpace(orgID) != "" {
+		var err error
+		if catalog, err = dependencies.LoadCatalog(db, orgID); err != nil {
+			return protocol.CredentialRequirements{}, fmt.Errorf("load dependency profiles: %w", err)
+		}
+		for id, profile := range catalog.Profiles {
+			profiles[id] = configuredFromProfile(profile)
+		}
+		versions = guild.RecordedVersions(catalog, agent.DependencyMap, guildMap)
+		for profileID, ver := range versions {
+			if ver != "" && catalog.Profiles[profileID] != nil && ver != catalog.Profiles[profileID].ImplementationVersion {
+				slog.Info("credentials read at a recorded implementation version", "agent_id", agent.ID, "profile", profileID, "implementation_version", ver)
+			}
+		}
 	}
-	resolved, err := resolveAgentCredentialRequirements(agent, dependencyProfiles, reg, profiles, orgID)
+	resolved, err := resolveAgentCredentialRequirements(agent, dependencyProfiles, reg, profilesAt(catalog, profiles, versions), orgID)
 	if err != nil {
 		return protocol.CredentialRequirements{}, err
 	}
 	return resolved.requirements(), nil
+}
+
+// profilesAt is profiles with each profile versions names at another version
+// of its implementation built at that version; a version that can't be built
+// keeps the saved one.
+func profilesAt(catalog *dependencies.Catalog, profiles map[string]configuredDependencyProfile, versions map[string]string) map[string]configuredDependencyProfile {
+	if catalog == nil || len(versions) == 0 {
+		return profiles
+	}
+	var out map[string]configuredDependencyProfile
+	for id, ver := range versions {
+		saved := catalog.Profiles[id]
+		if saved == nil || ver == "" || ver == saved.ImplementationVersion {
+			continue
+		}
+		profile := catalog.ProfileAt(id, ver)
+		if profile == nil {
+			continue
+		}
+		if out == nil {
+			out = make(map[string]configuredDependencyProfile, len(profiles))
+			for key, value := range profiles {
+				out[key] = value
+			}
+		}
+		out[id] = configuredFromProfile(profile)
+	}
+	if out == nil {
+		return profiles
+	}
+	return out
 }
 
 func validateCredentialCatalog(reg *registry.Registry, profiles map[string]configuredDependencyProfile) error {
