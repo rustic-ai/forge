@@ -21,7 +21,9 @@ type LeaseConfig struct {
 	// UVVersion is the uv this node installs packages with, for reports.
 	UVVersion    string
 	Capabilities []string
-	Capacity     Capacity
+	// LogStore is the location of the log store the node writes, without credentials.
+	LogStore string
+	Capacity Capacity
 	// ReadyProfiles returns the dependency profiles the node can run now.
 	ReadyProfiles func() []string
 	// Inventory lists every launch the node holds and every launch it refused.
@@ -155,6 +157,7 @@ func (l *Lease) record() *NodeRecord {
 	rec := &NodeRecord{
 		NodeID: l.cfg.NodeID, Incarnation: l.incarnation, Seq: l.seq, Epoch: l.epoch,
 		ForgeVersion: l.cfg.ForgeVersion, UVVersion: l.cfg.UVVersion, Capabilities: l.cfg.Capabilities, Capacity: l.cfg.Capacity,
+		LogStore: l.cfg.LogStore,
 	}
 	l.mu.Unlock()
 	if l.cfg.ReadyProfiles != nil {

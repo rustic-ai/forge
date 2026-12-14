@@ -34,7 +34,6 @@ type ControlQueueListener struct {
 	OnSpawn          func(ctx context.Context, req *protocol.SpawnRequest)
 	OnStop           func(ctx context.Context, req *protocol.StopRequest)
 	OnPrepareRuntime func(ctx context.Context, req *protocol.PrepareRuntimeRequest)
-	OnLog            func(ctx context.Context, req *protocol.LogRequest)
 
 	agents agentQueues[func()]
 }
@@ -222,16 +221,6 @@ func (l *ControlQueueListener) Start(ctx context.Context) {
 					} else {
 						telemetry.AddQueueProcessingError(l.requestQueueKey, "spawn", "json_unmarshal")
 						slog.Error("ControlQueueListener failed to parse SpawnRequest payload", "err", err)
-					}
-				}
-			case "log":
-				if l.OnLog != nil {
-					var req protocol.LogRequest
-					if err := json.Unmarshal(wrapper.Payload, &req); err != nil {
-						slog.Error("ControlQueueListener failed to parse LogRequest payload", "err", err)
-					} else if time.Now().Before(req.ExpiresAt) {
-						// Read-only: answered at once, off the agents' command order.
-						go l.OnLog(ctx, &req)
 					}
 				}
 			case "stop":

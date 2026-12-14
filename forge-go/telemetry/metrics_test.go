@@ -1,11 +1,16 @@
 package telemetry
 
 import (
+	"context"
 	"io"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
+
+	"gocloud.dev/blob"
+	"gocloud.dev/blob/fileblob"
+	"gocloud.dev/blob/memblob"
 )
 
 func TestPrometheusHandlerExportsFacadeMetrics(t *testing.T) {
@@ -71,5 +76,31 @@ func TestPrometheusHandlerExportsAuthorityCounters(t *testing.T) {
 		if !strings.Contains(string(body), name) {
 			t.Fatalf("expected metric %q in output", name)
 		}
+	}
+}
+
+// Two blob drivers in one process (a log store and a filesystem on different backends) don't break
+// the metrics endpoint: their same-named metrics would collide without scope labels.
+func TestPrometheusHandlerSurvivesTwoBlobDrivers(t *testing.T) {
+	ctx := context.Background()
+	mem := memblob.OpenBucket(nil)
+	defer func() { _ = mem.Close() }()
+	file, err := fileblob.OpenBucket(t.TempDir(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = file.Close() }()
+	for _, bucket := range []*blob.Bucket{mem, file} {
+		if err := bucket.WriteAll(ctx, "k", []byte("v"), nil); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := bucket.ReadAll(ctx, "k"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rec := httptest.NewRecorder()
+	PrometheusHandler().ServeHTTP(rec, httptest.NewRequest("GET", "/metrics", nil))
+	if rec.Code != 200 {
+		t.Fatalf("metrics answered %d: %s", rec.Code, rec.Body.String())
 	}
 }

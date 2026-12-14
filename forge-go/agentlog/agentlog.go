@@ -1,20 +1,23 @@
-// Package agentlog keeps a node's recent lines for each launch it runs, for the agent log endpoint
-// (launch-verdicts-and-agent-status.md, "Logs for one agent"): the agent's output and the node's
-// own lines about the launch, scrubbed of secrets before they are kept.
+// Package agentlog buffers a node's lines for each launch it runs until they are written to the
+// shared log store (launch-verdicts-and-agent-status.md, "Logs for one agent"): the agent's output
+// and the node's own lines about the launch, scrubbed of secrets before they are kept.
 package agentlog
 
 import (
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/rustic-ai/forge/forge-go/forgepath"
 )
 
 const (
-	// Capacity is how many lines a launch's ring keeps: the newest.
-	Capacity = 500
-	// Retention is how long a launch's ring is kept after the launch ends.
+	// Capacity is how many unwritten lines a launch's buffer keeps: the newest.
+	Capacity = 2000
+	// Retention is how long an ended launch's buffer is kept when nothing writes it.
 	Retention = time.Hour
 	// maxLine bounds one line; a longer one is cut.
 	maxLine = 8 * 1024
@@ -43,25 +46,29 @@ type Line struct {
 }
 
 type ring struct {
-	lines    []Line // oldest first, at most Capacity
-	dropped  int    // lines pushed out of the ring
+	lines    []Line // unwritten, oldest first, at most Capacity
+	lost     int    // unwritten lines pushed out of the buffer
 	secrets  []string
+	orgID    string
 	ended    time.Time
 	lastSeen time.Time
 }
 
-// Book holds every launch's ring on a node.
+// Book holds every launch's buffer on a node.
 type Book struct {
-	mu    sync.Mutex
-	rings map[Key]*ring
-	now   func() time.Time
+	mu      sync.Mutex
+	rings   map[Key]*ring
+	now     func() time.Time
+	changed chan struct{}
 }
 
 // NewBook returns an empty book.
-func NewBook() *Book { return &Book{rings: map[Key]*ring{}, now: time.Now} }
+func NewBook() *Book {
+	return &Book{rings: map[Key]*ring{}, now: time.Now, changed: make(chan struct{}, 1)}
+}
 
-// Default is the node's book: its supervisors and its control handler write to it, and the
-// handler answers log requests from it.
+// Default is the node's book: its supervisors and its control handler write to it, and its
+// shipper writes it to the log store.
 var Default = NewBook()
 
 func (b *Book) ringLocked(key Key) *ring {
@@ -78,10 +85,11 @@ func (b *Book) ringLocked(key Key) *ring {
 func (b *Book) SetSecrets(key Key, values []string) {
 	kept := make([]string, 0, len(values))
 	for _, v := range values {
-		// Lines have the launch's ids named before its secrets are removed, so a value is matched
-		// in the same form; a value that is only an id is not a secret.
-		v = nameIDs(v, key)
-		if len(v) >= minSecretLength && v != ChatIDPlaceholder && v != AgentIDPlaceholder {
+		// Lines have the launch's ids and the node's folders named before its secrets are removed,
+		// so a value is matched in the same form; a value that is only an id, or a path in the
+		// Forge home, is not a secret.
+		v = NameFolders(nameIDs(v, key))
+		if len(v) >= minSecretLength && !notSecretValue(v) {
 			kept = append(kept, v)
 		}
 	}
@@ -90,6 +98,17 @@ func (b *Book) SetSecrets(key Key, values []string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.ringLocked(key).secrets = kept
+}
+
+// SetOrganization records the organization whose chat runs the launch: its lines are written
+// under it. A launch's lines are held until it is known.
+func (b *Book) SetOrganization(key Key, orgID string) {
+	if key.LaunchID == "" || key.GuildID == "" || key.AgentID == "" || orgID == "" {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.ringLocked(key).orgID = orgID
 }
 
 // Append keeps one line of a launch, scrubbed. A launch with no id keeps nothing.
@@ -105,11 +124,11 @@ func (b *Book) Append(key Key, source, text string) {
 	now := b.now()
 	b.sweepLocked(now)
 	r := b.ringLocked(key)
-	line := Line{At: now.UTC(), Source: source, Text: Scrub(RemoveValues(nameIDs(text, key), r.secrets))}
+	line := Line{At: now.UTC(), Source: source, Text: Scrub(RemoveValues(NameFolders(nameIDs(text, key)), r.secrets))}
 	r.lines = append(r.lines, line)
 	if over := len(r.lines) - Capacity; over > 0 {
 		r.lines = append([]Line(nil), r.lines[over:]...)
-		r.dropped += over
+		r.lost += over
 	}
 	r.lastSeen = now
 }
@@ -121,55 +140,87 @@ func (b *Book) AppendText(key Key, source, text string) {
 	}
 }
 
-// End starts a launch's retention. Ending a launch twice keeps the first end.
+// End marks a launch ended: its last lines are written at once. Ending a launch twice keeps the
+// first end.
 func (b *Book) End(key Key) {
 	b.mu.Lock()
-	defer b.mu.Unlock()
 	if r, ok := b.rings[key]; ok && r.ended.IsZero() {
 		r.ended = b.now()
 	}
+	b.mu.Unlock()
+	select {
+	case b.changed <- struct{}{}:
+	default:
+	}
 }
+
+// Ended signals when a launch ends, so its last lines are written without waiting.
+func (b *Book) Ended() <-chan struct{} { return b.changed }
 
 // Writer returns a function that keeps lines of one launch from one source.
 func (b *Book) Writer(key Key, source string) func(string) {
 	return func(text string) { b.Append(key, source, text) }
 }
 
-// Result is a launch's lines as a log request returns them.
-type Result struct {
-	LaunchID string `json:"launch_id"`
-	Lines    []Line `json:"lines"`
-	// Dropped counts older lines no longer kept.
-	Dropped int  `json:"dropped,omitempty"`
-	Ended   bool `json:"ended,omitempty"`
+// Peek returns a launch's unwritten lines, oldest first.
+func (b *Book) Peek(key Key) []Line {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if r, ok := b.rings[key]; ok {
+		return append([]Line{}, r.lines...)
+	}
+	return nil
 }
 
-// Lines returns up to limit of a launch's newest lines, oldest first. Without a launch id it
-// answers for the agent's most recent launch in the book. found is false when the book holds no
-// ring for it (never run here, or past retention).
-func (b *Book) Lines(key Key, limit int) (Result, bool) {
+// Batch is a launch's lines taken to be written.
+type Batch struct {
+	Key   Key
+	OrgID string
+	Lines []Line
+	// Lost counts unwritten lines the buffer dropped before they could be written.
+	Lost int
+	// Ended is set when the launch has ended: this is its last batch.
+	Ended bool
+}
+
+// Take takes every launch's unwritten lines whose organization is known. An ended launch's buffer
+// goes with its last batch. A batch that couldn't be written is given back with Return.
+func (b *Book) Take() []Batch {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.sweepLocked(b.now())
-	if key.LaunchID == "" {
-		var latest time.Time
-		for k, r := range b.rings {
-			if k.GuildID == key.GuildID && k.AgentID == key.AgentID && r.lastSeen.After(latest) {
-				latest, key.LaunchID = r.lastSeen, k.LaunchID
-			}
+	var out []Batch
+	for key, r := range b.rings {
+		ended := !r.ended.IsZero()
+		if r.orgID == "" || (len(r.lines) == 0 && r.lost == 0 && !ended) {
+			continue
+		}
+		out = append(out, Batch{Key: key, OrgID: r.orgID, Lines: r.lines, Lost: r.lost, Ended: ended})
+		r.lines, r.lost = nil, 0
+		if ended {
+			delete(b.rings, key)
 		}
 	}
-	r, ok := b.rings[key]
-	if !ok {
-		return Result{LaunchID: key.LaunchID}, false
+	return out
+}
+
+// Return gives back a batch that couldn't be written, ahead of the lines kept since.
+func (b *Book) Return(batch Batch) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	r := b.ringLocked(batch.Key)
+	if r.orgID == "" {
+		r.orgID = batch.OrgID
 	}
-	lines := r.lines
-	dropped := r.dropped
-	if limit > 0 && len(lines) > limit {
-		dropped += len(lines) - limit
-		lines = lines[len(lines)-limit:]
+	if batch.Ended && r.ended.IsZero() {
+		r.ended = b.now()
 	}
-	return Result{LaunchID: key.LaunchID, Lines: append([]Line{}, lines...), Dropped: dropped, Ended: !r.ended.IsZero()}, true
+	r.lines = append(append([]Line(nil), batch.Lines...), r.lines...)
+	r.lost += batch.Lost
+	if over := len(r.lines) - Capacity; over > 0 {
+		r.lines = append([]Line(nil), r.lines[over:]...)
+		r.lost += over
+	}
 }
 
 func (b *Book) sweepLocked(now time.Time) {
@@ -234,9 +285,72 @@ const (
 	AgentIDPlaceholder = "<agent-id>"
 )
 
+// Placeholders for the node's own folders in its lines: its Forge home, and the folder of an
+// environment under it.
+const (
+	ForgeHomePlaceholder = "<forge-home>"
+	EnvPlaceholder       = "<env>"
+)
+
+// notSecretValue is a value, named, that is no secret: only a launch's id, or a path in the
+// node's Forge home.
+func notSecretValue(v string) bool {
+	return v == ChatIDPlaceholder || v == AgentIDPlaceholder || v == EnvPlaceholder ||
+		strings.HasPrefix(v, ForgeHomePlaceholder)
+}
+
+// envFolderPattern is an environment's folder under the Forge home: envs/<32 hex>, or
+// envs/platform-<32 hex> for the platform-only one (lockedenv.Dir, lockedenv.PlatformDir).
+var envFolderPattern = regexp.MustCompile(`\benvs([/\\])(?:platform-)?[0-9a-f]{32}\b`)
+
+// NameFolders replaces the node's Forge home with <forge-home> and an environment's folder name
+// with <env>, before the scrubber would take an environment's key for a secret. Naming the Forge
+// home also keeps the user's name and home folder out of the line.
+func NameFolders(text string) string {
+	if home := forgepath.ForgeHome(); home != "" && filepath.Dir(home) != home {
+		text = replacePath(text, home, ForgeHomePlaceholder)
+	}
+	return envFolderPattern.ReplaceAllString(text, "envs${1}"+EnvPlaceholder)
+}
+
+// ScrubOnNode is Scrub for the node's own text about a launch, such as a tool's output: its
+// folders are named first.
+func ScrubOnNode(text string) string { return Scrub(NameFolders(text)) }
+
+// replacePath replaces a folder's path in text where it is the whole path or its start, not part
+// of a longer name or path.
+func replacePath(text, path, with string) string {
+	if !strings.Contains(text, path) {
+		return text
+	}
+	var out strings.Builder
+	last := 0
+	for pos := 0; pos <= len(text)-len(path); {
+		i := strings.Index(text[pos:], path)
+		if i < 0 {
+			break
+		}
+		start, end := pos+i, pos+i+len(path)
+		if (start == 0 || !pathNameChar(text[start-1])) && (end == len(text) || !nameChar(text[end])) {
+			out.WriteString(text[last:start])
+			out.WriteString(with)
+			last, pos = end, end
+			continue
+		}
+		pos = start + 1
+	}
+	out.WriteString(text[last:])
+	return out.String()
+}
+
+func nameChar(c byte) bool { return c == '.' || (c != '/' && tokenBoundary(c)) }
+
+func pathNameChar(c byte) bool { return nameChar(c) || c == '/' || c == '\\' }
+
 // nameIDs replaces the launch's own guild and agent ids with their placeholders, before the
 // scrubber would take a long id for a token. The longer goes first, since an agent id may contain
-// the guild's. An id is replaced only where it stands alone, not inside a longer word, and only
+// the guild's. An id is replaced only where it stands alone, not inside a longer word ('/' bounds
+// a word, so an id in a path is named, in lines and secret values alike), and only
 // when it is as long as a secret value: a shorter one is neither scrubbed nor removed, and naming
 // it would garble ordinary words.
 func nameIDs(text string, key Key) string {
@@ -250,7 +364,7 @@ func nameIDs(text string, key Key) string {
 	return text
 }
 
-// replaceWord replaces value in text where it isn't part of a longer token.
+// replaceWord replaces value in text where it isn't part of a longer token; '/' is a boundary.
 func replaceWord(text, value, with string) string {
 	if len(value) < minSecretLength || !strings.Contains(text, value) {
 		return text
@@ -263,7 +377,7 @@ func replaceWord(text, value, with string) string {
 			break
 		}
 		start, end := pos+i, pos+i+len(value)
-		if (start == 0 || !tokenBoundary(text[start-1])) && (end == len(text) || !tokenBoundary(text[end])) {
+		if (start == 0 || !idChar(text[start-1])) && (end == len(text) || !idChar(text[end])) {
 			out.WriteString(text[last:start])
 			out.WriteString(with)
 			last = end
@@ -275,6 +389,9 @@ func replaceWord(text, value, with string) string {
 	out.WriteString(text[last:])
 	return out.String()
 }
+
+// idChar is a character an id's word continues with: a token character other than '/'.
+func idChar(c byte) bool { return c != '/' && tokenBoundary(c) }
 
 var notSecret = map[string]bool{
 	"PATH": true, "HOME": true, "PYTHONPATH": true, "PYTHONUNBUFFERED": true, "VIRTUAL_ENV": true,

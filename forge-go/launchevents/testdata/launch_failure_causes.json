@@ -1,0 +1,20 @@
+{
+  "causes": [
+    "dependency_unresolvable",
+    "package_mismatch",
+    "disk_full",
+    "permission_denied",
+    "program_not_runnable",
+    "agent_error",
+    "image_not_found",
+    "registry_refused",
+    "invalid_container_config",
+    "forge_misconfigured",
+    "network",
+    "timeout",
+    "service_error",
+    "resources_exhausted",
+    "runtime_unreachable",
+    "unknown"
+  ]
+}

@@ -107,7 +107,7 @@ func (s *Server) HandleGetGuildApp(w http.ResponseWriter, r *http.Request) {
 		switch last.Status {
 		case store.UpgradeRolledBack, store.UpgradeFailed, store.UpgradeNeedsAttention:
 			if last.FromVersion == resp.Version {
-				response := upgradeResponse(&last)
+				response := upgradeResponse(&last, false)
 				resp.LastUpgrade = &response
 			}
 		}
@@ -215,7 +215,7 @@ func (s *Server) HandleListGuildUpgrades(w http.ResponseWriter, r *http.Request)
 	}
 	resp := make([]AppGuildUpgradeResponse, 0, len(upgrades))
 	for i := range upgrades {
-		resp = append(resp, upgradeResponse(&upgrades[i]))
+		resp = append(resp, upgradeResponse(&upgrades[i], false))
 	}
 	ReplyJSON(w, http.StatusOK, resp)
 }
@@ -245,7 +245,7 @@ func (s *Server) HandleGetGuildUpgrade(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	ReplyJSON(w, http.StatusOK, upgradeResponse(upgrade))
+	ReplyJSON(w, http.StatusOK, upgradeResponse(upgrade, true))
 }
 
 // HandleCancelGuildUpgrade cancels an update that is preparing or waiting.

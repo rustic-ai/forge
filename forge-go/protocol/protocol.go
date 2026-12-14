@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"time"
 
 	"github.com/rustic-ai/forge/forge-go/telemetry"
 	"go.opentelemetry.io/otel"
@@ -67,39 +66,10 @@ const (
 	// LaunchCausesCapability: the node classifies launch failures, with a cause and a fingerprint
 	// on each failed status and record entry; the repeated-failure rule applies to its failures.
 	LaunchCausesCapability = "launch_causes"
-	// AgentLogCapability: the node keeps its launches' recent lines and answers a log request.
-	AgentLogCapability = "agent_log"
+	// LogStoreCapability: the node writes its launches' lines and its preparation units' outcomes
+	// to the log store its record names (NodeRecord.LogStore).
+	LogStoreCapability = "log_store"
 )
-
-// LogRequest asks a node for one launch's recent lines (launch-verdicts-and-agent-status.md, "Logs
-// for one agent"). It is read-only, so it carries no stamp and isn't fenced. A node that holds no
-// lines for the launch doesn't answer; one past ExpiresAt drops it, so a request never waits in a
-// gone node's queue to be answered after its asker gave up.
-type LogRequest struct {
-	RequestID string    `json:"request_id"`
-	GuildID   string    `json:"guild_id"`
-	AgentID   string    `json:"agent_id"`
-	LaunchID  string    `json:"launch_id,omitempty"`
-	Limit     int       `json:"limit,omitempty"`
-	ExpiresAt time.Time `json:"expires_at"`
-}
-
-// LogLine is one line of a launch's log.
-type LogLine struct {
-	At     time.Time `json:"at"`
-	Source string    `json:"source"`
-	Text   string    `json:"text"`
-}
-
-// LogResponse is a node's answer to a LogRequest: the launch's newest lines, oldest first.
-type LogResponse struct {
-	RequestID string    `json:"request_id"`
-	NodeID    string    `json:"node_id"`
-	LaunchID  string    `json:"launch_id"`
-	Lines     []LogLine `json:"lines"`
-	Dropped   int       `json:"dropped,omitempty"`
-	Ended     bool      `json:"ended,omitempty"`
-}
 
 // PrepareRuntimeRequest asks a worker to populate its local UV cache without
 // starting an agent process.
@@ -109,6 +79,11 @@ type PrepareRuntimeRequest struct {
 	GuildID        string    `json:"guild_id"`
 	Kind           string    `json:"kind"`
 	AgentSpec      AgentSpec `json:"agent_spec,omitempty"`
+	// PreparationID and Unit name the file the node writes the attempt's outcome and output to in
+	// the log store: preparations/{preparation_id}/{node_id}/{unit}.log. A node without a store,
+	// or a request without them, writes none.
+	PreparationID string `json:"preparation_id,omitempty"`
+	Unit          string `json:"unit,omitempty"`
 }
 
 type PrepareRuntimeResponse struct {

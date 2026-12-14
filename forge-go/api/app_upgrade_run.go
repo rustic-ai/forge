@@ -15,9 +15,7 @@ import (
 	"github.com/rustic-ai/forge/forge-go/guild/store"
 	"github.com/rustic-ai/forge/forge-go/helper/idgen"
 	"github.com/rustic-ai/forge/forge-go/launchevents"
-	"github.com/rustic-ai/forge/forge-go/protocol"
 	"github.com/rustic-ai/forge/forge-go/registry"
-	"github.com/rustic-ai/forge/forge-go/scheduler"
 )
 
 // upgradeTimings is how long an update's lease lasts, how often it is
@@ -55,28 +53,54 @@ type StartUpgradeRequest struct {
 
 // AppGuildUpgradeResponse is an update's status.
 type AppGuildUpgradeResponse struct {
-	ID          string     `json:"id"`
-	GuildID     string     `json:"guild_id"`
-	AppID       string     `json:"app_id"`
-	FromVersion string     `json:"from_version"`
-	ToVersion   string     `json:"to_version"`
-	Status      string     `json:"status"`
-	Apply       string     `json:"apply"`
-	Step        string     `json:"step,omitempty"`
-	Problem     string     `json:"problem,omitempty"`
-	CreatedBy   string     `json:"created_by"`
-	CreatedAt   time.Time  `json:"created_at"`
-	UpdatedAt   time.Time  `json:"updated_at"`
-	FinishedAt  *time.Time `json:"finished_at,omitempty"`
+	ID          string `json:"id"`
+	GuildID     string `json:"guild_id"`
+	AppID       string `json:"app_id"`
+	FromVersion string `json:"from_version"`
+	ToVersion   string `json:"to_version"`
+	Status      string `json:"status"`
+	Apply       string `json:"apply"`
+	Step        string `json:"step,omitempty"`
+	Problem     string `json:"problem,omitempty"`
+	// PreparationID names the update's preparation run, polled at
+	// GET /catalog/launch-preparations/{id} while it prepares.
+	PreparationID string `json:"preparation_id,omitempty"`
+	// Preparation is the final snapshot of a preparation run that failed with units, kept on
+	// the update. Its units' lines are sent only for the single update.
+	Preparation *LaunchPreparationResponse `json:"preparation,omitempty"`
+	CreatedBy   string                     `json:"created_by"`
+	CreatedAt   time.Time                  `json:"created_at"`
+	UpdatedAt   time.Time                  `json:"updated_at"`
+	FinishedAt  *time.Time                 `json:"finished_at,omitempty"`
 }
 
-func upgradeResponse(upgrade *store.AppGuildUpgrade) AppGuildUpgradeResponse {
+// upgradeResponse is an update's status. withLines sends its saved preparation's unit lines, as
+// the single update does; the chat's last_upgrade and the list leave them out.
+func upgradeResponse(upgrade *store.AppGuildUpgrade, withLines bool) AppGuildUpgradeResponse {
 	return AppGuildUpgradeResponse{
 		ID: upgrade.ID, GuildID: upgrade.GuildID, AppID: upgrade.AppID, FromVersion: upgrade.FromVersion,
 		ToVersion: upgrade.ToVersion, Status: upgrade.Status, Apply: upgrade.Apply, Step: upgrade.Step,
-		Problem: upgrade.Problem, CreatedBy: upgrade.CreatedBy, CreatedAt: upgrade.CreatedAt,
-		UpdatedAt: upgrade.UpdatedAt, FinishedAt: upgrade.FinishedAt,
+		Problem: upgrade.Problem, PreparationID: upgrade.PreparationID, Preparation: savedPreparation(upgrade, withLines),
+		CreatedBy: upgrade.CreatedBy, CreatedAt: upgrade.CreatedAt, UpdatedAt: upgrade.UpdatedAt, FinishedAt: upgrade.FinishedAt,
 	}
+}
+
+// savedPreparation decodes an update's saved preparation snapshot, or nil when it has none.
+func savedPreparation(upgrade *store.AppGuildUpgrade, withLines bool) *LaunchPreparationResponse {
+	if len(upgrade.Preparation) == 0 {
+		return nil
+	}
+	var saved *LaunchPreparationResponse
+	if err := json.Unmarshal(upgrade.Preparation, &saved); err != nil {
+		slog.Warn("app update: read the saved preparation", "upgrade_id", upgrade.ID, "error", err)
+		return nil
+	}
+	if saved != nil && !withLines && saved.Error != nil {
+		for i := range saved.Error.Units {
+			saved.Error.Units[i].Lines = nil
+		}
+	}
+	return saved
 }
 
 func (s *Server) owner() string {
@@ -229,8 +253,8 @@ func (s *Server) runGuildUpgrade(id string) {
 		s.finishUpgrade(upgrade, []string{store.UpgradePreparing}, store.UpgradeFailed, err.Error())
 		return
 	}
-	if err := s.prepareUpgradeEnvironments(ctx, upgrade, plan); err != nil {
-		s.finishUpgrade(upgrade, []string{store.UpgradePreparing}, store.UpgradeFailed, "preparing the new version failed: "+err.Error())
+	if saved, err := s.prepareUpgrade(ctx, upgrade, plan); err != nil {
+		s.failUpgradePreparation(upgrade, "preparing the new version failed: "+err.Error(), saved)
 		return
 	}
 	model, err := s.store.GetGuild(upgrade.GuildID)
@@ -588,55 +612,36 @@ func (s *Server) finishUpgrade(upgrade *store.AppGuildUpgrade, from []string, st
 	if status == store.UpgradeDone {
 		_ = s.store.SaveAppGuildUpgradeSnapshot(upgrade.ID, nil)
 	}
+	s.afterUpgradeFinished(upgrade)
+}
+
+// failUpgradePreparation fails a preparing update. A run that failed with units leaves its final
+// snapshot, saved in the same guarded write as the change to failed, so no poll sees failed
+// without it; without one it fails as finishUpgrade does.
+func (s *Server) failUpgradePreparation(upgrade *store.AppGuildUpgrade, problem string, saved *LaunchPreparationResponse) {
+	if saved == nil {
+		s.finishUpgrade(upgrade, []string{store.UpgradePreparing}, store.UpgradeFailed, problem)
+		return
+	}
+	data, err := json.Marshal(saved)
+	if err != nil {
+		slog.Warn("app update: encode the preparation", "upgrade_id", upgrade.ID, "error", err)
+		s.finishUpgrade(upgrade, []string{store.UpgradePreparing}, store.UpgradeFailed, problem)
+		return
+	}
+	if err := s.store.FailAppGuildUpgradePreparation(upgrade.ID, []string{store.UpgradePreparing}, problem, store.RawJSON(data)); err != nil {
+		slog.Warn("app update: finish", "upgrade_id", upgrade.ID, "status", store.UpgradeFailed, "error", err)
+		return
+	}
+	upgrade.Status, upgrade.Step, upgrade.Problem, upgrade.Preparation = store.UpgradeFailed, "", problem, store.RawJSON(data)
+	s.afterUpgradeFinished(upgrade)
+}
+
+// afterUpgradeFinished removes app versions no chat needs any more.
+func (s *Server) afterUpgradeFinished(upgrade *store.AppGuildUpgrade) {
 	if model, err := s.store.GetGuild(upgrade.GuildID); err == nil {
 		s.cleanupAppVersions(upgrade.AppID, model.OrganizationID)
 	}
-}
-
-// prepareUpgradeEnvironments builds the locked environments the new version
-// needs, on the nodes that would run its agents, while the chat keeps
-// running. It holds no scheduler capacity: that is claimed at start.
-func (s *Server) prepareUpgradeEnvironments(ctx context.Context, upgrade *store.AppGuildUpgrade, plan *storedUpgradePlan) error {
-	if s.preparationControl == nil || plan.Spec == nil {
-		return nil
-	}
-	reg, err := registry.Load("", nil)
-	if err != nil {
-		return err
-	}
-	record := &launchPreparationRecord{orgID: "", guildID: upgrade.GuildID}
-	if model, err := s.store.GetGuild(upgrade.GuildID); err == nil {
-		record.orgID = model.OrganizationID
-	}
-	prepared := map[string]bool{}
-	for _, agentSpec := range plan.Spec.Agents {
-		entry, err := reg.LookupFor(agentSpec.ClassName, agentSpec.AppFor(record.orgID))
-		if err != nil {
-			return err
-		}
-		if entry.Runtime != registry.RuntimeUVX || agentSpec.ForgeLock == nil {
-			continue
-		}
-		nodeID, err := scheduler.GlobalScheduler.ScheduleForCapabilityWithDependencyProfiles(
-			agentSpec, plan.DependencyProfiles[agentSpec.ID], protocol.RuntimePreparationV1Capability,
-		)
-		if err != nil {
-			return err
-		}
-		scheduler.GlobalNodeRegistry.DeallocateCapacity(nodeID, scheduler.RequestedCapacity(agentSpec))
-		key := nodeID + "\x00" + agentSpec.ForgeLock.SHA256
-		if prepared[key] {
-			continue
-		}
-		prepared[key] = true
-		if _, err := s.prepareOnNode(ctx, record, nodeID, protocol.PrepareRuntimeAgentEnvironment, agentSpec); err != nil {
-			return err
-		}
-		if current, err := s.store.GetAppGuildUpgrade(upgrade.ID); err == nil && current.Status != store.UpgradePreparing {
-			return errors.New("the update was cancelled")
-		}
-	}
-	return nil
 }
 
 // applyWaitingUpgrade applies a waiting update: from the relaunch of a

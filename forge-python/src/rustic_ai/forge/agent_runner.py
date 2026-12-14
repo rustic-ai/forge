@@ -21,6 +21,16 @@ logging.basicConfig(
     force=True,
 )
 
+
+def quiet_httpx(level: str) -> None:
+    """httpx logs every response at INFO, one line per call to Forge or an LLM API: keep its
+    warnings only, unless the level is DEBUG. A logger's level outlives later basicConfig calls."""
+    if level.upper() != "DEBUG":
+        logging.getLogger("httpx").setLevel(logging.WARNING)
+
+
+quiet_httpx(log_level)
+
 logger = logging.getLogger("forge.runner")
 
 SUPERVISOR_ZMQ_BACKEND_CLASS = "SupervisorZmqMessagingBackend"

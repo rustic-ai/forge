@@ -34,7 +34,7 @@ var uvFixtures = map[string]launchevents.Cause{
 	"no_matching_range":   launchevents.CauseDependencyUnresolvable,
 	"conflict":            launchevents.CauseDependencyUnresolvable,
 	"build_failure":       launchevents.CauseDependencyUnresolvable,
-	"hash_mismatch":       launchevents.CauseDependencyUnresolvable,
+	"hash_mismatch":       launchevents.CausePackageMismatch,
 	"no_platform_wheel":   launchevents.CauseDependencyUnresolvable,
 	"no_python_version":   launchevents.CauseDependencyUnresolvable,
 	"disk_full":           launchevents.CauseDiskFull,
@@ -53,7 +53,7 @@ func readUVFixture(t *testing.T, name string) string {
 }
 
 // prepareHandler is a node whose uv fails as run says, with its response queue.
-func prepareHandler(t *testing.T, registryYAML string, run func(context.Context, string, []string, []string) error) (*ControlQueueHandler, *redis.Client) {
+func prepareHandler(t *testing.T, registryYAML string, run func(context.Context, string, []string, []string) error, opts ...HandlerOption) (*ControlQueueHandler, *redis.Client) {
 	t.Helper()
 	mr, err := miniredis.Run()
 	require.NoError(t, err)
@@ -72,7 +72,7 @@ func prepareHandler(t *testing.T, registryYAML string, run func(context.Context,
 	require.NoError(t, err)
 	handler := NewControlQueueHandler(
 		NewRedisControlTransport(rdb), reg, secrets.NewEnvSecretProvider(), newOrderTrackingSupervisor(), nil,
-		WithNodeID("node-a"), WithInfraEventPublisher(publisher), WithDependencyPrewarmer(prewarmer),
+		append([]HandlerOption{WithNodeID("node-a"), WithInfraEventPublisher(publisher), WithDependencyPrewarmer(prewarmer)}, opts...)...,
 	)
 	return handler, rdb
 }

@@ -31,7 +31,7 @@
       "AgentLogResponse": {
         "type": "object",
         "title": "AgentLogResponse",
-        "description": "An agent's recent lines, oldest first, from the nodes that ran its launch, scrubbed of secrets on the node.",
+        "description": "An agent's recent lines, oldest first, read from the shared log store the nodes that ran its launch write, scrubbed of secrets on the node.",
         "required": [
           "lines"
         ],
@@ -47,7 +47,7 @@
           },
           "dropped": {
             "type": "integer",
-            "description": "Older lines not returned"
+            "description": "Older lines not returned, of the newest segments read; older segments aren't counted"
           },
           "reason": {
             "type": "string",
@@ -55,9 +55,10 @@
               "no_launch",
               "node_gone",
               "not_retained",
-              "not_supported"
+              "not_supported",
+              "store_mismatch"
             ],
-            "description": "Why there are no lines, when there are none"
+            "description": "Why there are no lines, when there are none: no_launch, the agent has no launch in the log store; not_retained, the launch is past the store's 7-day retention; not_supported, the node running the launch writes no log store; store_mismatch, it writes another store than this server reads. node_gone is no longer sent."
           }
         }
       },
@@ -1767,6 +1768,18 @@
           },
           "problem": {
             "type": "string"
+          },
+          "preparation_id": {
+            "type": "string",
+            "description": "The update's preparation run, once it has started: poll GET /catalog/launch-preparations/{preparation_id} for its units and failures"
+          },
+          "preparation": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/LaunchPreparationResponse"
+              }
+            ],
+            "description": "The final snapshot of the update's preparation run, kept on the update when the run failed with units: its status, error and failed units, with node ids as stored. Absent for every other update, including a cancelled one and one that failed before or without a run's units. The chat's last_upgrade and the list of updates send it without the units' lines; GET /api/guilds/{guild_id}/upgrades/{upgrade_id} sends the lines too. It lasts as long as the update."
           },
           "created_by": {
             "type": "string"
@@ -4017,6 +4030,15 @@
         "title": "LaunchGuildFromBlueprintRequest",
         "type": "object"
       },
+      "AppPreparationRequest": {
+        "type": "object",
+        "title": "AppPreparationRequest",
+        "description": "Who an install run prepares for, as the install endpoints' user_id and organization_id. The front end's effective identity (X-Forge-Effective-User, X-Forge-Effective-Org) takes precedence; without it the body, else Forge's local identity.",
+        "properties": {
+          "user_id": {"type": "string"},
+          "organization_id": {"type": "string"}
+        }
+      },
       "LaunchPreparationRequest": {
         "description": "Exact blueprint launch intent to prepare before launch.",
         "properties": {
@@ -4046,6 +4068,7 @@
       "LaunchPreparationResponse": {
         "properties": {
           "id": {"type": "string"},
+          "kind": {"enum": ["launch", "install", "update"], "type": "string", "description": "What the run prepares for: a launch, which reserves its placements, or an app's install or update, which reserves nothing"},
           "fingerprint": {"type": "string"},
           "status": {"enum": ["queued", "preparing", "ready", "failed", "canceled"], "type": "string", "description": "Stays preparing while failed units are recorded and the others continue; failed once the run ends with any unit failed"},
           "phase": {"enum": ["python_runtime", "agent_environments", "complete"], "type": "string"},
@@ -7252,6 +7275,98 @@
         ]
       }
     },
+    "/catalog/apps/{app_id}/{version}/preparations": {
+      "post": {
+        "operationId": "createAppPreparation",
+        "summary": "Prepare an Installed App",
+        "description": "Starts an install run of the launch preparation for the caller's organization: Python on each node, then each agent environment, on the nodes the scheduler would place the app's agents on, with the organization's default configuration. It reserves nothing. Poll GET /catalog/launch-preparations/{preparation_id} and cancel with DELETE; any member of the organization may. Any replica sends it to the leader.",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "app_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "version",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AppPreparationRequest"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "description": "A running install run of the same app version and configuration, or one already ready",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LaunchPreparationResponse"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "Install run started",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LaunchPreparationResponse"
+                }
+              }
+            }
+          },
+          "204": {
+            "description": "Nothing to prepare: the app doesn't materialize with the organization's defaults (a required setting with no default). Its first launch prepares it."
+          },
+          "403": {
+            "description": "The user may not launch this app"
+          },
+          "404": {
+            "description": "The app version isn't installed for the organization"
+          },
+          "422": {
+            "description": "No user or organization"
+          },
+          "503": {
+            "description": "Unavailable. Forwarded to a leader that isn't answering, or while no replica leads: the body is an error and Retry-After is set. Preparation couldn't be set up (no capable node): the body is a failed preparation and Retry-After is not set.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before retrying; only when no leader answered",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "A failed install run (LaunchPreparationResponse), or the error of a forward that found no leader",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "apps"
+        ]
+      }
+    },
     "/catalog/blueprints/{blueprint_id}/export": {
       "get": {
         "operationId": "exportBlueprint",
@@ -9155,7 +9270,7 @@
       "get": {
         "operationId": "listGuildUpgrades",
         "summary": "List Guild Upgrades",
-        "description": "The chat's updates, newest first.",
+        "description": "The chat's updates, newest first. A saved preparation comes without its units' lines.",
         "parameters": [
           {
             "in": "path",
@@ -9205,7 +9320,7 @@
       "get": {
         "operationId": "getGuildUpgrade",
         "summary": "Get Guild Upgrade",
-        "description": "An update's status and step.",
+        "description": "An update's status and step, and its saved preparation with its units' lines.",
         "parameters": [
           {
             "in": "path",

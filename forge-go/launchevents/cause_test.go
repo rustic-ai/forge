@@ -1,6 +1,7 @@
 package launchevents
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -10,12 +11,28 @@ import (
 	"unicode/utf8"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
+
+// testdata/launch_failure_causes.json is generated from core, as Studio's
+// cypress/fixtures/launchFailureCauses.json is. Regenerate it from rustic-ai/core with:
+//
+//	poetry run python -c 'import json; from rustic_ai.core.agents.system.launch import LaunchFailureCause as C; print(json.dumps({"causes": [c.value for c in C]}, indent=2))'
+func TestAllCauses_EqualsCoresEnum(t *testing.T) {
+	raw, err := os.ReadFile("testdata/launch_failure_causes.json")
+	require.NoError(t, err)
+	var fixture struct {
+		Causes []Cause `json:"causes"`
+	}
+	require.NoError(t, json.Unmarshal(raw, &fixture))
+	assert.Equal(t, fixture.Causes, AllCauses)
+}
 
 func TestVerdict_TheCauseDecidesWhenSet(t *testing.T) {
 	// dependency_install_failed alone is retried; its cause decides.
 	assert.False(t, Verdict(ReasonDependencyInstall, ""))
 	assert.True(t, Verdict(ReasonDependencyInstall, CauseDependencyUnresolvable))
+	assert.True(t, Verdict(ReasonDependencyInstall, CausePackageMismatch))
 	assert.False(t, Verdict(ReasonDependencyInstall, CauseNetwork))
 	// unknown falls back to the reason.
 	assert.False(t, Verdict(ReasonDependencyInstall, CauseUnknown))

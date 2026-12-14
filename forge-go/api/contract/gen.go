@@ -34,10 +34,11 @@ func (e AgentLaunchFailureLifecycle) Valid() bool {
 
 // Defines values for AgentLogResponseReason.
 const (
-	NoLaunch     AgentLogResponseReason = "no_launch"
-	NodeGone     AgentLogResponseReason = "node_gone"
-	NotRetained  AgentLogResponseReason = "not_retained"
-	NotSupported AgentLogResponseReason = "not_supported"
+	NoLaunch      AgentLogResponseReason = "no_launch"
+	NodeGone      AgentLogResponseReason = "node_gone"
+	NotRetained   AgentLogResponseReason = "not_retained"
+	NotSupported  AgentLogResponseReason = "not_supported"
+	StoreMismatch AgentLogResponseReason = "store_mismatch"
 )
 
 // Valid indicates whether the value is a known member of the AgentLogResponseReason enum.
@@ -50,6 +51,8 @@ func (e AgentLogResponseReason) Valid() bool {
 	case NotRetained:
 		return true
 	case NotSupported:
+		return true
+	case StoreMismatch:
 		return true
 	default:
 		return false
@@ -560,6 +563,27 @@ func (e LaunchPreflightResponseStatus) Valid() bool {
 	}
 }
 
+// Defines values for LaunchPreparationResponseKind.
+const (
+	Install LaunchPreparationResponseKind = "install"
+	Launch  LaunchPreparationResponseKind = "launch"
+	Update  LaunchPreparationResponseKind = "update"
+)
+
+// Valid indicates whether the value is a known member of the LaunchPreparationResponseKind enum.
+func (e LaunchPreparationResponseKind) Valid() bool {
+	switch e {
+	case Install:
+		return true
+	case Launch:
+		return true
+	case Update:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for LaunchPreparationResponsePhase.
 const (
 	AgentEnvironments LaunchPreparationResponsePhase = "agent_environments"
@@ -968,18 +992,18 @@ type AgentLogLine struct {
 	Text   string `json:"text"`
 }
 
-// AgentLogResponse An agent's recent lines, oldest first, from the nodes that ran its launch, scrubbed of secrets on the node.
+// AgentLogResponse An agent's recent lines, oldest first, read from the shared log store the nodes that ran its launch write, scrubbed of secrets on the node.
 type AgentLogResponse struct {
-	// Dropped Older lines not returned
+	// Dropped Older lines not returned, of the newest segments read; older segments aren't counted
 	Dropped  *int           `json:"dropped,omitempty"`
 	LaunchId *string        `json:"launch_id,omitempty"`
 	Lines    []AgentLogLine `json:"lines"`
 
-	// Reason Why there are no lines, when there are none
+	// Reason Why there are no lines, when there are none: no_launch, the agent has no launch in the log store; not_retained, the launch is past the store's 7-day retention; not_supported, the node running the launch writes no log store; store_mismatch, it writes another store than this server reads. node_gone is no longer sent.
 	Reason *AgentLogResponseReason `json:"reason,omitempty"`
 }
 
-// AgentLogResponseReason Why there are no lines, when there are none
+// AgentLogResponseReason Why there are no lines, when there are none: no_launch, the agent has no launch in the log store; not_retained, the launch is past the store's 7-day retention; not_supported, the node running the launch writes no log store; store_mismatch, it writes another store than this server reads. node_gone is no longer sent.
 type AgentLogResponseReason string
 
 // AgentNameWithIcon defines model for AgentNameWithIcon.
@@ -1189,19 +1213,25 @@ type AppFilesystemPermission struct {
 
 // AppGuildUpgrade An update's status.
 type AppGuildUpgrade struct {
-	AppId       string                `json:"app_id"`
-	Apply       AppGuildUpgradeApply  `json:"apply"`
-	CreatedAt   time.Time             `json:"created_at"`
-	CreatedBy   string                `json:"created_by"`
-	FinishedAt  *time.Time            `json:"finished_at,omitempty"`
-	FromVersion string                `json:"from_version"`
-	GuildId     string                `json:"guild_id"`
-	Id          string                `json:"id"`
-	Problem     *string               `json:"problem,omitempty"`
-	Status      AppGuildUpgradeStatus `json:"status"`
-	Step        *string               `json:"step,omitempty"`
-	ToVersion   string                `json:"to_version"`
-	UpdatedAt   time.Time             `json:"updated_at"`
+	AppId       string               `json:"app_id"`
+	Apply       AppGuildUpgradeApply `json:"apply"`
+	CreatedAt   time.Time            `json:"created_at"`
+	CreatedBy   string               `json:"created_by"`
+	FinishedAt  *time.Time           `json:"finished_at,omitempty"`
+	FromVersion string               `json:"from_version"`
+	GuildId     string               `json:"guild_id"`
+	Id          string               `json:"id"`
+
+	// Preparation The final snapshot of the update's preparation run, kept on the update when the run failed with units: its status, error and failed units, with node ids as stored. Absent for every other update, including a cancelled one and one that failed before or without a run's units. The chat's last_upgrade and the list of updates send it without the units' lines; GET /api/guilds/{guild_id}/upgrades/{upgrade_id} sends the lines too. It lasts as long as the update.
+	Preparation *LaunchPreparationResponse `json:"preparation,omitempty"`
+
+	// PreparationId The update's preparation run, once it has started: poll GET /catalog/launch-preparations/{preparation_id} for its units and failures
+	PreparationId *string               `json:"preparation_id,omitempty"`
+	Problem       *string               `json:"problem,omitempty"`
+	Status        AppGuildUpgradeStatus `json:"status"`
+	Step          *string               `json:"step,omitempty"`
+	ToVersion     string                `json:"to_version"`
+	UpdatedAt     time.Time             `json:"updated_at"`
 }
 
 // AppGuildUpgradeApply defines model for AppGuildUpgrade.Apply.
@@ -1363,6 +1393,12 @@ type AppPackageUpload struct {
 type AppPackageVersion struct {
 	Name    string `json:"name"`
 	Version string `json:"version"`
+}
+
+// AppPreparationRequest Who an install run prepares for, as the install endpoints' user_id and organization_id. The front end's effective identity (X-Forge-Effective-User, X-Forge-Effective-Org) takes precedence; without it the body, else Forge's local identity.
+type AppPreparationRequest struct {
+	OrganizationId *string `json:"organization_id,omitempty"`
+	UserId         *string `json:"user_id,omitempty"`
 }
 
 // AppSignatureCheck defines model for AppSignatureCheck.
@@ -2447,9 +2483,12 @@ type LaunchPreparationResponse struct {
 	Fingerprint string `json:"fingerprint"`
 
 	// GeneratedAt When the server produced this response; retrying.retry_in_s counts from it
-	GeneratedAt *time.Time                     `json:"generated_at,omitempty"`
-	Id          string                         `json:"id"`
-	Phase       LaunchPreparationResponsePhase `json:"phase"`
+	GeneratedAt *time.Time `json:"generated_at,omitempty"`
+	Id          string     `json:"id"`
+
+	// Kind What the run prepares for: a launch, which reserves its placements, or an app's install or update, which reserves nothing
+	Kind  *LaunchPreparationResponseKind `json:"kind,omitempty"`
+	Phase LaunchPreparationResponsePhase `json:"phase"`
 
 	// Retrying A unit waiting to be tried again after a temporary failure.
 	Retrying *PreparationRetrying `json:"retrying,omitempty"`
@@ -2458,6 +2497,9 @@ type LaunchPreparationResponse struct {
 	Status     LaunchPreparationResponseStatus `json:"status"`
 	TotalUnits int                             `json:"total_units"`
 }
+
+// LaunchPreparationResponseKind What the run prepares for: a launch, which reserves its placements, or an app's install or update, which reserves nothing
+type LaunchPreparationResponseKind string
 
 // LaunchPreparationResponsePhase defines model for LaunchPreparationResponse.Phase.
 type LaunchPreparationResponsePhase string
@@ -3812,6 +3854,9 @@ type InstallAppMultipartRequestBody = AppPackageUpload
 // InspectAppMultipartRequestBody defines body for InspectApp for multipart/form-data ContentType.
 type InspectAppMultipartRequestBody = AppPackageUpload
 
+// CreateAppPreparationJSONRequestBody defines body for CreateAppPreparation for application/json ContentType.
+type CreateAppPreparationJSONRequestBody = AppPreparationRequest
+
 // CreateBlueprintJSONRequestBody defines body for CreateBlueprint for application/json ContentType.
 type CreateBlueprintJSONRequestBody = BlueprintCreate
 
@@ -5055,6 +5100,9 @@ type ServerInterface interface {
 	// UninstallApp Uninstall App
 	// (DELETE /catalog/apps/{app_id}/{version})
 	UninstallApp(c *gin.Context, appId string, version string, params UninstallAppParams)
+	// CreateAppPreparation Prepare an Installed App
+	// (POST /catalog/apps/{app_id}/{version}/preparations)
+	CreateAppPreparation(c *gin.Context, appId string, version string)
 	// ListBlueprints List Blueprints
 	// (GET /catalog/blueprints/)
 	ListBlueprints(c *gin.Context, params ListBlueprintsParams)
@@ -7258,6 +7306,40 @@ func (siw *ServerInterfaceWrapper) UninstallApp(c *gin.Context) {
 	}
 
 	siw.Handler.UninstallApp(c, appId, version, params)
+}
+
+// CreateAppPreparation operation middleware
+func (siw *ServerInterfaceWrapper) CreateAppPreparation(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "app_id" -------------
+	var appId string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "app_id", c.Param("app_id"), &appId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter app_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// ------------- Path parameter "version" -------------
+	var version string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "version", c.Param("version"), &version, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter version: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.CreateAppPreparation(c, appId, version)
 }
 
 // ListBlueprints operation middleware
@@ -9464,6 +9546,7 @@ func RegisterHandlersWithOptions(router gin.IRouter, si ServerInterface, options
 	router.POST(options.BaseURL+"/catalog/apps", wrapper.InstallApp)
 	router.POST(options.BaseURL+"/catalog/apps/inspect", wrapper.InspectApp)
 	router.DELETE(options.BaseURL+"/catalog/apps/:app_id/:version", wrapper.UninstallApp)
+	router.POST(options.BaseURL+"/catalog/apps/:app_id/:version/preparations", wrapper.CreateAppPreparation)
 	router.GET(options.BaseURL+"/catalog/blueprints/", wrapper.ListBlueprints)
 	router.POST(options.BaseURL+"/catalog/blueprints/", wrapper.CreateBlueprint)
 	router.GET(options.BaseURL+"/catalog/blueprints/:blueprint_id", wrapper.GetBlueprintById)

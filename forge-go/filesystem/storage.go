@@ -469,13 +469,7 @@ func (s *LocalFileStore) openBucket(ctx context.Context, scope Scope) (*blob.Buc
 	}
 	s.mu.Unlock()
 
-	if scope.Protocol == "file" && scope.LocalRoot != "" {
-		if err := ensureDir(scope.LocalRoot); err != nil {
-			return nil, err
-		}
-	}
-
-	bucket, err := blob.OpenBucket(ctx, scope.BucketURL)
+	bucket, err := openScopeBucket(ctx, scope)
 	if err != nil {
 		return nil, err
 	}
@@ -484,6 +478,16 @@ func (s *LocalFileStore) openBucket(ctx context.Context, scope Scope) (*blob.Buc
 	s.buckets[scope.BucketURL] = bucket
 	s.mu.Unlock()
 	return bucket, nil
+}
+
+// openScopeBucket opens a scope's bucket, creating a local folder first.
+func openScopeBucket(ctx context.Context, scope Scope) (*blob.Bucket, error) {
+	if scope.Protocol == "file" && scope.LocalRoot != "" {
+		if err := ensureDir(scope.LocalRoot); err != nil {
+			return nil, err
+		}
+	}
+	return blob.OpenBucket(ctx, scope.BucketURL)
 }
 
 func ensureDir(path string) error {

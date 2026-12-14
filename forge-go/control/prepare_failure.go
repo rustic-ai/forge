@@ -1,13 +1,17 @@
 package control
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
+	"time"
 
 	"github.com/rustic-ai/forge/forge-go/agentlog"
 	"github.com/rustic-ai/forge/forge-go/launchevents"
 	"github.com/rustic-ai/forge/forge-go/lockedenv"
+	"github.com/rustic-ai/forge/forge-go/logstore"
 	"github.com/rustic-ai/forge/forge-go/protocol"
 	"github.com/rustic-ai/forge/forge-go/registry"
 	"github.com/rustic-ai/forge/forge-go/uvfailure"
@@ -55,20 +59,80 @@ func prepareFailure(kind string, err error) *protocol.PrepareFailure {
 			failure.Message = stage + "failed"
 		}
 	}
-	failure.Message = launchevents.CutMessage(agentlog.Scrub(failure.Message))
+	failure.Message = launchevents.CutMessage(agentlog.ScrubOnNode(failure.Message))
 	failure.Terminal = launchevents.Verdict(launchevents.Reason(failure.Reason), launchevents.Cause(failure.Cause))
 	return failure
 }
 
-// scrubbedLines splits text into its lines, scrubbed of secrets and capped, the newest kept.
-func scrubbedLines(text string) []string {
+// preparationOutcomeWait bounds writing a unit's outcome to the log store.
+const preparationOutcomeWait = 10 * time.Second
+
+// writePreparationOutcome writes a preparation attempt's output and outcome to the log store, at
+// preparations/{preparation_id}/{node_id}/{unit}.log, replacing an earlier attempt's: the tool's
+// whole output, scrubbed, then a line with the outcome. The server reads a failed unit's lines from
+// it; the cap on lines applies to the node's answer, not to the file.
+func (h *ControlQueueHandler) writePreparationOutcome(ctx context.Context, req *protocol.PrepareRuntimeRequest, cached bool, err error) {
+	if h.logStore == nil || req.PreparationID == "" || req.Unit == "" {
+		return
+	}
+	key, keyErr := logstore.PreparationKey(req.PreparationID, h.nodeID, req.Unit)
+	if keyErr != nil {
+		slog.Warn("Not writing a preparation unit's outcome", "preparation_id", req.PreparationID, "unit", req.Unit, "error", keyErr)
+		return
+	}
+	var lines []string
+	switch {
+	case err == nil && cached:
+		lines = []string{"Prepared: already cached on this machine"}
+	case err == nil:
+		lines = []string{"Prepared"}
+	default:
+		failure := prepareFailure(req.Kind, err)
+		lines = scrubbedOutput(failureOutput(err))
+		outcome := "Failed"
+		if failure.Cause != "" {
+			outcome += " (" + failure.Cause + ")"
+		}
+		lines = append(lines, outcome+": "+failure.Message)
+	}
+	writeCtx, cancel := context.WithTimeout(ctx, preparationOutcomeWait)
+	defer cancel()
+	if writeErr := h.logStore.WriteText(writeCtx, key, lines); writeErr != nil {
+		slog.Warn("Could not write a preparation unit's outcome to the log store", "key", key, "error", writeErr)
+	}
+}
+
+// failureOutput is a failed preparation's tool output, or the error's text when it has none.
+func failureOutput(err error) string {
+	var uvErr *uvfailure.Error
+	if errors.As(err, &uvErr) {
+		if strings.TrimSpace(uvErr.Output) != "" {
+			return uvErr.Output
+		}
+		return uvErr.Detail
+	}
+	return err.Error()
+}
+
+// scrubbedOutput splits text into its lines, scrubbed of secrets, all of them, with the node's
+// folders named.
+func scrubbedOutput(text string) []string {
 	text = strings.TrimRight(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
 	if strings.TrimSpace(text) == "" {
 		return nil
 	}
 	lines := strings.Split(text, "\n")
 	for i, line := range lines {
-		lines[i] = agentlog.Scrub(line)
+		lines[i] = agentlog.ScrubOnNode(line)
+	}
+	return lines
+}
+
+// scrubbedLines splits text into its lines, scrubbed of secrets and capped, the newest kept.
+func scrubbedLines(text string) []string {
+	lines := scrubbedOutput(text)
+	if lines == nil {
+		return nil
 	}
 	return protocol.CapLines(lines, protocol.MaxPrepareLines, protocol.MaxPrepareLineBytes)
 }

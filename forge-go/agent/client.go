@@ -22,12 +22,14 @@ import (
 	"github.com/shirou/gopsutil/v4/disk"
 	"github.com/shirou/gopsutil/v4/mem"
 
+	"github.com/rustic-ai/forge/forge-go/agentlog"
 	"github.com/rustic-ai/forge/forge-go/api"
 	"github.com/rustic-ai/forge/forge-go/control"
 	"github.com/rustic-ai/forge/forge-go/dependencies"
 	"github.com/rustic-ai/forge/forge-go/helper/logging"
 	"github.com/rustic-ai/forge/forge-go/infraevents"
 	"github.com/rustic-ai/forge/forge-go/launchevents"
+	"github.com/rustic-ai/forge/forge-go/logstore"
 	"github.com/rustic-ai/forge/forge-go/messaging"
 	"github.com/rustic-ai/forge/forge-go/nodestate"
 	"github.com/rustic-ai/forge/forge-go/protocol"
@@ -219,6 +221,22 @@ func StartClient(ctx context.Context, config *ClientConfig) error {
 		return fmt.Errorf("either --redis or --nats URL is required for distributed client mode")
 	}
 
+	// The node writes its launches' lines and its preparation units' outcomes to the shared log
+	// store, which every server reads (launch-verdicts-and-agent-status.md, "Logs for one agent").
+	// A node that can't open it runs without it, and doesn't advertise it.
+	logStoreLocation := config.LogStore
+	if logStoreLocation == "" {
+		logStoreLocation = logstore.ConfiguredLocation()
+	}
+	logStore, err := logstore.Open(ctx, logStoreLocation)
+	if err != nil {
+		log.Error("Could not open the log store; this node's lines won't be kept", "error", err)
+		logStore = nil
+	} else {
+		defer func() { _ = logStore.Close() }()
+		log.Info("Writing lines to the log store", "log_store", logStore.Location())
+	}
+
 	metricsListener, err := net.Listen("tcp", config.MetricsAddr)
 	if err != nil {
 		return fmt.Errorf("start client metrics listener on %s: %w", config.MetricsAddr, err)
@@ -230,7 +248,10 @@ func StartClient(ctx context.Context, config *ClientConfig) error {
 		ForgeVersion:            version.Version,
 		ReadyDependencyProfiles: readyProfiles,
 		Capabilities: func() []string {
-			caps := []string{protocol.LaunchCausesCapability, protocol.AgentLogCapability}
+			caps := []string{protocol.LaunchCausesCapability}
+			if logStore != nil {
+				caps = append(caps, protocol.LogStoreCapability)
+			}
 			if dependencies.SupportsRuntimePreparation(config.DependencyPrewarmMode, registry.UVPython()) {
 				caps = append(caps, protocol.RuntimePreparationV1Capability)
 			}
@@ -316,7 +337,13 @@ func StartClient(ctx context.Context, config *ClientConfig) error {
 		ForgeVersion: version.Version,
 		UVVersion:    dependencyPrewarmer.UVVersion(),
 		Capabilities: reqPayload.Capabilities,
-		Capacity:     nodestate.Capacity{CPUs: config.CPUs, Memory: config.Memory, GPUs: config.GPUs},
+		LogStore: func() string {
+			if logStore == nil {
+				return ""
+			}
+			return logStore.Location()
+		}(),
+		Capacity: nodestate.Capacity{CPUs: config.CPUs, Memory: config.Memory, GPUs: config.GPUs},
 		ReadyProfiles: func() []string {
 			readyMu.Lock()
 			defer readyMu.Unlock()
@@ -340,7 +367,23 @@ func StartClient(ctx context.Context, config *ClientConfig) error {
 		control.WithStopAgentsOnExit(config.StopAgentsOnExit),
 		control.WithDependencyPrewarmer(dependencyPrewarmer),
 		control.WithNodeLease(nodeLease),
+		control.WithLogStore(logStore),
 	)
+	// Lines are written until the node's workloads have stopped, so their last lines are kept.
+	shipCtx, stopShipping := context.WithCancel(context.Background())
+	shipped := make(chan struct{})
+	if logStore != nil {
+		go func() {
+			defer close(shipped)
+			(&agentlog.Shipper{Book: agentlog.Default, Store: logStore, NodeID: config.NodeID}).Run(shipCtx)
+		}()
+	} else {
+		close(shipped)
+	}
+	defer func() {
+		stopShipping()
+		<-shipped
+	}()
 	go nodeLease.Run(ctx)
 	// The node takes commands only once its first claim succeeded: before it, no stamp can name
 	// this incarnation, and nothing it launched would be listed under a record the leader reads.

@@ -16,6 +16,7 @@ type Cause string
 
 const (
 	CauseDependencyUnresolvable Cause = "dependency_unresolvable"
+	CausePackageMismatch        Cause = "package_mismatch"
 	CauseDiskFull               Cause = "disk_full"
 	CausePermissionDenied       Cause = "permission_denied"
 	CauseProgramNotRunnable     Cause = "program_not_runnable"
@@ -34,15 +35,16 @@ const (
 
 // AllCauses lists every cause, in core's order.
 var AllCauses = []Cause{
-	CauseDependencyUnresolvable, CauseDiskFull, CausePermissionDenied, CauseProgramNotRunnable,
-	CauseAgentError, CauseImageNotFound, CauseRegistryRefused, CauseInvalidContainerConfig,
-	CauseForgeMisconfigured, CauseNetwork, CauseTimeout, CauseServiceError, CauseResourcesExhausted,
-	CauseRuntimeUnreachable, CauseUnknown,
+	CauseDependencyUnresolvable, CausePackageMismatch, CauseDiskFull, CausePermissionDenied,
+	CauseProgramNotRunnable, CauseAgentError, CauseImageNotFound, CauseRegistryRefused,
+	CauseInvalidContainerConfig, CauseForgeMisconfigured, CauseNetwork, CauseTimeout, CauseServiceError,
+	CauseResourcesExhausted, CauseRuntimeUnreachable, CauseUnknown,
 }
 
 // finalCauses is FINAL_CAUSES: causes no retry clears.
 var finalCauses = map[Cause]bool{
 	CauseDependencyUnresolvable: true,
+	CausePackageMismatch:        true,
 	CauseDiskFull:               true,
 	CausePermissionDenied:       true,
 	CauseProgramNotRunnable:     true,

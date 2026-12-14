@@ -18,6 +18,7 @@ import (
 	"github.com/rustic-ai/forge/forge-go/infraevents"
 	"github.com/rustic-ai/forge/forge-go/launchevents"
 	"github.com/rustic-ai/forge/forge-go/lockedenv"
+	"github.com/rustic-ai/forge/forge-go/logstore"
 	"github.com/rustic-ai/forge/forge-go/nodestate"
 	"github.com/rustic-ai/forge/forge-go/protocol"
 	"github.com/rustic-ai/forge/forge-go/registry"
@@ -51,6 +52,8 @@ type ControlQueueHandler struct {
 	dependencyPrewarmer *dependencies.Coordinator
 	inventory           nodeInventory
 	lease               NodeLease
+	// logStore is where the node writes its preparation units' outcomes; nil writes none.
+	logStore *logstore.Store
 
 	// Preparation watch timings; zero means the defaults.
 	preparingAfter      time.Duration
@@ -144,6 +147,11 @@ func WithNodeLease(lease NodeLease) HandlerOption {
 
 // WithDependencyPrewarmer enables dependency gating without changing any
 // supervisor's native launch contract.
+// WithLogStore makes the node write each preparation unit's outcome and output to the log store.
+func WithLogStore(st *logstore.Store) HandlerOption {
+	return func(h *ControlQueueHandler) { h.logStore = st }
+}
+
 func WithDependencyPrewarmer(prewarmer *dependencies.Coordinator) HandlerOption {
 	return func(h *ControlQueueHandler) { h.dependencyPrewarmer = prewarmer }
 }
@@ -180,7 +188,6 @@ func newControlQueueHandler(
 	listener.OnSpawn = handler.handleSpawn
 	listener.OnStop = handler.handleStop
 	listener.OnPrepareRuntime = handler.handlePrepareRuntime
-	listener.OnLog = handler.handleLog
 
 	return handler
 }
@@ -199,7 +206,9 @@ func (h *ControlQueueHandler) handlePrepareRuntime(ctx context.Context, req *pro
 	defer done()
 	ctx = prepareCtx
 	if h.dependencyPrewarmer == nil {
-		h.sendPrepareFailure(ctx, req, errors.New("dependency preparation is unavailable on this worker"))
+		err := errors.New("dependency preparation is unavailable on this worker")
+		h.writePreparationOutcome(ctx, req, false, err)
+		h.sendPrepareFailure(ctx, req, err)
 		return
 	}
 	metadata := dependencies.Metadata{
@@ -225,6 +234,7 @@ func (h *ControlQueueHandler) handlePrepareRuntime(ctx context.Context, req *pro
 	default:
 		err = fmt.Errorf("unsupported runtime preparation kind %q", req.Kind)
 	}
+	h.writePreparationOutcome(ctx, req, cached, err)
 	if err != nil {
 		h.sendPrepareFailure(ctx, req, err)
 		return
@@ -388,6 +398,8 @@ func (h *ControlQueueHandler) handleSpawn(ctx context.Context, req *protocol.Spa
 		appOrg = orgID
 	}
 	req.AgentSpec.SetAppOrg(appOrg)
+	// The launch's lines are written under the organization of the chat that runs it.
+	agentlog.Default.SetOrganization(logKeyOf(req), appOrg)
 	sup := h.supervisorForOrganization(orgID)
 
 	// The node takes the spawn only while it holds its lease and the stamp is its own, and dedupes

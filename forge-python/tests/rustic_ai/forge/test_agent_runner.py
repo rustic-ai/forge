@@ -1,6 +1,7 @@
 import threading
 import time
 import json
+import logging
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -8,7 +9,7 @@ from rustic_ai.core.guild.agent import Agent, AgentSpec
 from rustic_ai.core.guild.dsl import GuildSpec
 from rustic_ai.core.utils.class_utils import get_class_from_name
 
-from rustic_ai.forge.agent_runner import main
+from rustic_ai.forge.agent_runner import main, quiet_httpx
 from rustic_ai.forge.agent_wrapper import ForgeAgentWrapper
 
 
@@ -187,3 +188,46 @@ def test_agent_runner_lenient_agent_spec_with_guild_spec_props(monkeypatch):
             MockWrapper.assert_called_once()
             mock_instance.run.assert_called_once()
             mock_exit.assert_called_once_with(0)
+
+
+class _Capture(logging.Handler):
+    def __init__(self):
+        super().__init__(level=logging.NOTSET)
+        self.records: list[logging.LogRecord] = []
+
+    def emit(self, record: logging.LogRecord) -> None:
+        self.records.append(record)
+
+
+@pytest.fixture
+def httpx_logger():
+    httpx = logging.getLogger("httpx")
+    level, root_level = httpx.level, logging.getLogger().level
+    capture = _Capture()
+    httpx.addHandler(capture)
+    try:
+        yield httpx, capture
+    finally:
+        httpx.removeHandler(capture)
+        httpx.setLevel(level)
+        logging.getLogger().setLevel(root_level)
+
+
+def _emit(httpx: logging.Logger, capture: _Capture, root_level: str) -> list[int]:
+    logging.getLogger().setLevel(getattr(logging, root_level.upper()))
+    httpx.setLevel(logging.NOTSET)
+    quiet_httpx(root_level)
+    httpx.info('HTTP Request: GET http://forge/manager/heartbeat "HTTP/1.1 200 OK"')
+    httpx.warning("a warning from httpx")
+    return [r.levelno for r in capture.records]
+
+
+def test_httpx_request_lines_are_dropped_at_info(httpx_logger):
+    httpx, capture = httpx_logger
+    assert _emit(httpx, capture, "INFO") == [logging.WARNING]
+
+
+@pytest.mark.parametrize("level", ["DEBUG", "debug"])
+def test_httpx_request_lines_are_kept_at_debug(httpx_logger, level):
+    httpx, capture = httpx_logger
+    assert _emit(httpx, capture, level) == [logging.INFO, logging.WARNING]

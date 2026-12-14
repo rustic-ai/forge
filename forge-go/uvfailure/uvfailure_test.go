@@ -23,7 +23,7 @@ var fixtures = []struct {
 	{"no_matching_range", launchevents.CauseDependencyUnresolvable, []string{"only alpha<=1.1 is available", "alpha>=2"}},
 	{"conflict", launchevents.CauseDependencyUnresolvable, []string{"delta depend on gamma==2.0", "beta depend on gamma==1.0"}},
 	{"build_failure", launchevents.CauseDependencyUnresolvable, []string{"Failed to build `brokenbuild==1.0`"}},
-	{"hash_mismatch", launchevents.CauseDependencyUnresolvable, []string{"Hash mismatch for `badhash==1.0`"}},
+	{"hash_mismatch", launchevents.CausePackageMismatch, []string{"Hash mismatch for `badhash==1.0`"}},
 	{"no_platform_wheel", launchevents.CauseDependencyUnresolvable, []string{"otherplat==1.0 has no wheels with a matching platform tag"}},
 	{"no_python_version", launchevents.CauseDependencyUnresolvable, []string{"does not satisfy Python>=3.99", "futurepy==1.0"}},
 	{"disk_full", launchevents.CauseDiskFull, []string{"No space left on device (os error 28)"}},

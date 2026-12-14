@@ -160,17 +160,17 @@ export interface AgentLogLine {
     'node_id'?: string;
 }
 /**
- * An agent\'s recent lines, oldest first, from the nodes that ran its launch, scrubbed of secrets on the node.
+ * An agent\'s recent lines, oldest first, read from the shared log store the nodes that ran its launch write, scrubbed of secrets on the node.
  */
 export interface AgentLogResponse {
     'launch_id'?: string;
     'lines': Array<AgentLogLine>;
     /**
-     * Older lines not returned
+     * Older lines not returned, of the newest segments read; older segments aren\'t counted
      */
     'dropped'?: number;
     /**
-     * Why there are no lines, when there are none
+     * Why there are no lines, when there are none: no_launch, the agent has no launch in the log store; not_retained, the launch is past the store\'s 7-day retention; not_supported, the node running the launch writes no log store; store_mismatch, it writes another store than this server reads. node_gone is no longer sent.
      */
     'reason'?: AgentLogResponseReasonEnum;
 }
@@ -180,6 +180,7 @@ export const AgentLogResponseReasonEnum = {
     NodeGone: 'node_gone',
     NotRetained: 'not_retained',
     NotSupported: 'not_supported',
+    StoreMismatch: 'store_mismatch',
 } as const;
 
 export type AgentLogResponseReasonEnum = typeof AgentLogResponseReasonEnum[keyof typeof AgentLogResponseReasonEnum];
@@ -332,6 +333,14 @@ export interface AppGuildUpgrade {
     'apply': AppGuildUpgradeApplyEnum;
     'step'?: string;
     'problem'?: string;
+    /**
+     * The update\'s preparation run, once it has started: poll GET /catalog/launch-preparations/{preparation_id} for its units and failures
+     */
+    'preparation_id'?: string;
+    /**
+     * The final snapshot of the update\'s preparation run, kept on the update when the run failed with units: its status, error and failed units, with node ids as stored. Absent for every other update, including a cancelled one and one that failed before or without a run\'s units. The chat\'s last_upgrade and the list of updates send it without the units\' lines; GET /api/guilds/{guild_id}/upgrades/{upgrade_id} sends the lines too. It lasts as long as the update.
+     */
+    'preparation'?: LaunchPreparationResponse;
     'created_by': string;
     'created_at': string;
     'updated_at': string;
@@ -501,6 +510,13 @@ export interface AppPackageChange {
 export interface AppPackageVersion {
     'name': string;
     'version': string;
+}
+/**
+ * Who an install run prepares for, as the install endpoints\' user_id and organization_id. The front end\'s effective identity (X-Forge-Effective-User, X-Forge-Effective-Org) takes precedence; without it the body, else Forge\'s local identity.
+ */
+export interface AppPreparationRequest {
+    'user_id'?: string;
+    'organization_id'?: string;
 }
 export interface AppSignatureCheck {
     'file': string;
@@ -1625,6 +1641,10 @@ export interface LaunchPreparationRequest {
 }
 export interface LaunchPreparationResponse {
     'id': string;
+    /**
+     * What the run prepares for: a launch, which reserves its placements, or an app\'s install or update, which reserves nothing
+     */
+    'kind'?: LaunchPreparationResponseKindEnum;
     'fingerprint': string;
     /**
      * Stays preparing while failed units are recorded and the others continue; failed once the run ends with any unit failed
@@ -1647,6 +1667,13 @@ export interface LaunchPreparationResponse {
     'error'?: LaunchPreparationError;
 }
 
+export const LaunchPreparationResponseKindEnum = {
+    Launch: 'launch',
+    Install: 'install',
+    Update: 'update',
+} as const;
+
+export type LaunchPreparationResponseKindEnum = typeof LaunchPreparationResponseKindEnum[keyof typeof LaunchPreparationResponseKindEnum];
 export const LaunchPreparationResponseStatusEnum = {
     Queued: 'queued',
     Preparing: 'preparing',
@@ -2738,6 +2765,47 @@ export const AppsApiAxiosParamCreator = function (configuration?: Configuration)
             };
         },
         /**
+         * Starts an install run of the launch preparation for the caller\'s organization: Python on each node, then each agent environment, on the nodes the scheduler would place the app\'s agents on, with the organization\'s default configuration. It reserves nothing. Poll GET /catalog/launch-preparations/{preparation_id} and cancel with DELETE; any member of the organization may. Any replica sends it to the leader.
+         * @summary Prepare an Installed App
+         * @param {string} appId 
+         * @param {string} version 
+         * @param {AppPreparationRequest} [appPreparationRequest] 
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        createAppPreparation: async (appId: string, version: string, appPreparationRequest?: AppPreparationRequest, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'appId' is not null or undefined
+            assertParamExists('createAppPreparation', 'appId', appId)
+            // verify required parameter 'version' is not null or undefined
+            assertParamExists('createAppPreparation', 'version', version)
+            const localVarPath = `/catalog/apps/{app_id}/{version}/preparations`
+                .replace('{app_id}', encodeURIComponent(String(appId)))
+                .replace('{version}', encodeURIComponent(String(version)));
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'POST', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            localVarHeaderParameter['Content-Type'] = 'application/json';
+            localVarHeaderParameter['Accept'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+            localVarRequestOptions.data = serializeDataIfNeeded(appPreparationRequest, localVarRequestOptions, configuration)
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
          * 
          * @summary Export Blueprint As App Package
          * @param {string | null} blueprintId 
@@ -3284,6 +3352,21 @@ export const AppsApiFp = function(configuration?: Configuration) {
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
+         * Starts an install run of the launch preparation for the caller\'s organization: Python on each node, then each agent environment, on the nodes the scheduler would place the app\'s agents on, with the organization\'s default configuration. It reserves nothing. Poll GET /catalog/launch-preparations/{preparation_id} and cancel with DELETE; any member of the organization may. Any replica sends it to the leader.
+         * @summary Prepare an Installed App
+         * @param {string} appId 
+         * @param {string} version 
+         * @param {AppPreparationRequest} [appPreparationRequest] 
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async createAppPreparation(appId: string, version: string, appPreparationRequest?: AppPreparationRequest, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<LaunchPreparationResponse>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.createAppPreparation(appId, version, appPreparationRequest, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['AppsApi.createAppPreparation']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
          * 
          * @summary Export Blueprint As App Package
          * @param {string | null} blueprintId 
@@ -3481,6 +3564,16 @@ export const AppsApiFactory = function (configuration?: Configuration, basePath?
             return localVarFp.addAppStore(requestParameters.addAppStoreRequest, requestParameters.organizationId, options).then((request) => request(axios, basePath));
         },
         /**
+         * Starts an install run of the launch preparation for the caller\'s organization: Python on each node, then each agent environment, on the nodes the scheduler would place the app\'s agents on, with the organization\'s default configuration. It reserves nothing. Poll GET /catalog/launch-preparations/{preparation_id} and cancel with DELETE; any member of the organization may. Any replica sends it to the leader.
+         * @summary Prepare an Installed App
+         * @param {AppsApiCreateAppPreparationRequest} requestParameters Request parameters.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        createAppPreparation(requestParameters: AppsApiCreateAppPreparationRequest, options?: RawAxiosRequestConfig): AxiosPromise<LaunchPreparationResponse> {
+            return localVarFp.createAppPreparation(requestParameters.appId, requestParameters.version, requestParameters.appPreparationRequest, options).then((request) => request(axios, basePath));
+        },
+        /**
          * 
          * @summary Export Blueprint As App Package
          * @param {AppsApiExportBlueprintRequest} requestParameters Request parameters.
@@ -3613,6 +3706,17 @@ export interface AppsApiAddAppStoreRequest {
      * The organization whose stores these are. Defaults to Forge\&#39;s local organization.
      */
     readonly organizationId?: string
+}
+
+/**
+ * Request parameters for createAppPreparation operation in AppsApi.
+ */
+export interface AppsApiCreateAppPreparationRequest {
+    readonly appId: string
+
+    readonly version: string
+
+    readonly appPreparationRequest?: AppPreparationRequest
 }
 
 /**
@@ -3813,6 +3917,17 @@ export class AppsApi extends BaseAPI {
      */
     public addAppStore(requestParameters: AppsApiAddAppStoreRequest, options?: RawAxiosRequestConfig) {
         return AppsApiFp(this.configuration).addAppStore(requestParameters.addAppStoreRequest, requestParameters.organizationId, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
+     * Starts an install run of the launch preparation for the caller\'s organization: Python on each node, then each agent environment, on the nodes the scheduler would place the app\'s agents on, with the organization\'s default configuration. It reserves nothing. Poll GET /catalog/launch-preparations/{preparation_id} and cancel with DELETE; any member of the organization may. Any replica sends it to the leader.
+     * @summary Prepare an Installed App
+     * @param {AppsApiCreateAppPreparationRequest} requestParameters Request parameters.
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public createAppPreparation(requestParameters: AppsApiCreateAppPreparationRequest, options?: RawAxiosRequestConfig) {
+        return AppsApiFp(this.configuration).createAppPreparation(requestParameters.appId, requestParameters.version, requestParameters.appPreparationRequest, options).then((request) => request(this.axios, this.basePath));
     }
 
     /**
@@ -7233,7 +7348,7 @@ export const DefaultApiAxiosParamCreator = function (configuration?: Configurati
             };
         },
         /**
-         * An update\'s status and step.
+         * An update\'s status and step, and its saved preparation with its units\' lines.
          * @summary Get Guild Upgrade
          * @param {string} guildId 
          * @param {string | null} upgradeId 
@@ -7632,7 +7747,7 @@ export const DefaultApiAxiosParamCreator = function (configuration?: Configurati
             };
         },
         /**
-         * The chat\'s updates, newest first.
+         * The chat\'s updates, newest first. A saved preparation comes without its units\' lines.
          * @summary List Guild Upgrades
          * @param {string} guildId 
          * @param {string} userId The caller; updating needs the chat\&#39;s creator.
@@ -8446,7 +8561,7 @@ export const DefaultApiFp = function(configuration?: Configuration) {
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
-         * An update\'s status and step.
+         * An update\'s status and step, and its saved preparation with its units\' lines.
          * @summary Get Guild Upgrade
          * @param {string} guildId 
          * @param {string | null} upgradeId 
@@ -8592,7 +8707,7 @@ export const DefaultApiFp = function(configuration?: Configuration) {
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
-         * The chat\'s updates, newest first.
+         * The chat\'s updates, newest first. A saved preparation comes without its units\' lines.
          * @summary List Guild Upgrades
          * @param {string} guildId 
          * @param {string} userId The caller; updating needs the chat\&#39;s creator.
@@ -8958,7 +9073,7 @@ export const DefaultApiFactory = function (configuration?: Configuration, basePa
             return localVarFp.getGuildSBOM(requestParameters.guildId, options).then((request) => request(axios, basePath));
         },
         /**
-         * An update\'s status and step.
+         * An update\'s status and step, and its saved preparation with its units\' lines.
          * @summary Get Guild Upgrade
          * @param {DefaultApiGetGuildUpgradeRequest} requestParameters Request parameters.
          * @param {*} [options] Override http request option.
@@ -9063,7 +9178,7 @@ export const DefaultApiFactory = function (configuration?: Configuration, basePa
             return localVarFp.listFilesForGuild(requestParameters.guildId, requestParameters.sqldb, options).then((request) => request(axios, basePath));
         },
         /**
-         * The chat\'s updates, newest first.
+         * The chat\'s updates, newest first. A saved preparation comes without its units\' lines.
          * @summary List Guild Upgrades
          * @param {DefaultApiListGuildUpgradesRequest} requestParameters Request parameters.
          * @param {*} [options] Override http request option.
@@ -9789,7 +9904,7 @@ export class DefaultApi extends BaseAPI {
     }
 
     /**
-     * An update\'s status and step.
+     * An update\'s status and step, and its saved preparation with its units\' lines.
      * @summary Get Guild Upgrade
      * @param {DefaultApiGetGuildUpgradeRequest} requestParameters Request parameters.
      * @param {*} [options] Override http request option.
@@ -9905,7 +10020,7 @@ export class DefaultApi extends BaseAPI {
     }
 
     /**
-     * The chat\'s updates, newest first.
+     * The chat\'s updates, newest first. A saved preparation comes without its units\' lines.
      * @summary List Guild Upgrades
      * @param {DefaultApiListGuildUpgradesRequest} requestParameters Request parameters.
      * @param {*} [options] Override http request option.

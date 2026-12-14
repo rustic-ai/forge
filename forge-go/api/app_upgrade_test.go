@@ -179,6 +179,12 @@ func buildUpgradeTestApp(t *testing.T, version string, agents []string, pkg, not
 // needs, a registry "needs:" list in flow style.
 func buildUpgradeTestAppNeeding(t *testing.T, version string, agents []string, pkg, notes, needs string) *app.Package {
 	t.Helper()
+	return buildUpgradeTestAppWith(t, version, agents, pkg, notes, needs, nil)
+}
+
+// buildUpgradeTestAppWith is buildUpgradeTestAppNeeding whose blueprint spec edit changes.
+func buildUpgradeTestAppWith(t *testing.T, version string, agents []string, pkg, notes, needs string, edit func(spec map[string]interface{})) *app.Package {
+	t.Helper()
 	specAgents := []interface{}{}
 	for _, name := range agents {
 		specAgents = append(specAgents, map[string]interface{}{
@@ -191,6 +197,9 @@ func buildUpgradeTestAppNeeding(t *testing.T, version string, agents []string, p
 		"routes": map[string]interface{}{"steps": []interface{}{
 			map[string]interface{}{"agent": map[string]interface{}{"name": agents[0]}, "destination": map[string]interface{}{"topics": "out"}},
 		}},
+	}
+	if edit != nil {
+		edit(spec)
 	}
 	manifest := app.Manifest{
 		Schema: app.SchemaVersion, ID: upgradeTestApp, Version: version, Publisher: "Example",

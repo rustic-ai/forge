@@ -53,10 +53,16 @@ type AppGuildUpgrade struct {
 	Owner      string     `json:"-"`
 	LeaseUntil *time.Time `json:"-"`
 	Problem    string     `json:"problem,omitempty"`
-	CreatedBy  string     `json:"created_by"`
-	CreatedAt  time.Time  `gorm:"autoCreateTime" json:"created_at"`
-	UpdatedAt  time.Time  `gorm:"autoUpdateTime" json:"updated_at"`
-	FinishedAt *time.Time `json:"finished_at,omitempty"`
+	// PreparationID names the update's preparation run, which lives in the leader's memory.
+	PreparationID string `json:"preparation_id,omitempty"`
+	// Preparation is the final snapshot of a preparation run that failed with units, saved with
+	// the change to failed, since the run itself is lost with the leader's memory. It lasts as
+	// long as the row.
+	Preparation RawJSON    `gorm:"type:jsonb" json:"-"`
+	CreatedBy   string     `json:"created_by"`
+	CreatedAt   time.Time  `gorm:"autoCreateTime" json:"created_at"`
+	UpdatedAt   time.Time  `gorm:"autoUpdateTime" json:"updated_at"`
+	FinishedAt  *time.Time `json:"finished_at,omitempty"`
 	// ActiveGuildID is GuildID while the update is active and NULL after.
 	// Its unique index allows one active update per guild, across servers.
 	ActiveGuildID *string `gorm:"uniqueIndex" json:"-"`
@@ -94,10 +100,16 @@ type AppUpgradeStore interface {
 	// statuses to status; ErrConflict when it is in none of them. Leaving
 	// the active statuses frees the guild for another update.
 	SetAppGuildUpgradeStatus(id string, from []string, status, step, problem string) error
+	// FailAppGuildUpgradePreparation moves an update from one of the given statuses to failed,
+	// as SetAppGuildUpgradeStatus does, and saves its preparation run's final snapshot in the
+	// same write.
+	FailAppGuildUpgradePreparation(id string, from []string, problem string, preparation RawJSON) error
 	// ClaimAppGuildUpgrade takes or renews an update's lease for owner. It
 	// fails with ErrConflict while another owner's lease runs.
 	ClaimAppGuildUpgrade(id, owner string, until time.Time) error
 	SaveAppGuildUpgradeSnapshot(id string, snapshot RawJSON) error
+	// SetAppGuildUpgradePreparation records the id of the update's preparation run.
+	SetAppGuildUpgradePreparation(id, preparationID string) error
 
 	// ReadGuildAppRows reads the guild's rows with the given agent and
 	// route ids, for a snapshot.
@@ -177,7 +189,20 @@ func (s *gormStore) ListActiveAppGuildUpgrades() ([]AppGuildUpgrade, error) {
 }
 
 func (s *gormStore) SetAppGuildUpgradeStatus(id string, from []string, status, step, problem string) error {
+	return s.setAppGuildUpgradeStatus(id, from, status, step, problem, nil)
+}
+
+func (s *gormStore) FailAppGuildUpgradePreparation(id string, from []string, problem string, preparation RawJSON) error {
+	return s.setAppGuildUpgradeStatus(id, from, UpgradeFailed, "", problem, preparation)
+}
+
+// setAppGuildUpgradeStatus is one guarded write of the status, and of the preparation snapshot
+// when there is one.
+func (s *gormStore) setAppGuildUpgradeStatus(id string, from []string, status, step, problem string, preparation RawJSON) error {
 	updates := map[string]interface{}{"status": status, "step": step}
+	if len(preparation) > 0 {
+		updates["preparation"] = preparation
+	}
 	if problem != "" {
 		updates["problem"] = problem
 	}
@@ -216,6 +241,17 @@ func (s *gormStore) ClaimAppGuildUpgrade(id, owner string, until time.Time) erro
 	}
 	if result.RowsAffected == 0 {
 		return ErrConflict
+	}
+	return nil
+}
+
+func (s *gormStore) SetAppGuildUpgradePreparation(id, preparationID string) error {
+	result := s.db.Model(&AppGuildUpgrade{}).Where("id = ?", id).Update("preparation_id", preparationID)
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected == 0 {
+		return ErrNotFound
 	}
 	return nil
 }

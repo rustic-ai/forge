@@ -885,10 +885,11 @@ func runUV(ctx context.Context, executable string, args, env []string) ([]byte, 
 }
 
 // scrubber removes secrets from uv's output: the values of env's secret variables, then the
-// secret-like strings agentlog.Scrub finds, such as a token in an index URL.
+// secret-like strings agentlog.Scrub finds, such as a token in an index URL. The Forge home and
+// environment folders are named first (agentlog.ScrubOnNode), so their paths stay readable.
 func scrubber(env []string) func(string) string {
 	secrets := agentlog.SecretEnvValues(env)
-	return func(text string) string { return agentlog.Scrub(agentlog.RemoveValues(text, secrets)) }
+	return func(text string) string { return agentlog.ScrubOnNode(agentlog.RemoveValues(text, secrets)) }
 }
 
 // platformPrefix names the folder of the platform-only environment under

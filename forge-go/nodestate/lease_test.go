@@ -127,16 +127,26 @@ func newLeaseFixture(t *testing.T) *leaseFixture {
 	t.Cleanup(cancel)
 	go f.lease.runKeeper(ctx)
 	require.NoError(t, f.lease.claim(context.Background()))
+	f.waitKeeperTook()
 	return f
 }
 
-// advance moves the clock in fence-check steps, letting each step's renewal finish.
+// advance moves the clock in fence-check steps, letting each step's renewal finish and the keeper
+// take the inventory it queued. The keeper holds one waiting inventory and a newer one replaces it,
+// so without the wait a busy machine can drop an inventory a test expects kept.
 func (f *leaseFixture) advance(d time.Duration) {
 	for end := f.clock().Add(d); f.clock().Before(end); {
 		f.tick(FenceCheckEvery)
 		f.lease.step(context.Background())
 		f.lease.waitRenewal()
+		f.waitKeeperTook()
 	}
+}
+
+// waitKeeperTook waits until the keeper has taken the inventory waiting for it, if any.
+func (f *leaseFixture) waitKeeperTook() {
+	require.Eventually(f.t, func() bool { return len(f.lease.keep) == 0 }, 10*time.Second, time.Millisecond,
+		"the keeper takes each queued inventory")
 }
 
 func TestLease_ClaimsThenRenewsEveryPeriodWithRisingSeq(t *testing.T) {

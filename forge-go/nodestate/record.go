@@ -86,10 +86,13 @@ type NodeRecord struct {
 	// Epoch rises once when the node fences or loses its lease, and every claim after carries it;
 	// a new incarnation starts at zero (agent-state-authority.md, "A spawn sent before a fence or
 	// restart never starts").
-	Epoch                   int64           `json:"epoch,omitempty"`
-	ForgeVersion            string          `json:"forge_version"`
-	UVVersion               string          `json:"uv_version,omitempty"`
-	Capabilities            []string        `json:"capabilities"`
+	Epoch        int64    `json:"epoch,omitempty"`
+	ForgeVersion string   `json:"forge_version"`
+	UVVersion    string   `json:"uv_version,omitempty"`
+	Capabilities []string `json:"capabilities"`
+	// LogStore is the location of the log store the node writes, without credentials, set with
+	// the log_store capability.
+	LogStore                string          `json:"log_store,omitempty"`
 	Capacity                Capacity        `json:"capacity"`
 	ReadyDependencyProfiles []string        `json:"ready_dependency_profiles"`
 	Running                 []RunningLaunch `json:"running"`

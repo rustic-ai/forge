@@ -22,6 +22,7 @@ import (
 	"github.com/rustic-ai/forge/forge-go/guild/store"
 	"github.com/rustic-ai/forge/forge-go/launchevents"
 	"github.com/rustic-ai/forge/forge-go/lockedenv"
+	"github.com/rustic-ai/forge/forge-go/logstore"
 	"github.com/rustic-ai/forge/forge-go/nodestate"
 	"github.com/rustic-ai/forge/forge-go/protocol"
 	"github.com/rustic-ai/forge/forge-go/registry"
@@ -46,6 +47,15 @@ const (
 	// staleEpochAnswer is a node's answer to a command stamped from a record it has since moved
 	// past: nothing ran, and the command is sent again with a fresh stamp.
 	staleEpochAnswer = "stale_epoch"
+)
+
+// Kinds of preparation run (launch-verdicts-and-agent-status.md, "Preparation at install"): a
+// launch's reserves its placements for the launch that consumes it; an install's and an update's
+// reserve nothing, need no preflight, and prepare under a guild id that is never created.
+const (
+	preparationKindLaunch  = "launch"
+	preparationKindInstall = "install"
+	preparationKindUpdate  = "update"
 )
 
 // errPreparationExpired ends a preparation's run when its deadline passes.
@@ -108,7 +118,9 @@ func (e *launchPreparationSetupError) Error() string { return e.err.Error() }
 func (e *launchPreparationSetupError) Unwrap() error { return e.err }
 
 type LaunchPreparationResponse struct {
-	ID             string                  `json:"id"`
+	ID string `json:"id"`
+	// Kind is launch, install or update.
+	Kind           string                  `json:"kind"`
 	Fingerprint    string                  `json:"fingerprint"`
 	Status         string                  `json:"status"`
 	Phase          string                  `json:"phase"`
@@ -140,7 +152,13 @@ type preparationRetry struct {
 	at          time.Time
 }
 
+// isLaunch reports whether a run prepares a launch (a record without a kind is one).
+func (r *launchPreparationRecord) isLaunch() bool {
+	return r.kind == "" || r.kind == preparationKindLaunch
+}
+
 type launchPreparationRecord struct {
+	kind string
 	// response holds the counters and a failure that isn't a unit's (canceled, expired, a refused
 	// reservation); the units' failures are in failures, with their lines.
 	response    LaunchPreparationResponse
@@ -160,6 +178,8 @@ type launchPreparationRecord struct {
 	// the cache, and a new request starts a new run.
 	doomed   bool
 	retrying *preparationRetry
+	// done is closed when the run ends.
+	done chan struct{}
 }
 
 // launchPreparationStore holds the preparations this replica runs. Its timings are fields so tests
@@ -283,6 +303,39 @@ func (s *Server) handleCreateLaunchPreparation() http.HandlerFunc {
 }
 
 func (s *Server) createPreparationRecord(blueprintID string, req LaunchGuildFromBlueprintRequest, spec *protocol.GuildSpec, dependencyProfiles map[string][]string) (*launchPreparationRecord, bool, error) {
+	return s.startPreparationRun(preparationStart{
+		kind: preparationKindLaunch, blueprintID: blueprintID, userID: req.UserID, orgID: req.OrgID,
+		guildID: *req.GuildID, preflightID: req.PreflightID, fingerprint: req.Fingerprint,
+		spec: spec, dependencyProfiles: dependencyProfiles,
+	})
+}
+
+// preparationStart is what a run is started from.
+type preparationStart struct {
+	kind                                string
+	blueprintID, userID, orgID, guildID string
+	preflightID, fingerprint            string
+	spec                                *protocol.GuildSpec
+	dependencyProfiles                  map[string][]string
+}
+
+// reuses reports whether a running record serves a new request: the same kind, organization,
+// blueprint and fingerprint, and for a launch the same user and guild. A doomed run is never
+// reused.
+func (p preparationStart) reuses(existing *launchPreparationRecord) bool {
+	if existing.consumed || existing.doomed || existing.response.Status == "failed" || existing.response.Status == "canceled" {
+		return false
+	}
+	if existing.kind != p.kind || existing.orgID != p.orgID || existing.blueprintID != p.blueprintID || existing.response.Fingerprint != p.fingerprint {
+		return false
+	}
+	return p.kind != preparationKindLaunch || (existing.userID == p.userID && existing.guildID == p.guildID)
+}
+
+// startPreparationRun schedules every agent of the spec, its guild manager included, and starts the
+// run. A launch's run holds the scheduled capacity until it is reserved or released; an install's
+// or an update's holds none.
+func (s *Server) startPreparationRun(start preparationStart) (*launchPreparationRecord, bool, error) {
 	cache := s.preparationStore()
 	cache.createMu.Lock()
 	defer cache.createMu.Unlock()
@@ -290,43 +343,51 @@ func (s *Server) createPreparationRecord(blueprintID string, req LaunchGuildFrom
 	s.pruneLaunchPreparations(now)
 	cache.mu.Lock()
 	for _, existing := range cache.records {
-		if !existing.consumed && !existing.doomed && existing.userID == req.UserID && existing.orgID == req.OrgID && existing.blueprintID == blueprintID && existing.guildID == *req.GuildID && existing.response.Fingerprint == req.Fingerprint && existing.response.Status != "failed" && existing.response.Status != "canceled" {
+		if start.reuses(existing) {
 			cache.mu.Unlock()
 			return existing, false, nil
 		}
 	}
 	cache.mu.Unlock()
 
-	managerRequest, err := guild.BuildGuildManagerSpawnRequest(spec, req.OrgID, req.UserID)
+	holds := start.kind == preparationKindLaunch
+	release := func(agents []preparedAgent) {
+		if !holds {
+			return
+		}
+		for _, value := range agents {
+			scheduler.GlobalNodeRegistry.DeallocateCapacity(value.nodeID, scheduler.RequestedCapacity(value.spec))
+		}
+	}
+	managerRequest, err := guild.BuildGuildManagerSpawnRequest(start.spec, start.orgID, start.userID)
 	if err != nil {
 		return nil, false, err
 	}
 	agentSpecs := []protocol.AgentSpec{managerRequest.AgentSpec}
-	agentSpecs = append(agentSpecs, spec.Agents...)
+	agentSpecs = append(agentSpecs, start.spec.Agents...)
 	agents := make([]preparedAgent, 0, len(agentSpecs))
 	reg, err := registry.Load("", nil)
 	if err != nil {
 		return nil, false, err
 	}
 	for _, agentSpec := range agentSpecs {
-		profiles := dependencyProfiles[agentSpec.ID]
+		profiles := start.dependencyProfiles[agentSpec.ID]
 		nodeID, scheduleErr := scheduler.GlobalScheduler.ScheduleForCapabilityWithDependencyProfiles(
 			agentSpec,
 			profiles,
 			protocol.RuntimePreparationV1Capability,
 		)
 		if scheduleErr != nil {
-			for _, value := range agents {
-				scheduler.GlobalNodeRegistry.DeallocateCapacity(value.nodeID, scheduler.RequestedCapacity(value.spec))
-			}
+			release(agents)
 			return nil, false, &launchPreparationSetupError{code: "prepared_node_unavailable", err: scheduleErr}
 		}
-		entry, lookupErr := reg.LookupFor(agentSpec.ClassName, agentSpec.AppFor(req.OrgID))
-		if lookupErr != nil {
+		if !holds {
+			// Nothing will consume an install's or an update's run: the node is only chosen.
 			scheduler.GlobalNodeRegistry.DeallocateCapacity(nodeID, scheduler.RequestedCapacity(agentSpec))
-			for _, value := range agents {
-				scheduler.GlobalNodeRegistry.DeallocateCapacity(value.nodeID, scheduler.RequestedCapacity(value.spec))
-			}
+		}
+		entry, lookupErr := reg.LookupFor(agentSpec.ClassName, agentSpec.AppFor(start.orgID))
+		if lookupErr != nil {
+			release(append(agents, preparedAgent{spec: agentSpec, nodeID: nodeID}))
 			return nil, false, lookupErr
 		}
 		key := ""
@@ -344,13 +405,17 @@ func (s *Server) createPreparationRecord(blueprintID string, req LaunchGuildFrom
 
 	ctx, cancelCause := context.WithCancelCause(context.Background())
 	record := &launchPreparationRecord{
+		kind: start.kind,
 		response: LaunchPreparationResponse{
-			ID: newLaunchPreparationID(), Fingerprint: req.Fingerprint, Status: "queued", Phase: "python_runtime",
-			ExpiresAt: now.Add(cache.idleTTL),
+			ID: newLaunchPreparationID(), Kind: start.kind, Fingerprint: start.fingerprint, Status: "queued",
+			Phase: "python_runtime", ExpiresAt: now.Add(cache.idleTTL),
 		},
-		userID: req.UserID, orgID: req.OrgID, blueprintID: blueprintID, guildID: *req.GuildID,
-		preflightID: req.PreflightID, agents: agents, createdAt: now,
+		userID: start.userID, orgID: start.orgID, blueprintID: start.blueprintID, guildID: start.guildID,
+		preflightID: start.preflightID, agents: agents, createdAt: now,
 		cancel: func() { cancelCause(context.Canceled) },
+		// A run that holds no capacity has none to release.
+		released: !holds,
+		done:     make(chan struct{}),
 	}
 	// The deadline moves while units finish (extendPreparationDeadline), so it is a timer rather
 	// than the context's own deadline.
@@ -370,9 +435,7 @@ func (s *Server) createPreparationRecord(blueprintID string, req LaunchGuildFrom
 		cache.mu.Unlock()
 		record.expiry.Stop()
 		record.cancel()
-		for _, agent := range agents {
-			scheduler.GlobalNodeRegistry.DeallocateCapacity(agent.nodeID, scheduler.RequestedCapacity(agent.spec))
-		}
+		release(agents)
 		return nil, false, errors.New("launch preparation capacity is exhausted")
 	}
 	cache.records[record.response.ID] = record
@@ -425,6 +488,9 @@ type preparationRun struct {
 // listed at once, and the work that succeeded stays cached (launch-preparation-failures.md, "The
 // run"). The status stays preparing until the end: any other value ends a client's poll.
 func (s *Server) runLaunchPreparation(ctx context.Context, record *launchPreparationRecord) {
+	if record.done != nil {
+		defer close(record.done)
+	}
 	defer s.endLaunchPreparation(ctx, record)
 	s.updatePreparation(record, func(response *LaunchPreparationResponse) { response.Status = "preparing" })
 	run := &preparationRun{
@@ -525,9 +591,23 @@ func (s *Server) preparePython(ctx context.Context, run *preparationRun, nodeID 
 	s.completePreparationUnit(run.record, cached)
 }
 
-// prepareEnvironment prepares one environment. A node without the app's files is skipped for
-// another capable node, as a launch skips a node without the agent's class; the unit fails only
-// when no node is left.
+// nodeSpecificFailure says why a failure with this cause may not repeat on another node, or ""
+// when it would. A node may lack the app's files, and each node may use its own package index (the
+// index is part of the environment key), so a package that doesn't match its lock on one node may
+// match on another.
+func nodeSpecificFailure(cause string) string {
+	switch launchevents.Cause(cause) {
+	case launchevents.CauseForgeMisconfigured:
+		return "a node has no copy of the app"
+	case launchevents.CausePackageMismatch:
+		return "a node's package index served a package that doesn't match the lock"
+	}
+	return ""
+}
+
+// prepareEnvironment prepares one environment. A node without the app's files, or whose package
+// index served a package that doesn't match the lock, is skipped for another capable node, as a
+// launch skips a node without the agent's class; the unit fails only when no node is left.
 func (s *Server) prepareEnvironment(ctx context.Context, run *preparationRun, unit preparationUnit) {
 	tried := []string{}
 	for {
@@ -554,10 +634,10 @@ func (s *Server) prepareEnvironment(ctx context.Context, run *preparationRun, un
 			s.completePreparationUnit(run.record, cached)
 			return
 		}
-		if failure.Cause == string(launchevents.CauseForgeMisconfigured) {
+		if why := nodeSpecificFailure(failure.Cause); why != "" {
 			tried = append(tried, unit.nodeID)
 			if next, ok := s.rescheduleUnit(run.record, unit, tried); ok {
-				slog.Info("Launch preparation: a node has no copy of the app; trying another",
+				slog.Info("Launch preparation: "+why+"; trying another",
 					"preparation", run.record.response.ID, "node", unit.nodeID, "next", next.nodeID)
 				unit = next
 				continue
@@ -672,7 +752,7 @@ func (s *Server) prepareAttempt(ctx context.Context, record *launchPreparationRe
 		return s.unitFailure(record, unit, &protocol.PrepareFailure{Reason: string(reason), Cause: string(cause), Message: message})
 	}
 	for {
-		cached, err := s.prepareOnNodeFor(attemptCtx, record, unit.nodeID, unit.kind, agentSpec, cache.attemptTimeout)
+		cached, err := s.prepareOnNodeFor(attemptCtx, record, unit.nodeID, unit.kind, unitName(unit), agentSpec, cache.attemptTimeout)
 		if err == nil {
 			return cached, nil
 		}
@@ -695,7 +775,11 @@ func (s *Server) prepareAttempt(ctx context.Context, record *launchPreparationRe
 			return false, fail(launchevents.ReasonNodeUnavailable, launchevents.CauseTimeout,
 				"The machine didn't take the preparation in time")
 		case errors.As(err, &nodeErr):
-			return false, s.unitFailure(record, unit, nodeErr.classified())
+			failure := s.unitFailure(record, unit, nodeErr.classified())
+			if lines, ok := s.storedUnitLines(ctx, record, unit); ok {
+				failure.Lines = lines
+			}
+			return false, failure
 		case errors.Is(err, errPrepareNoAnswer) || attemptCtx.Err() != nil:
 			return false, fail(launchevents.ReasonNodeUnavailable, launchevents.CauseTimeout,
 				fmt.Sprintf("The machine didn't answer within %s", cache.attemptTimeout))
@@ -730,6 +814,35 @@ func (s *Server) unitAgents(record *launchPreparationRecord, unit preparationUni
 		agents = append(agents, PreparationUnitAgent{AgentID: spec.ID, AgentName: spec.Name})
 	}
 	return agents
+}
+
+// unitName names a unit's file in the log store: python_runtime, or its environment key.
+func unitName(unit preparationUnit) string {
+	if key := envKeyOf(unit); key != "" {
+		return key
+	}
+	return unit.kind
+}
+
+// storedUnitLines reads the lines of a unit's last attempt from the file its node wrote to the log
+// store, capped as a node's answer is. A node without the store, or writing another one, wrote none
+// here, and the node's answer stands.
+func (s *Server) storedUnitLines(ctx context.Context, record *launchPreparationRecord, unit preparationUnit) ([]string, bool) {
+	if s.logStore == nil {
+		return nil, false
+	}
+	key, err := logstore.PreparationKey(record.response.ID, unit.nodeID, unitName(unit))
+	if err != nil {
+		return nil, false
+	}
+	lines, found, err := s.logStore.ReadText(ctx, key)
+	if err != nil || !found {
+		if err != nil {
+			slog.Warn("Could not read a preparation unit's lines from the log store", "key", key, "error", err)
+		}
+		return nil, false
+	}
+	return protocol.CapLines(lines, protocol.MaxPrepareLines, protocol.MaxPrepareLineBytes), true
 }
 
 // envKeyOf is a unit's environment key without its node.
@@ -806,6 +919,13 @@ func (s *Server) finalizeLaunchPreparation(record *launchPreparationRecord) {
 	}
 	defer cache.mu.Unlock()
 	expiresAt := time.Now().UTC().Add(cache.idleTTL)
+	if !record.isLaunch() {
+		// Nothing consumes it: the environments stay on disk, where a launch finds them by key.
+		record.response.Status = "ready"
+		record.response.Phase = "complete"
+		record.response.ExpiresAt = expiresAt
+		return
+	}
 	for _, agent := range record.agents {
 		reserved, err := scheduler.GlobalPreparedPlacementMap.Reserve(scheduler.PreparedPlacement{
 			PreparationID: record.response.ID, GuildID: record.guildID, AgentID: agent.spec.ID,
@@ -865,8 +985,7 @@ func waitForStamp(ctx context.Context, d LeaderDecisions, nodeID string, wait ti
 var errPrepareNoAnswer = errors.New("runtime preparation timed out")
 
 // nodePrepareError is a node's refusal of a prepare command. Its text is the node's error, as
-// before, so app upgrades record what they did; failure is the node's classification, absent from
-// a node built before it.
+// before; failure is the node's classification, absent from a node built before it.
 type nodePrepareError struct {
 	text    string
 	failure *protocol.PrepareFailure
@@ -894,15 +1013,13 @@ func (e *nodePrepareError) classified() *protocol.PrepareFailure {
 	}
 }
 
-func (s *Server) prepareOnNode(ctx context.Context, record *launchPreparationRecord, nodeID, kind string, agentSpec protocol.AgentSpec) (bool, error) {
-	return s.prepareOnNodeFor(ctx, record, nodeID, kind, agentSpec, launchPreparationTTL)
-}
-
-// prepareOnNodeFor sends one prepare command and waits up to wait for the node's answer.
-func (s *Server) prepareOnNodeFor(ctx context.Context, record *launchPreparationRecord, nodeID, kind string, agentSpec protocol.AgentSpec, wait time.Duration) (bool, error) {
+// prepareOnNodeFor sends one prepare command and waits up to wait for the node's answer. The node
+// writes the attempt's outcome to the log store under the preparation's id and the unit's name.
+func (s *Server) prepareOnNodeFor(ctx context.Context, record *launchPreparationRecord, nodeID, kind, unit string, agentSpec protocol.AgentSpec, wait time.Duration) (bool, error) {
 	requestID := "prepare-" + newLaunchPreparationID()
 	payload, _ := json.Marshal(protocol.PrepareRuntimeRequest{
 		RequestID: requestID, OrganizationID: record.orgID, GuildID: record.guildID, Kind: kind, AgentSpec: agentSpec,
+		PreparationID: record.response.ID, Unit: unit,
 	})
 	message := control.ControlMessageWrapper{Command: "prepare_runtime", Payload: payload}
 	if s.decisions != nil {
@@ -1169,10 +1286,17 @@ func (s *Server) handleCancelLaunchPreparation() http.HandlerFunc {
 	}
 }
 
+// launchPreparationIdentityMatches is who may read and cancel a preparation: a launch's, the user
+// and organization that created it; an install's or an update's, any member of the organization it
+// prepares for, since it prepares that organization's environments and holds no chat.
 func launchPreparationIdentityMatches(r *http.Request, record *launchPreparationRecord) bool {
 	userID := strings.TrimSpace(r.Header.Get("X-Forge-Effective-User"))
 	orgID := strings.TrimSpace(r.Header.Get("X-Forge-Effective-Org"))
-	return (userID == "" || userID == record.userID) && (orgID == "" || orgID == record.orgID)
+	orgMatches := orgID == "" || orgID == record.orgID
+	if !record.isLaunch() {
+		return orgMatches
+	}
+	return (userID == "" || userID == record.userID) && orgMatches
 }
 
 func (s *Server) validateLaunchPreparation(id string, req LaunchGuildFromBlueprintRequest, blueprintID, fingerprint string) (*launchPreparationRecord, string) {
@@ -1213,7 +1337,7 @@ func (s *Server) validateLaunchPreparation(id string, req LaunchGuildFromBluepri
 		s.releasePreparationPlacements(record)
 		return nil, code
 	}
-	if record.userID != req.UserID || record.orgID != req.OrgID || record.blueprintID != blueprintID || req.GuildID == nil || record.guildID != *req.GuildID || record.response.Fingerprint != fingerprint {
+	if !record.isLaunch() || record.userID != req.UserID || record.orgID != req.OrgID || record.blueprintID != blueprintID || req.GuildID == nil || record.guildID != *req.GuildID || record.response.Fingerprint != fingerprint {
 		cache.mu.Unlock()
 		return nil, "dependency_prepare_failed"
 	}

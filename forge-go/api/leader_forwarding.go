@@ -23,7 +23,7 @@ type Leadership interface {
 
 // leaderRoutes are the endpoints that decide a placement, hold a reservation, or use what only the
 // leader holds in memory: launch preflights and their secret and OAuth actions, launch
-// preparations and the launch that consumes one, OAuth flows, app upgrade runs, Relaunch and Retry.
+// preparations (an app's install run included) and the launch that consumes one, OAuth flows, app upgrade runs, Relaunch and Retry.
 var leaderRoutes = []struct {
 	method string
 	path   *regexp.Regexp
@@ -36,6 +36,8 @@ var leaderRoutes = []struct {
 	{http.MethodPost, regexp.MustCompile(`^/catalog/blueprints/[^/]+/guilds/preflight$`)},
 	{http.MethodPost, regexp.MustCompile(`^/catalog/launch-preflights/[^/]+/requirements/[^/]+/(secret|oauth)$`)},
 	{http.MethodPost, regexp.MustCompile(`^/catalog/blueprints/[^/]+/guilds/preparations$`)},
+	// An app's install run is a launch preparation's run, held in the leader's memory.
+	{http.MethodPost, regexp.MustCompile(`^/catalog/apps/[^/]+/[^/]+/preparations$`)},
 	{http.MethodGet, regexp.MustCompile(`^/catalog/launch-preparations/[^/]+$`)},
 	{http.MethodDelete, regexp.MustCompile(`^/catalog/launch-preparations/[^/]+$`)},
 	{http.MethodPost, regexp.MustCompile(`^/catalog/blueprints/[^/]+/guilds$`)},

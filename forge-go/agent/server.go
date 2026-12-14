@@ -26,6 +26,7 @@ import (
 	"github.com/rustic-ai/forge/forge-go/guild"
 	"github.com/rustic-ai/forge/forge-go/guild/store"
 	"github.com/rustic-ai/forge/forge-go/launchevents"
+	"github.com/rustic-ai/forge/forge-go/logstore"
 	"github.com/rustic-ai/forge/forge-go/messaging"
 	"github.com/rustic-ai/forge/forge-go/nodestate"
 	"github.com/rustic-ai/forge/forge-go/protocol"
@@ -497,6 +498,15 @@ func StartServer(ctx context.Context, cfg *ServerConfig) error {
 		maxFileUploadBytes = filesystem.DefaultMaxFileUploadBytes
 	}
 
+	// Every replica reads the agents' lines from the log store the nodes write
+	// (launch-verdicts-and-agent-status.md, "Logs for one agent"); hosted Forge shares one.
+	logStore, err := logstore.Open(serverCtx, logstore.ConfiguredLocation())
+	if err != nil {
+		return fmt.Errorf("open the log store: %w", err)
+	}
+	defer func() { _ = logStore.Close() }()
+	l.Info("Reading agent lines from the log store", "log_store", logStore.Location())
+
 	httpServer := api.NewServer(db, statusStore, controlPlane, msgBackend, fileStore, cfg.ListenAddress).
 		WithDataDir(fsRoot).
 		WithMaxFileUploadBytes(maxFileUploadBytes).
@@ -505,7 +515,7 @@ func StartServer(ctx context.Context, cfg *ServerConfig) error {
 		WithLaunchPreparationControl(controlPlane).
 		WithLeadership(serverLeadership{elector: leading, db: db}).
 		WithLeaderDecisions(reconciler).
-		WithAgentLog(reconciler)
+		WithAgentLog(reconciler, logStore)
 	preparations.Store(httpServer)
 	if err := httpServer.ValidateConfiguration(); err != nil {
 		return err

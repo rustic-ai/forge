@@ -109,6 +109,23 @@ export FORGE_APPS_DIR=/mnt/forge-apps
 
 A node that has no copy of an app, or a copy that doesn't match the installed one, can't prepare its agents. Launch preparation then tries another capable node, and when none is left it fails the agent's environment with the cause `forge_misconfigured` and a message naming the app and its version ("This machine has no copy of ai.example.echo 1.0.0") and the node's id.
 
+Each node can also use its own package index (`UV_DEFAULT_INDEX`, `UV_INDEX`). When the index a node uses serves a package file other than the one the app is locked to, uv reports a hash mismatch, and the node fails the environment with the cause `package_mismatch`. Launch preparation tries another capable node for that cause too, since another node's index may serve the locked file, and fails the agent's environment, final, only when none is left. Give every node the same index, or mirrors that serve PyPI's files unchanged.
+
+## Share the log store
+
+Nodes write agents' output and preparation units' output to a log store, and any server replica reads an agent's lines from it, whichever node ran the launch and whether or not that node is still up. Set `FORGE_LOG_STORE` to the same location on every server replica and every node: a folder (a path or a `file://` URL on a shared volume, mounted at the same path everywhere) or an `s3://` bucket and prefix. Without it, each process uses `logs` under its own Forge home, which only a single-machine deployment shares.
+
+```bash
+# On every server replica and every worker node
+export FORGE_LOG_STORE=s3://forge-logs/prod?region=eu-west-1
+# or a shared mount
+export FORGE_LOG_STORE=/mnt/forge-logs
+```
+
+S3 credentials come from the usual AWS environment, as the filesystem's do; settings such as `region` or `endpoint` go in the URL's query. A node announces the location, without its query, in its `log_store` capability; when it differs from the server's, an agent's lines read `store_mismatch` and the server logs both locations. A node that can't open the store runs without the capability (its agents' lines read `not_supported`); a server that can't open it doesn't start. The leader removes what is older than 7 days, hourly.
+
+A node scrubs each line before it leaves the machine, and lines are stored scrubbed. It names its own folders and ids: its Forge home becomes `<forge-home>`, an environment's folder under it (`envs/<32 hex>` or `envs/platform-<32 hex>`) becomes `<env>`, and the chat's and the agent's ids become `<chat-id>` and `<agent-id>`, also inside a path. It then replaces with `<secret>` the values it injected as secrets, and strings that look like secrets: Bearer and Basic credentials, credentials in a URL, the value of a secret-named pair (`api_key=…`, `"token": "…"`, a URL's `sig=`), hex runs of 32 or more characters, and long runs of 24 or more characters that mix letters and digits. Paths and URLs are kept: in a path, and in a URL up to its `?` or `#`, each segment is judged alone, so only a long random segment is removed, while a query or fragment is judged whole. A traceback reads `File "<forge-home>/envs/<env>/lib/python3.13/site-packages/…/agent.py"`. A secret that is a short path segment, such as some webhook keys, is kept, unless a secret name or URL credentials catch it. Email addresses and paths outside the Forge home stay in the lines; Studio replaces them when it builds a report.
+
 ## Identity headers
 
 Forge reads the caller's identity from two headers: `X-Forge-Effective-User` and `X-Forge-Effective-Org`. A launch preparation, and the uv output its failures carry, is answered only to the user and organization that created it, but that check passes when the headers are absent. A hosted front end must therefore set both headers on every request it sends to Forge, from the signed-in user, and drop any value a client sent.

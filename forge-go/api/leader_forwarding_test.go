@@ -61,6 +61,7 @@ func TestLeaderForwarding(t *testing.T) {
 			{http.MethodPost, "/catalog/launch-preflights/f1/requirements/r1/secret"},
 			{http.MethodPost, "/catalog/launch-preflights/f1/requirements/r1/oauth"},
 			{http.MethodPost, "/catalog/blueprints/b1/guilds/preparations"},
+			{http.MethodPost, "/catalog/apps/com.example.app/1.0.0/preparations"},
 			{http.MethodGet, "/catalog/launch-preparations/p1"},
 			{http.MethodDelete, "/catalog/launch-preparations/p1"},
 			{http.MethodPost, "/catalog/blueprints/b1/guilds"},

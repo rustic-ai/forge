@@ -13,6 +13,7 @@ import (
 	otelprom "go.opentelemetry.io/otel/exporters/prometheus"
 	metricapi "go.opentelemetry.io/otel/metric"
 	metricnoop "go.opentelemetry.io/otel/metric/noop"
+	"go.opentelemetry.io/otel/sdk/instrumentation"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 )
 
@@ -287,6 +288,13 @@ func resetMetricProvider() {
 
 func metricViews() []sdkmetric.View {
 	return []sdkmetric.View{
+		// gocloud.dev/blob meters each driver (fileblob, s3blob, memblob) under its own scope with the
+		// same metric names and labels. Without scope labels, a process using two drivers (a log store
+		// and a filesystem on different backends) collects duplicates and /metrics answers 500.
+		sdkmetric.NewView(
+			sdkmetric.Instrument{Scope: instrumentation.Scope{Name: "gocloud.dev/blob"}},
+			sdkmetric.Stream{Aggregation: sdkmetric.AggregationDrop{}},
+		),
 		histogramView("forge_api_request_duration_seconds", prometheus.DefBuckets),
 		histogramView("forge_message_lead_time_seconds", prometheus.DefBuckets),
 		histogramView("forge_node_heartbeat_latency_seconds", prometheus.DefBuckets),

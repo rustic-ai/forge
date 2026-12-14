@@ -20,6 +20,7 @@ With several server replicas, only the one holding the leader lease decides plac
 | POST | `/catalog/launch-preflights/{id}/requirements/{requirement_id}/secret` |
 | POST | `/catalog/launch-preflights/{id}/requirements/{requirement_id}/oauth` |
 | POST | `/catalog/blueprints/{id}/guilds/preparations` |
+| POST | `/catalog/apps/{app_id}/{version}/preparations` |
 | GET, DELETE | `/catalog/launch-preparations/{id}` |
 | POST | `/catalog/blueprints/{id}/guilds` |
 | POST | `/oauth/organizations/{org_id}/providers/{provider_id}/authorize` |
@@ -31,7 +32,31 @@ A follower answers `503 Service Unavailable` with `Retry-After: 5` instead when 
 
 ### Launch preparation failures
 
-`GET /catalog/launch-preparations/{id}` keeps `status` at `preparing` while failed units are recorded and the others continue, and turns `failed` once the run ends with any unit failed. Every failed unit (Python on a node, or an agent environment with the agents that share it) is listed in `error.units`, with its `reason`, `cause`, `terminal`, `message` and, once the status is `failed`, `lines`, the tail of uv's output scrubbed of secrets. `error.message` is the first failed unit's message and `error.terminal` is true when every failed unit's cause is final. Temporary causes are retried on the launch schedule; while a unit waits, `retrying` gives the attempt and `retry_in_s`, counted from `generated_at`. The response answers only the user and organization that created the preparation (`X-Forge-Effective-User`, `X-Forge-Effective-Org`), and is capped at 512 KB.
+Every preparation response has a `kind`: `launch`, `install` or `update`. Only a `launch` run holds capacity and reserves its placements; an install's or an update's prepares the same units on the same nodes and reserves nothing.
+
+`GET /catalog/launch-preparations/{id}` keeps `status` at `preparing` while failed units are recorded and the others continue, and turns `failed` once the run ends with any unit failed. Every failed unit (Python on a node, or an agent environment with the agents that share it) is listed in `error.units`, with its `reason`, `cause`, `terminal`, `message` and, once the status is `failed`, `lines`, the tail of uv's output scrubbed of secrets, read from the file the node wrote to the log store for that unit (see [Logs](#get-apiguildsguild_idagentsagent_idlog)), else the node's own answer. `error.message` is the first failed unit's message and `error.terminal` is true when every failed unit's cause is final. Temporary causes are retried on the launch schedule; while a unit waits, `retrying` gives the attempt and `retry_in_s`, counted from `generated_at`. A launch's run answers only the user and organization that created it (`X-Forge-Effective-User`, `X-Forge-Effective-Org`); an install's or an update's, any member of its organization, who may also cancel it with `DELETE`. The response is capped at 512 KB.
+
+### POST /catalog/apps/{app_id}/{version}/preparations
+
+Starts an install run for an installed app version: Python on each node, then each agent environment, on the nodes the scheduler would place the app's agents on, materialized with the organization's default configuration (`api/app_preparation.go`). It reserves nothing and creates no guild; the run's guild id is a synthetic `prep-install-…` id.
+
+The body is optional: `{"user_id": "...", "organization_id": "..."}`, as the install endpoints take. `X-Forge-Effective-User` and `X-Forge-Effective-Org` take precedence over it, so a hosted caller can't name another organization; without headers or body, the local identity is used.
+
+| Status | Body | Meaning |
+|---|---|---|
+| 202 | preparation | Install run started |
+| 200 | preparation | A running or ready install run of the same version and configuration |
+| 204 | none | Nothing to prepare: the app doesn't materialize with the organization's defaults (a required setting with no default). The first launch prepares it. |
+| 403 | error | The user may not launch the app |
+| 404 | error | The version isn't installed for the organization |
+| 422 | error | No user or organization |
+| 503 | error or failed preparation | As for a launch preparation, below |
+
+Poll it at `GET /catalog/launch-preparations/{id}`. An app update prepares the new version on an `update` run the same way, under the chat's organization; the update record (`GET /api/guilds/{id}/upgrades/{upgrade_id}`) names it in `preparation_id` once it has started. A run that ends failed fails the update with its first failed unit's message, and the chat stays on its version. Cancelling the run with `DELETE` fails the update; cancelling the update cancels the run.
+
+The run lives only in the leader's memory, so when an update's run ends `failed` with failed units, the update keeps the run's final snapshot in `preparation`: the same body as `GET /catalog/launch-preparations/{id}` returned at that moment, with its status, error and each unit's agents, cause, `terminal` verdict, message and lines, capped as the snapshot caps them (`api/app_preparation.go`). It is written in the same database update as the change to `failed`, so an update never reads `failed` without it. The lines were already scrubbed on the node, as in the log store, and node ids are stored as they are. The snapshot lasts as long as the update's row; it has no expiry of its own. No snapshot is kept for a cancelled update, nor for one that failed in `preparing` without a run's units: a plan that doesn't decode, "the chat is gone", "couldn't tell whether the chat runs", recovery's "the server preparing the update stopped" after the leader changed, a run that failed to start, or one that failed with no units (an expired run included). Those keep only `problem`.
+
+`GET /api/guilds/{id}/upgrades/{upgrade_id}` returns `preparation` with the units' lines. `last_upgrade` on `GET /api/guilds/{id}/app` and each update in `GET /api/guilds/{id}/upgrades` carry it without them (no `lines` key), which keeps those responses small.
 
 A `503` from creating or reading a preparation is either forwarding's, with `Retry-After`, or, when creating, a preparation that couldn't be set up (no capable node), whose body is a failed preparation and which has no `Retry-After`.
 
@@ -48,14 +73,14 @@ Guild routes persist a `protocol.GuildSpec`, bootstrap the store rows, and enque
 
 ### GET /api/guilds/{guild_id}/agents/{agent_id}/log
 
-One agent's recent lines: its stdout and stderr, and the node's own lines about its launch (source `forge`), oldest first. Any replica answers (`api/agent_log.go`). It asks only the nodes that may hold them: the nodes of the launch's attempts on its placement row, else the nodes whose record lists the launch, else every node with a live record. Each node gets a `log` request on its control queue with a reply id of its own, and the replica waits up to 3 s. A node keeps the last 500 lines of each launch for an hour after the launch ends, and removes the launch's secret values and secret-like strings from each line before keeping it. A node whose record lacks the `agent_log` capability isn't asked.
+One agent's recent lines: its stdout and stderr, and the node's own lines about its launch (source `forge`), oldest first. Any replica answers, from the shared log store (`FORGE_LOG_STORE`, see [Distributed Deployment](../guides/distributed-deployment/#share-the-log-store)); no node is asked (`api/agent_log.go`). A node removes the launch's secret values and secret-like strings from each line, then writes the launch's new lines as a segment, `agents/{org_id}/{guild_id}/{agent_id}/{launch_id}/{seq}.log`, every 5 s while there are any and when the launch ends. A launch keeps at most 5 MB of segments, its oldest removed first, so lines of every attempt, on any node, are read together. A node also writes each preparation unit's output to `preparations/{preparation_id}/{node_id}/{unit}.log`, replaced on each attempt. The leader removes a launch's segments and a preparation's files hourly, 7 days after they were last written.
 
 | Query | Default | Notes |
 |---|---|---|
-| `launch_id` | the agent's current launch | an earlier launch's lines while a node still keeps them |
+| `launch_id` | the agent's newest launch in the store | an earlier launch's lines, for 7 days after it ends |
 | `limit` | 200 | at most 500 |
 
-The response is `{launch_id, lines: [{at, source, text, node_id}], dropped, reason}`. With no lines, `reason` says why: `no_launch` (the agent has none yet), `node_gone` (no node of the launch holds a lease), `not_retained` (no node still keeps them) or `not_supported` (its nodes predate the endpoint).
+The response is `{launch_id, lines: [{at, source, text, node_id}], dropped, reason}`. With no lines, `reason` says why: `no_launch` (the agent has none in the store yet), `not_retained` (the launch is past the 7 days), `not_supported` (the node running it has no `log_store` capability: it predates the store or couldn't open it) or `store_mismatch` (the node writes another store than this server reads; the server logs the two locations). `node_gone` is no longer sent. `dropped` counts the older lines of the segments read, not of older segments.
 
 The guild's creator may read any agent's lines, and so may a user whose own agent (`upa-{user}`) is in the guild. A user agent's lines go only to that user. Others get `403`; an agent that isn't in the guild gets `404`.
 

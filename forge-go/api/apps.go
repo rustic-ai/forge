@@ -118,6 +118,7 @@ func (s *Server) registerAppRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /catalog/apps", sameSiteOnly(s.handleInstallApp()))
 	mux.HandleFunc("GET /catalog/apps", s.handleListApps())
 	mux.HandleFunc("DELETE /catalog/apps/{app_id}/{version}", sameSiteOnly(s.handleUninstallApp()))
+	mux.HandleFunc("POST /catalog/apps/{app_id}/{version}/preparations", s.handleCreateAppPreparation())
 	mux.HandleFunc("GET /catalog/blueprints/{id}/export", s.handleExportBlueprint())
 }
 

@@ -19,6 +19,7 @@ import (
 	"github.com/rustic-ai/forge/forge-go/infraevents"
 	"github.com/rustic-ai/forge/forge-go/keychain"
 	"github.com/rustic-ai/forge/forge-go/launchevents"
+	"github.com/rustic-ai/forge/forge-go/logstore"
 	"github.com/rustic-ai/forge/forge-go/messaging"
 	"github.com/rustic-ai/forge/forge-go/modelfit"
 	"github.com/rustic-ai/forge/forge-go/oauth"
@@ -55,9 +56,14 @@ type Server struct {
 	launchPreflights   *launchPreflightCache
 	launchPreparations *launchPreparationStore
 	preparationControl control.ControlPlane
-	// liveRecords, when set, are the node records the agent log endpoint asks from.
-	liveRecords      LiveRecords
-	upgradePlanStore *upgradePlanCache
+	// liveRecords, when set, are the node records the agent log endpoint reads a running launch's
+	// node from.
+	liveRecords LiveRecords
+	// logStore is the shared log store the nodes write and this server reads (WithAgentLog);
+	// logStoreMismatches the nodes writing another store, logged once each.
+	logStore           *logstore.Store
+	logStoreMismatches sync.Map
+	upgradePlanStore   *upgradePlanCache
 	// upgradeOwner names this server when it claims a chat update.
 	upgradeOwner string
 	// upgradeTimings overrides defaultUpgradeTimings in tests.
@@ -265,6 +271,7 @@ func (s *Server) Start(ctx context.Context) error {
 		s.StartAppUpgradeRecovery(ctx)
 		s.StartAppStoreRefresh(ctx)
 	}
+	s.StartLogStoreSweep(ctx)
 
 	errChan := make(chan error, 1)
 	go func() {

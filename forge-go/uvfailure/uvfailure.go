@@ -73,7 +73,8 @@ var rules = []rule{
 		regexp.MustCompile(`(\S+ has no wheels with a matching [^,(]*?tag(?: \([^)]*\))?)`), clause},
 	{launchevents.CauseDependencyUnresolvable,
 		regexp.MustCompile(`(\S+ has no (?:usable|compatible) wheels?[^,]*)`), clause},
-	{launchevents.CauseDependencyUnresolvable, regexp.MustCompile("^(Hash mismatch for `[^`]+`)"), clause},
+	// The index served a file other than the one the app is locked to.
+	{launchevents.CausePackageMismatch, regexp.MustCompile("^(Hash mismatch for `[^`]+`)"), clause},
 	{launchevents.CauseDependencyUnresolvable,
 		regexp.MustCompile("^(Failed to (?:download and )?build `[^`]+`)"), clause},
 	{launchevents.CauseDependencyUnresolvable, becausePattern, because},

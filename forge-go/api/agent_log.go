@@ -2,28 +2,26 @@ package api
 
 import (
 	"context"
-	"encoding/json"
+	"errors"
+	"log/slog"
 	"net/http"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
-	"github.com/rustic-ai/forge/forge-go/control"
 	"github.com/rustic-ai/forge/forge-go/guild/store"
+	"github.com/rustic-ai/forge/forge-go/launchevents"
+	"github.com/rustic-ai/forge/forge-go/logstore"
 	"github.com/rustic-ai/forge/forge-go/nodestate"
 	"github.com/rustic-ai/forge/forge-go/protocol"
 	"github.com/rustic-ai/forge/forge-go/scheduler"
 )
 
 // The agent log endpoint (launch-verdicts-and-agent-status.md, "Logs for one agent"): one agent's
-// recent lines, served by the nodes that ran its launch, through any replica.
+// recent lines, read from the shared log store the nodes write, by any replica.
 
 const (
-	// agentLogWait is how long the replica waits for the nodes it asked.
-	agentLogWait = 3 * time.Second
 	// agentLogDefaultLimit and agentLogMaxLimit bound the lines returned.
 	agentLogDefaultLimit = 200
 	agentLogMaxLimit     = 500
@@ -31,10 +29,10 @@ const (
 
 // Why an answer has no lines.
 const (
-	agentLogNoLaunch    = "no_launch"     // the agent has no launch yet (a waiting row)
-	agentLogNodeGone    = "node_gone"     // the launch's nodes no longer hold a lease
-	agentLogNotRetained = "not_retained"  // no node still holds the launch's lines
-	agentLogUnsupported = "not_supported" // no node that may hold them serves logs
+	agentLogNoLaunch      = "no_launch"      // the agent has no launch in the store (a waiting row)
+	agentLogNotRetained   = "not_retained"   // the launch is past the store's retention
+	agentLogUnsupported   = "not_supported"  // the node running the launch writes no log store
+	agentLogStoreMismatch = "store_mismatch" // the node running the launch writes another store
 )
 
 // LiveRecords reads the node records every replica keeps.
@@ -44,10 +42,11 @@ type LiveRecords interface {
 
 var _ LiveRecords = (*scheduler.Reconciler)(nil)
 
-// WithAgentLog lets the server answer the agent log endpoint from the node records; it asks the
-// nodes over the launch preparation control plane.
-func (s *Server) WithAgentLog(records LiveRecords) *Server {
+// WithAgentLog lets the server answer the agent log endpoint from the log store, and say from the
+// node records why a running launch has no lines there.
+func (s *Server) WithAgentLog(records LiveRecords, logs *logstore.Store) *Server {
 	s.liveRecords = records
+	s.logStore = logs
 	return s
 }
 
@@ -63,7 +62,7 @@ type AgentLogLine struct {
 type AgentLogResponse struct {
 	LaunchID string         `json:"launch_id,omitempty"`
 	Lines    []AgentLogLine `json:"lines"`
-	// Dropped counts older lines not returned.
+	// Dropped counts older lines not returned, of those read.
 	Dropped int `json:"dropped,omitempty"`
 	// Reason says why there are no lines, when there are none.
 	Reason string `json:"reason,omitempty"`
@@ -134,140 +133,132 @@ func (s *Server) handleGetAgentLog(w http.ResponseWriter, r *http.Request) {
 		}
 		limit = min(n, agentLogMaxLimit)
 	}
-	if s.preparationControl == nil || s.liveRecords == nil {
-		ReplyError(w, http.StatusServiceUnavailable, "the control plane is unavailable")
+	launchID := r.URL.Query().Get("launch_id")
+	if launchID != "" && !logstore.ValidName(launchID) {
+		ReplyError(w, http.StatusUnprocessableEntity, "invalid launch_id")
 		return
 	}
-	ReplyJSON(w, http.StatusOK, s.agentLog(r.Context(), guildID, agentID, r.URL.Query().Get("launch_id"), limit))
+	if s.logStore == nil {
+		ReplyError(w, http.StatusServiceUnavailable, "the log store is unavailable")
+		return
+	}
+	resp, err := s.agentLog(r.Context(), model, agentID, launchID, limit)
+	if err != nil {
+		ReplyError(w, http.StatusServiceUnavailable, "the log store couldn't be read: "+err.Error())
+		return
+	}
+	ReplyJSON(w, http.StatusOK, resp)
 }
 
-// agentLog asks the nodes that may hold the launch's lines and merges their answers.
-func (s *Server) agentLog(ctx context.Context, guildID, agentID, launchID string, limit int) AgentLogResponse {
-	records := s.liveRecords.LiveRecords()
-	live := map[string]nodestate.NodeRecord{}
-	for _, rec := range records {
-		live[rec.NodeID] = rec
-	}
-	nodes, launchID, known := s.agentLogNodes(guildID, agentID, launchID, records)
-	if launchID == "" && !known {
-		return AgentLogResponse{Lines: []AgentLogLine{}, Reason: agentLogNoLaunch}
-	}
-	var asked []string
-	for _, id := range nodes {
-		if rec, ok := live[id]; ok && slices.Contains(rec.Capabilities, protocol.AgentLogCapability) {
-			asked = append(asked, id)
+// agentLog reads a launch's newest lines from the log store, only under the path's guild and
+// agent: a launch of another guild or agent is never reached. Without a launch id it answers for
+// the agent's newest launch in the store.
+func (s *Server) agentLog(ctx context.Context, model *store.GuildModel, agentID, launchID string, limit int) (AgentLogResponse, error) {
+	orgID := model.OrganizationID
+	if launchID == "" {
+		latest, err := s.logStore.LatestLaunch(ctx, orgID, model.ID, agentID)
+		if err != nil && !errors.Is(err, logstore.ErrInvalidName) {
+			return AgentLogResponse{}, err
 		}
+		launchID = latest
 	}
-	if len(asked) == 0 {
-		reason := agentLogNodeGone
-		if len(nodes) > 0 && len(live) > 0 {
-			for _, id := range nodes {
-				if _, ok := live[id]; ok {
-					reason = agentLogUnsupported
-				}
-			}
-		}
-		return AgentLogResponse{LaunchID: launchID, Lines: []AgentLogLine{}, Reason: reason}
-	}
-	answers := s.askNodesForLog(ctx, asked, guildID, agentID, launchID, limit)
 	resp := AgentLogResponse{LaunchID: launchID, Lines: []AgentLogLine{}}
-	for _, a := range answers {
-		if resp.LaunchID == "" {
-			resp.LaunchID = a.LaunchID
+	if launchID != "" {
+		lines, dropped, _, found, err := s.logStore.ReadLaunch(ctx, orgID, model.ID, agentID, launchID, limit)
+		if err != nil && !errors.Is(err, logstore.ErrInvalidName) {
+			return AgentLogResponse{}, err
 		}
-		resp.Dropped += a.Dropped
-		for _, l := range a.Lines {
-			resp.Lines = append(resp.Lines, AgentLogLine{At: l.At, Source: l.Source, Text: l.Text, NodeID: a.NodeID})
+		if found {
+			resp.Dropped = dropped
+			for _, l := range lines {
+				resp.Lines = append(resp.Lines, AgentLogLine{At: l.At, Source: l.Source, Text: l.Text, NodeID: l.NodeID})
+			}
+			return resp, nil
+		}
+		if minted, ok := launchevents.LaunchIDTime(launchID); ok && time.Since(minted) > logstore.Retention {
+			resp.Reason = agentLogNotRetained
+			return resp, nil
 		}
 	}
-	sort.SliceStable(resp.Lines, func(i, j int) bool { return resp.Lines[i].At.Before(resp.Lines[j].At) })
-	if over := len(resp.Lines) - limit; over > 0 {
-		resp.Lines = resp.Lines[over:]
-		resp.Dropped += over
+	// No lines: say why when the node running the launch doesn't write this store.
+	if reason := s.agentLogNodeReason(model.ID, agentID, launchID); reason != "" {
+		resp.Reason = reason
+	} else if launchID == "" {
+		resp.Reason = agentLogNoLaunch
 	}
-	if len(answers) == 0 {
-		resp.Reason = agentLogNotRetained
-	}
-	return resp
+	return resp, nil
 }
 
-// agentLogNodes names the nodes that may hold a launch's lines: the nodes of its attempts, from
-// its placement row; else the nodes whose inventory lists it; else, for an ended launch neither
-// names, every node with a live record. Without a launch id it resolves the agent's current
-// launch. known is false when the agent has no launch anywhere.
-func (s *Server) agentLogNodes(guildID, agentID, launchID string, records []nodestate.NodeRecord) (nodes []string, launch string, known bool) {
-	add := func(id string) {
-		if id != "" && !slices.Contains(nodes, id) {
-			nodes = append(nodes, id)
-		}
+// agentLogNodeReason looks for the node running the agent's launch in the node records: a node
+// without the log_store capability writes no lines (not_supported), and one writing another store
+// writes them where this server doesn't read (store_mismatch), which the server logs once per node.
+func (s *Server) agentLogNodeReason(guildID, agentID, launchID string) string {
+	if s.liveRecords == nil {
+		return ""
 	}
-	if s.store != nil {
-		if row, ok, err := s.store.GetPlacement(guildID, agentID, launchID); err == nil && ok {
-			launchID, known = row.LaunchID, true
-			for _, id := range strings.Split(row.AttemptNodes, ",") {
-				add(id)
-			}
-			add(row.NodeID)
-		}
-	}
-	for _, rec := range records {
+	for _, rec := range s.liveRecords.LiveRecords() {
 		for _, e := range rec.Running {
-			if e.GuildID == guildID && e.AgentID == agentID && (launchID == "" || e.LaunchID == launchID) {
-				if launchID == "" {
-					launchID = e.LaunchID
-				}
-				known = true
-				add(rec.NodeID)
+			if e.GuildID != guildID || e.AgentID != agentID || (launchID != "" && e.LaunchID != launchID) {
+				continue
 			}
+			if !slices.Contains(rec.Capabilities, protocol.LogStoreCapability) {
+				return agentLogUnsupported
+			}
+			if rec.LogStore != s.logStore.Location() {
+				if _, logged := s.logStoreMismatches.LoadOrStore(rec.NodeID+"\x00"+rec.LogStore, true); !logged {
+					slog.Warn("A node writes another log store than this server reads; its agents' lines can't be served",
+						"node_id", rec.NodeID, "node_log_store", rec.LogStore, "server_log_store", s.logStore.Location())
+				}
+				return agentLogStoreMismatch
+			}
+			return ""
 		}
 	}
-	if len(nodes) == 0 && launchID != "" {
-		for _, rec := range records {
-			add(rec.NodeID)
-		}
-	}
-	return nodes, launchID, known
+	return ""
 }
 
-// askNodesForLog sends a log request to each node, with a reply id of its own, and waits up to
-// agentLogWait for all of them. A node without the lines stays silent; the request expires with
-// the wait, so a gone node never answers it later.
-func (s *Server) askNodesForLog(ctx context.Context, nodes []string, guildID, agentID, launchID string, limit int) []protocol.LogResponse {
-	ctx, cancel := context.WithTimeout(ctx, agentLogWait)
-	defer cancel()
-	deadline, _ := ctx.Deadline()
-	var mu sync.Mutex
-	var answers []protocol.LogResponse
-	var wg sync.WaitGroup
-	for _, nodeID := range nodes {
-		wg.Add(1)
-		go func(nodeID string) {
-			defer wg.Done()
-			requestID := "log-" + newLaunchPreparationID()
-			payload, _ := json.Marshal(protocol.LogRequest{
-				RequestID: requestID, GuildID: guildID, AgentID: agentID, LaunchID: launchID,
-				Limit: limit, ExpiresAt: deadline,
-			})
-			wrapper, _ := json.Marshal(control.ControlMessageWrapper{Command: "log", Payload: payload})
-			if err := s.preparationControl.Push(ctx, scheduler.NodeControlTopic(nodeID), wrapper); err != nil {
-				return
-			}
-			raw, err := s.preparationControl.WaitResponse(ctx, requestID, time.Until(deadline))
-			if err != nil || len(raw) == 0 {
-				return
-			}
-			var answer protocol.LogResponse
-			if json.Unmarshal(raw, &answer) != nil {
-				return
-			}
-			if answer.NodeID == "" {
-				answer.NodeID = nodeID
-			}
-			mu.Lock()
-			answers = append(answers, answer)
-			mu.Unlock()
-		}(nodeID)
+// sweepLogStore removes the launches and preparations past the log store's retention, unless the
+// node records list the launch as still held. Only the leader sweeps.
+func (s *Server) sweepLogStore(ctx context.Context, now time.Time) {
+	if s.logStore == nil || !s.leads() {
+		return
 	}
-	wg.Wait()
-	return answers
+	held := map[logstore.LaunchRef]bool{}
+	if s.liveRecords != nil {
+		for _, rec := range s.liveRecords.LiveRecords() {
+			for _, e := range rec.Running {
+				held[logstore.LaunchRef{GuildID: e.GuildID, AgentID: e.AgentID, LaunchID: e.LaunchID}] = true
+			}
+		}
+	}
+	removed, err := s.logStore.Sweep(ctx, now, logstore.Retention, func(ref logstore.LaunchRef) bool {
+		ref.OrgID = ""
+		return held[ref]
+	})
+	if err != nil {
+		slog.Warn("Log store sweep failed", "error", err)
+	}
+	if removed > 0 {
+		slog.Info("Removed log store objects past retention", "objects", removed)
+	}
+}
+
+// StartLogStoreSweep sweeps the log store now and then every hour until ctx ends.
+func (s *Server) StartLogStoreSweep(ctx context.Context) {
+	if s.logStore == nil {
+		return
+	}
+	go func() {
+		s.sweepLogStore(ctx, time.Now())
+		ticker := time.NewTicker(logstore.SweepEvery)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				s.sweepLogStore(ctx, time.Now())
+			}
+		}
+	}()
 }

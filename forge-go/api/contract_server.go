@@ -33,6 +33,10 @@ func (s *Server) CreateLaunchPreparation(c *gin.Context, blueprintID string) {
 	s.dispatch(c, s.handleCreateLaunchPreparation(), map[string]string{"blueprint_id": blueprintID})
 }
 
+func (s *Server) CreateAppPreparation(c *gin.Context, appID string, version string) {
+	s.dispatch(c, s.handleCreateAppPreparation(), map[string]string{"app_id": appID, "version": version})
+}
+
 func (s *Server) GetLaunchPreparation(c *gin.Context, preparationID string) {
 	s.dispatch(c, s.handleGetLaunchPreparation(), map[string]string{"preparation_id": preparationID})
 }

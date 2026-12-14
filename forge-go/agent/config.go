@@ -50,10 +50,13 @@ type ClientConfig struct {
 	// built-in node"). Nil for a standalone node.
 	LeaseExempt func() bool
 
-	ServerURL               string
-	RedisURL                string
-	NATSUrl                 string
-	DataDir                 string
+	ServerURL string
+	RedisURL  string
+	NATSUrl   string
+	DataDir   string
+	// LogStore is the log store the node writes its lines to; empty is FORGE_LOG_STORE, else
+	// logs/ under the Forge home.
+	LogStore                string
 	CPUs                    int
 	Memory                  int
 	GPUs                    int

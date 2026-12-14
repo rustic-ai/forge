@@ -504,6 +504,45 @@ func TestPreparationRun_SkipsANodeWithoutTheApp(t *testing.T) {
 	assert.Equal(t, missing.Message, snapshot.Error.Units[0].Message)
 }
 
+// A package that doesn't match its lock on one node may match on another, whose package index
+// may differ: the unit moves to another capable node, and fails, final, only when none is left.
+func TestPreparationRun_PackageMismatchTriesAnotherNode(t *testing.T) {
+	mismatch := protocol.PrepareFailure{Reason: "dependency_install_failed", Cause: "package_mismatch", Terminal: true,
+		Message: "Hash mismatch for `alpha==1.0`"}
+	server, stub := preparationFixture(t, func(node string, request protocol.PrepareRuntimeRequest, _ int) []byte {
+		if request.AgentSpec.ClassName == workerClass && node == "node-1" {
+			return failedWith(request, mismatch)
+		}
+		return prepared(request)
+	}, "node-1", "node-2")
+	record := startPreparation(t, server, "guild-mismatch-moved", protocol.AgentSpec{ID: "w1", ClassName: workerClass})
+	snapshot := waitForPreparation(t, server, record)
+	assert.Equal(t, "ready", snapshot.Status)
+	assert.Equal(t, 0, snapshot.FailedUnits)
+	placement, ok := scheduler.GlobalPreparedPlacementMap.Find("guild-mismatch-moved", "w1")
+	require.True(t, ok)
+	assert.Equal(t, "node-2", placement.NodeID)
+	assert.Len(t, stub.commands(func(sent sentPrepare) bool {
+		return sent.node == "node-1" && sent.request.AgentSpec.ClassName == workerClass
+	}), 1, "a final cause is not retried on the same node")
+
+	server, _ = preparationFixture(t, func(_ string, request protocol.PrepareRuntimeRequest, _ int) []byte {
+		if request.AgentSpec.ClassName == workerClass {
+			return failedWith(request, mismatch)
+		}
+		return prepared(request)
+	}, "node-1")
+	record = startPreparation(t, server, "guild-mismatch-nowhere", protocol.AgentSpec{ID: "w1", ClassName: workerClass})
+	snapshot = waitForPreparation(t, server, record)
+	assert.Equal(t, "failed", snapshot.Status)
+	require.Len(t, snapshot.Error.Units, 1)
+	unit := snapshot.Error.Units[0]
+	assert.Equal(t, "package_mismatch", unit.Cause)
+	assert.True(t, unit.Terminal)
+	assert.Equal(t, "node-1", unit.NodeID)
+	assert.Equal(t, mismatch.Message, unit.Message)
+}
+
 // A node that sends no failure gives unknown, with its error's text, scrubbed, as the lines.
 func TestPreparationRun_AnOlderNodesFailureIsUnknown(t *testing.T) {
 	server, _ := preparationFixture(t, func(_ string, request protocol.PrepareRuntimeRequest, _ int) []byte {
@@ -600,10 +639,15 @@ func TestPreparationSnapshot_EncodesWhileUnitsAreAppended(t *testing.T) {
 	wg.Wait()
 }
 
-// Upgrades prepare through the same node call and keep its messages: the node's error text, and
-// the timeout's.
-func TestPrepareOnNode_KeepsUpgradeMessages(t *testing.T) {
+// The node call keeps its messages, the node's error text and the timeout's, and names the run and
+// the unit so the node writes the unit's output to the log store.
+func TestPrepareOnNodeFor_KeepsMessagesAndNamesTheUnit(t *testing.T) {
+	var mu sync.Mutex
+	var seen []protocol.PrepareRuntimeRequest
 	server, _ := preparationFixture(t, func(_ string, request protocol.PrepareRuntimeRequest, _ int) []byte {
+		mu.Lock()
+		seen = append(seen, request)
+		mu.Unlock()
 		if request.AgentSpec.ClassName == workerClass {
 			return failedWith(request, unresolvable)
 		}
@@ -612,13 +656,18 @@ func TestPrepareOnNode_KeepsUpgradeMessages(t *testing.T) {
 		}
 		return legacyFailure(request, "worker said no")
 	}, "node-1")
-	record := &launchPreparationRecord{guildID: "g"}
-	_, err := server.prepareOnNode(context.Background(), record, "node-1", protocol.PrepareRuntimeAgentEnvironment, protocol.AgentSpec{ClassName: workerClass})
+	record := &launchPreparationRecord{response: LaunchPreparationResponse{ID: "prep_1"}, guildID: "g"}
+	_, err := server.prepareOnNodeFor(context.Background(), record, "node-1", protocol.PrepareRuntimeAgentEnvironment, "0123abcd", protocol.AgentSpec{ClassName: workerClass}, time.Minute)
 	assert.EqualError(t, err, "node text: "+unresolvable.Message)
-	_, err = server.prepareOnNode(context.Background(), record, "node-1", protocol.PrepareRuntimePython, protocol.AgentSpec{})
+	_, err = server.prepareOnNodeFor(context.Background(), record, "node-1", protocol.PrepareRuntimePython, "python_runtime", protocol.AgentSpec{}, time.Minute)
 	assert.EqualError(t, err, "worker said no")
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Millisecond)
 	defer cancel()
-	_, err = server.prepareOnNodeFor(ctx, record, "node-1", protocol.PrepareRuntimeAgentEnvironment, protocol.AgentSpec{ClassName: otherClass}, 10*time.Millisecond)
+	_, err = server.prepareOnNodeFor(ctx, record, "node-1", protocol.PrepareRuntimeAgentEnvironment, "0123abcd", protocol.AgentSpec{ClassName: otherClass}, 10*time.Millisecond)
 	assert.EqualError(t, err, "runtime preparation timed out")
+	mu.Lock()
+	defer mu.Unlock()
+	require.NotEmpty(t, seen)
+	assert.Equal(t, "prep_1", seen[0].PreparationID)
+	assert.Equal(t, "0123abcd", seen[0].Unit)
 }

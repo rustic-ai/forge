@@ -146,32 +146,6 @@ func (h *ControlQueueHandler) reportLaunchFailureNeeding(ctx context.Context, re
 	}
 }
 
-// logAnswerTTL is how long a node's answer to a log request waits to be read.
-const logAnswerTTL = 10 * time.Second
-
-// handleLog answers a log request from this node's book, when it holds lines for the launch: a node
-// without them stays silent, since the asker waits on one reply per node it asked.
-func (h *ControlQueueHandler) handleLog(ctx context.Context, req *protocol.LogRequest) {
-	if req.RequestID == "" || req.GuildID == "" || req.AgentID == "" {
-		return
-	}
-	// The book is keyed by guild and agent, so only this guild's agent is reachable.
-	result, found := agentlog.Default.Lines(agentlog.Key{GuildID: req.GuildID, AgentID: req.AgentID, LaunchID: req.LaunchID}, req.Limit)
-	if !found {
-		return
-	}
-	lines := make([]protocol.LogLine, len(result.Lines))
-	for i, l := range result.Lines {
-		lines[i] = protocol.LogLine{At: l.At, Source: l.Source, Text: l.Text}
-	}
-	if err := h.responder.SendResponseFor(ctx, req.RequestID, &protocol.LogResponse{
-		RequestID: req.RequestID, NodeID: h.nodeID, LaunchID: result.LaunchID,
-		Lines: lines, Dropped: result.Dropped, Ended: result.Ended,
-	}, logAnswerTTL); err != nil {
-		slog.Warn("could not answer a log request", "request_id", req.RequestID, "error", err)
-	}
-}
-
 // logKeyOf names a spawn's launch in the node's book of lines.
 func logKeyOf(req *protocol.SpawnRequest) agentlog.Key {
 	return agentlog.Key{GuildID: req.GuildID, AgentID: req.AgentSpec.ID, LaunchID: req.LaunchID}
