@@ -538,7 +538,9 @@ Both routes validate guild existence up front (`store.GetGuild`, `404` on `store
 Outbound subscriptions differ by kind:
 
 - **usercomms** — subscribed only to `user_notifications:<user_id>`.
-- **syscomms** — subscribed to three families on one socket: `user_system_notification:<user_id>`, `guild_status_topic`, `infra_events_topic`. Clients demux by the `format` field (and sometimes `topic_published_to`).
+- **syscomms** — subscribed to four families on one socket: `user_system_notification:<user_id>`, `guild_status_topic`, `guild_activity_topic`, `infra_events_topic`. Clients demux by the `format` field (and sometimes `topic_published_to`).
+
+The guild manager publishes `AgentActivityUpdate`, the map of what each agent is doing, on `guild_activity_topic`; the proxy-compat socket passes it on as format `agentActivity`, its data unchanged. `GET /capabilities` lists `agent_activity_v1`. See [Gateway & WebSockets](../features/gateway-websockets/#agent-activity).
 
 ```json
 {
@@ -628,6 +630,7 @@ The leader lease is not a broker key: it is the single-row `leader` table in the
 | `user_system_notification:<user_id>` | outbound syscomms notifications |
 | `system_topic` | `UserAgentCreationRequest` and other system-level control messages |
 | `guild_status_topic` | `HealthCheckRequest` / `AgentsHealthReport` |
+| `guild_activity_topic` | `AgentActivityUpdate`, the manager's map of what each agent is doing |
 | `infra_events_topic` | `InfraEvent` lifecycle stream (guild/agent launch progress, failures) |
 | `user_message_broadcast` | broadcast history used by `gateway.RetrieveHistory` |
 

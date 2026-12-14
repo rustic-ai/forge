@@ -282,6 +282,57 @@ func TestSysCommsEgressPassthrough(t *testing.T) {
 	assert.Equal(t, `{"kind":"agent.process.started"}`, string(readMsg3.Payload))
 }
 
+// The socket subscribes to guild_activity_topic, guild-namespaced like guild_status_topic,
+// and delivers the manager's AgentActivityUpdate (launch-verdicts-and-agent-status.md,
+// "How the manager publishes it").
+func TestSysCommsDeliversAgentActivity(t *testing.T) {
+	ts, mr, msgClient, _, cleanup := setupSysTestServer(t)
+	defer cleanup()
+
+	conn, _ := connectSysWS(t, ts, "g1", "u1")
+	defer func() { _ = conn.Close() }()
+
+	// The initial HealthCheckRequest also proves the subscription is attached.
+	require.NoError(t, conn.SetReadDeadline(time.Now().Add(2*time.Second)))
+	_, initialPayload, err := conn.ReadMessage()
+	require.NoError(t, err)
+	var initialMsg protocol.Message
+	require.NoError(t, json.Unmarshal(initialPayload, &initialMsg))
+	require.Equal(t, "rustic_ai.core.guild.agent_ext.mixins.health.HealthCheckRequest", initialMsg.Format)
+
+	// The subscription is on the guild's namespaced channel.
+	channels := mr.PubSubChannels("g1:guild_activity_topic")
+	assert.Contains(t, channels, "g1:guild_activity_topic")
+
+	gen, _ := protocol.NewGemstoneGenerator(0)
+	id, _ := gen.Generate(protocol.PriorityNormal)
+	payload := `{"activity":{"agent-1":{"kind":"working","since":"2026-12-14T10:00:00.123Z","reason":null}},"generated_at":"2026-12-14T10:00:01.000Z"}`
+	update := &protocol.Message{
+		ID:      id.ToInt(),
+		Format:  "rustic_ai.core.guild.agent_ext.mixins.health.AgentActivityUpdate",
+		Payload: json.RawMessage(payload),
+	}
+	require.NoError(t, msgClient.PublishMessage(context.Background(), "g1", "guild_activity_topic", update))
+
+	require.NoError(t, conn.SetReadDeadline(time.Now().Add(2*time.Second)))
+	_, p, err := conn.ReadMessage()
+	require.NoError(t, err)
+	var got protocol.Message
+	require.NoError(t, json.Unmarshal(p, &got))
+	assert.Equal(t, id.ToInt(), got.ID)
+	assert.Equal(t, "rustic_ai.core.guild.agent_ext.mixins.health.AgentActivityUpdate", got.Format)
+	assert.JSONEq(t, payload, string(got.Payload))
+
+	// Another guild's activity never reaches this socket.
+	other, _ := gen.Generate(protocol.PriorityNormal)
+	require.NoError(t, msgClient.PublishMessage(context.Background(), "g2", "guild_activity_topic", &protocol.Message{
+		ID: other.ToInt(), Format: update.Format, Payload: json.RawMessage(payload),
+	}))
+	require.NoError(t, conn.SetReadDeadline(time.Now().Add(300*time.Millisecond)))
+	_, _, err = conn.ReadMessage()
+	assert.Error(t, err, "a message from another guild was delivered")
+}
+
 func TestSysCommsIngressDropsMessagesMissingFormatOrPayload(t *testing.T) {
 	ts, mr, _, _, cleanup := setupSysTestServer(t)
 	defer cleanup()

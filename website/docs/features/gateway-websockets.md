@@ -9,7 +9,7 @@ Every client that wants a full picture of a guild opens **two** WebSockets, not 
 | Socket | Purpose | Handler | Inbound topic | Outbound topic(s) |
 |---|---|---|---|---|
 | `usercomms` | Conversational/business traffic between the user and the guild | `gateway.UserCommsHandler` | `user:<user_id>` | `user_notifications:<user_id>` |
-| `syscomms` | System notifications, guild health/status, infrastructure lifecycle events | `gateway.SysCommsHandler` | `user_system:<user_id>` | `user_system_notification:<user_id>`, `guild_status_topic`, `infra_events_topic` |
+| `syscomms` | System notifications, guild health/status, agent activity, infrastructure lifecycle events | `gateway.SysCommsHandler` | `user_system:<user_id>` | `user_system_notification:<user_id>`, `guild_status_topic`, `guild_activity_topic`, `infra_events_topic` |
 
 This split is deliberate: conversation and operational/failure signal are different concerns, and clients that only care about chat don't need to filter progress or health noise out of the same stream (or vice versa).
 
@@ -41,7 +41,7 @@ const (
 ```
 
 - **Canonical** (`/ws/...`) — clients send and receive raw `protocol.Message` JSON: `format`, `payload`, `sender`, `topics`, `thread`, `message_history`, `id`, `traceparent`.
-- **Proxy-compat** (`/rustic/ws/...`) — used by the legacy local Rustic UI. The outbound envelope is reshaped: `payload`→`data`, `topics`→`topic`, `thread`→`threads` (stringified), `message_history`→`messageHistory`, `in_response_to`→`inReplyTo`, plus a synthetic `conversationId: "default"`, a human-readable priority name, and a JS-style timestamp string. It also rewrites media/file URLs to `/rustic/api/guilds/{guild}/files/...` and applies per-format transforms (e.g. `ChatCompletionResponse`→`MarkdownFormat`, `AgentsHealthReport`→`healthReport`, `StopGuildResponse`→`stoppingChat`).
+- **Proxy-compat** (`/rustic/ws/...`) — used by the legacy local Rustic UI. The outbound envelope is reshaped: `payload`→`data`, `topics`→`topic`, `thread`→`threads` (stringified), `message_history`→`messageHistory`, `in_response_to`→`inReplyTo`, plus a synthetic `conversationId: "default"`, a human-readable priority name, and a JS-style timestamp string. It also rewrites media/file URLs to `/rustic/api/guilds/{guild}/files/...` and applies per-format transforms (e.g. `ChatCompletionResponse`→`MarkdownFormat`, `AgentsHealthReport`→`healthReport`, `AgentActivityUpdate`→`agentActivity`, `StopGuildResponse`→`stoppingChat`).
 
 Both shapes are backed by the exact same handler constructors — `WireShapeCanonical` and `WireShapeProxyCompat` are just a parameter into `userCommsHandler` / `sysCommsHandler`.
 
@@ -139,34 +139,35 @@ _ = msgClient.PublishMessage(ctx, guildID, userTopic(userID), wrapped)
 
 ```go
 sub, err := msgClient.Subscribe(ctx, guildID,
-    userSystemNotificationsTopic(userID), guildStatusTopic, infraEventsTopic)
+    userSystemNotificationsTopic(userID), guildStatusTopic, guildActivityTopic, infraEventsTopic)
 
 healthCheck := &protocol.Message{
     ID:      healthCheckGemID.ToInt(),
     Topics:  protocol.TopicsFromSlice([]string{guildStatusTopic}),
     Sender:  protocol.AgentTag{ID: &socketSenderID}, // sys_comms_socket:<user_id>
     Format:  healthCheckFmt, // rustic_ai.core.guild.agent_ext.mixins.health.HealthCheckRequest
-    Payload: json.RawMessage(payloadBytes), // {"checktime": naive-datetime}
+    Payload: json.RawMessage(payloadBytes), // {"checktime": aware UTC, RFC 3339}
 }
 _ = msgClient.PublishMessage(ctx, guildID, guildStatusTopic, healthCheck)
 ```
 
-The `checktime` payload uses a naive (timezone-less) datetime string, matching the Python guild manager's expected format.
+The `checktime` payload is an aware UTC time (RFC 3339 with nanoseconds), which the guild manager reads with core's `UtcDatetime`.
 
 !!! tip "Guild launch progress lives on syscomms, not the HTTP response"
     Creating or relaunching a guild returns HTTP 201 as soon as the request is *accepted* — it says nothing about whether the guild actually came up. Launch progress and failure surface asynchronously as `InfraEvent`s on `infra_events_topic`, and guild-manager health arrives as `HealthCheckRequest`/`AgentsHealthReport` on `guild_status_topic`. A client that only watches the HTTP status code will miss launch failures entirely — it must be listening on syscomms.
 
-## syscomms: three outbound families on one socket
+## syscomms: four outbound families on one socket
 
-Unlike `usercomms` (which subscribes to exactly one outbound topic), a single `syscomms` connection subscribes to **three** topic families at once:
+Unlike `usercomms` (which subscribes to exactly one outbound topic), a single `syscomms` connection subscribes to **four** topic families at once:
 
 | Topic | Carries |
 |---|---|
 | `user_system_notification:<user_id>` | Per-user system notifications (responses to the client's own syscomms requests) |
 | `guild_status_topic` | Guild health/status: `HealthCheckRequest` echoes, `AgentsHealthReport` |
+| `guild_activity_topic` | What each agent is doing: the guild manager's `AgentActivityUpdate` |
 | `infra_events_topic` | Infrastructure lifecycle events (`InfraEvent`) from the supervisor/runtime |
 
-Because all three land on the same socket, **clients must demux by `format`, and in some cases by `topic_published_to`**, to tell them apart — there is no separate channel per topic on the wire.
+Because all four land on the same socket, **clients must demux by `format`, and in some cases by `topic_published_to`**, to tell them apart — there is no separate channel per topic on the wire.
 
 ### Example: InfraEvent payload on infra_events_topic
 
@@ -187,12 +188,31 @@ Because all three land on the same socket, **clients must demux by `format`, and
 
 `InfraEvent`'s format string is `rustic_ai.forge.runtime.InfraEvent` (`infraevents.Format`), produced by the `infraevents.Publisher` in the forge-go supervisor/runtime (source component e.g. `forge-go.supervisor.process`) and delivered to clients purely through syscomms — usercomms never sees it.
 
+### Agent activity
+
+The guild manager keeps a map of what each running agent is doing and publishes it, whole, as `AgentActivityUpdate` (`rustic_ai.core.guild.agent_ext.mixins.health.AgentActivityUpdate`) on `guild_activity_topic`, at most every 500 ms and only when it changed. No agent subscribes to that topic; the syscomms socket does, so the map reaches clients without waking the guild's agents.
+
+```json
+{
+  "activity": {
+    "agent-1": {"kind": "working", "since": "2026-12-14T10:00:00.123Z", "reason": null},
+    "agent-2": {"kind": "idle", "since": "2026-12-14T09:58:00.000Z", "reason": null}
+  },
+  "generated_at": "2026-12-14T10:00:01.000Z"
+}
+```
+
+Keys are agent ids, and every agent that has reported activity has an entry, `idle` included; an agent never heard from is absent. `kind` is `idle`, `working` or `waiting_for_user`; `reason` is set only for `waiting_for_user`. `since` and `generated_at` are aware UTC times from the manager's clock. The manager's `AgentsHealthReport` on `guild_status_topic` carries the same map as `activity`, so a client keeps the map with the latest `generated_at` from either. The report Forge publishes itself for a failed manager has no `activity` key; a client leaves its map as it is for a report without one.
+
+The canonical socket delivers the message as is; the proxy-compat socket delivers it as format `agentActivity`, its data unchanged. `GET /capabilities` lists `agent_activity_v1` on a Forge that does this. Activity rides the syscomms socket, so it is open to whoever may open the guild (`guild.open`): its creator and participants.
+
 ### syscomms subscribe + health-check kick
 
 ```go
 guildTopics := []string{
     userSystemNotificationsTopic(userID), // user_system_notification:<user_id>
     guildStatusTopic,
+    guildActivityTopic,
     infraEventsTopic,
 }
 sub, err := msgClient.Subscribe(ctx, guildID, guildTopics...)
@@ -232,7 +252,7 @@ var upgrader = websocket.Upgrader{
 ```
 
 !!! warning "No origin or CSRF check at this layer"
-    The gateway performs no origin restriction on the upgrade handshake. Guild-existence checks happen (404 on an unknown guild), but authentication and origin/CSRF control are **not** enforced here — they must live in front of the gateway (reverse proxy, auth middleware, or the proxy-compat bootstrap session for the local Rustic UI, which at least requires a valid `ws_id` minted via `/rustic/guilds/:guild_id/ws`).
+    The gateway performs no origin restriction on the upgrade handshake, so origin and CSRF control must live in front of it (a reverse proxy or auth middleware). Who may connect is checked: every socket and the proxy-compat bootstrap act as the caller (`X-Forge-Effective-User` on hosted Forge, the local user on desktop), and a caller who can't open the guild (`guild.open`: its creator or a participant) gets 404, as for an unknown guild. See [HTTP API](../reference/http-api.md) for identity and permissions.
 
 ## Backend topics reference
 
@@ -245,6 +265,7 @@ All topic names are guild-namespaced by the messaging backend's `(namespace, top
 | `user_system:<user_id>` | inbound | syscomms |
 | `user_system_notification:<user_id>` | outbound | syscomms |
 | `guild_status_topic` | both | syscomms (health checks + reports) |
+| `guild_activity_topic` | outbound | syscomms (`AgentActivityUpdate`) |
 | `system_topic` | outbound (on connect) | usercomms (`UserAgentCreationRequest`) |
 | `infra_events_topic` | outbound | syscomms (`InfraEvent`) |
 | `user_message_broadcast` | outbound (history only) | `gateway.RetrieveHistory` |

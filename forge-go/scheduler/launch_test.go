@@ -682,6 +682,33 @@ func TestCrashedManager_GuildErrorHealthReportAndRelaunch(t *testing.T) {
 	assert.Equal(t, 0, entry.Attempts)
 }
 
+// Forge's report for a failed manager carries no activity key: Studio reads a missing key as
+// "leave the activity map alone", and Forge knows nothing of what agents are doing
+// (launch-verdicts-and-agent-status.md, "How the manager publishes it").
+func TestManagerFailureHealthReport_OmitsActivity(t *testing.T) {
+	f := newLaunchFixture(DefaultReconcilerConfig())
+	managerID := "g1#manager_agent"
+	f.place(AgentPlacement{
+		GuildID: "g1", AgentID: managerID, NodeID: "n1", State: SpawnRunning, LaunchID: launchA,
+		DispatchedAt: time.Now().Add(-time.Minute), Payload: spawnPayload(t, "g1", managerID, launchA, 0),
+	})
+	f.status("g1", managerID, supervisor.AgentStatusJSON{
+		State: "failed", NodeID: "n1", Timestamp: time.Now(), LaunchID: launchA,
+		Reason: string(launchevents.ReasonCrashLoop), Terminal: true, Message: "restarted 5 times",
+	})
+
+	f.r.reconcile(context.Background())
+
+	reports := f.pub.Reports()
+	require.Len(t, reports, 1)
+	body, err := json.Marshal(reports[0].Report)
+	require.NoError(t, err)
+	var wire map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(body, &wire))
+	assert.Contains(t, wire, "agents")
+	assert.NotContains(t, wire, "activity", "a report without activity leaves Studio's map alone")
+}
+
 // A status of an older launch of the manager never fails the placement of a newer one, nor puts
 // the guild in error.
 func TestManagerFailure_OfAnotherLaunchIsIgnored(t *testing.T) {

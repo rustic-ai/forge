@@ -290,7 +290,10 @@ type Heartbeat struct {
 	Failure      *Failure        `json:"failure"`
 }
 
-// HealthReport is AgentsHealthReport, including its computed guild_health.
+// HealthReport is AgentsHealthReport, including its computed guild_health. It has no activity
+// field on purpose: Forge sends it only for a failed manager and knows nothing of what agents are
+// doing, and Studio reads a report without the activity key as "leave the activity map alone"
+// (launch-verdicts-and-agent-status.md, "How the manager publishes it").
 type HealthReport struct {
 	Agents      map[string]Heartbeat `json:"agents"`
 	UserAgents  []string             `json:"user_agents"`

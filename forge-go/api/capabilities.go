@@ -27,6 +27,11 @@ const (
 	// organization's, and a 403 for a permission the caller lacks names it
 	// (effect-consent.md, "Permissions: Forge says what the caller may do").
 	PermissionsV1Capability = "permissions_v1"
+	// AgentActivityV1Capability: the syscomms socket subscribes to
+	// guild_activity_topic and passes the manager's AgentActivityUpdate on,
+	// as agentActivity on the proxy-compat socket
+	// (launch-verdicts-and-agent-status.md, "How the manager publishes it").
+	AgentActivityV1Capability = "agent_activity_v1"
 )
 
 var rusticV1Capabilities = []string{
@@ -36,6 +41,7 @@ var rusticV1Capabilities = []string{
 	AppStoresV1Capability,
 	EffectAgreementsV1Capability,
 	PermissionsV1Capability,
+	AgentActivityV1Capability,
 }
 
 type RusticCapabilitiesResponse struct {

@@ -377,6 +377,10 @@ func proxyApplyAdditionalTransforms(guildID, baseOrigin, format string, raw inte
 		transformedData = proxyTransformAnomaly(msgData)
 	case "AgentsHealthReport":
 		transformedFormat = "healthReport"
+	case "AgentActivityUpdate":
+		// The manager's activity map, passed unchanged (launch-verdicts-and-agent-status.md,
+		// "How the manager publishes it").
+		transformedFormat = "agentActivity"
 	case "StopGuildResponse":
 		transformedFormat = "stoppingChat"
 	case "ParticipantList":
