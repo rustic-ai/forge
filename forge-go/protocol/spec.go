@@ -584,6 +584,15 @@ const (
 	ProcessStatusCompleted ProcessStatus = "completed"
 )
 
+// Presentation says how Studio shows a message sent to the user. Unset means
+// inline, as before.
+type Presentation string
+
+const (
+	// PresentationStep marks work toward a turn's answer, not the answer.
+	PresentationStep Presentation = "step"
+)
+
 type RoutingOrigin struct {
 	OriginSender        *AgentTag `json:"origin_sender,omitempty"`
 	OriginTopic         *string   `json:"origin_topic,omitempty"`
@@ -696,6 +705,7 @@ type RoutingRule struct {
 	GuildStateUpdate RawJSON             `json:"guild_state_update,omitempty"`
 	ProcessStatus    *ProcessStatus      `json:"process_status,omitempty"`
 	Reason           *string             `json:"reason,omitempty"`
+	Presentation     *Presentation       `json:"presentation,omitempty"`
 }
 
 func NewRoutingRule() RoutingRule {

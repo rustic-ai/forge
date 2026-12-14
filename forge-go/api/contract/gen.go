@@ -1010,6 +1010,21 @@ func (e PayloadTransformerStyle) Valid() bool {
 	}
 }
 
+// Defines values for Presentation.
+const (
+	Step Presentation = "step"
+)
+
+// Valid indicates whether the value is a known member of the Presentation enum.
+func (e Presentation) Valid() bool {
+	switch e {
+	case Step:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for Priority.
 const (
 	N0 Priority = 0
@@ -3162,6 +3177,9 @@ type Message struct {
 	OriginGuildStack *[]GuildStackEntry   `json:"origin_guild_stack,omitempty"`
 	Payload          map[string]JsonValue `json:"payload"`
 
+	// Presentation How Studio shows the message: step marks work toward a turn's answer. Omitted when unset.
+	Presentation *Presentation `json:"presentation,omitempty"`
+
 	// Priority Read-only property to get the priority of the message.
 	//
 	// Returns:
@@ -3312,6 +3330,9 @@ type PreparationUnitFailure struct {
 	Reason   string `json:"reason"`
 	Terminal bool   `json:"terminal"`
 }
+
+// Presentation How Studio shows a message sent to the user. step marks work toward a turn's answer, not the answer.
+type Presentation string
 
 // Priority Priority levels for messages.
 type Priority int
@@ -3472,19 +3493,22 @@ type RoutingOrigin struct {
 //	guild_state_update (Optional[StateTransformer]): The state update request to be applied to the guild.
 //	process_status (Optional[ProcessStatus]): The status of message processing.
 type RoutingRuleInput struct {
-	Agent            *AgentTag                     `json:"agent,omitempty"`
-	AgentStateUpdate *StateTransformer             `json:"agent_state_update,omitempty"`
-	AgentType        *string                       `json:"agent_type,omitempty"`
-	Destination      *RoutingDestination           `json:"destination,omitempty"`
-	GuildStateUpdate *StateTransformer             `json:"guild_state_update,omitempty"`
-	MarkForwarded    *bool                         `json:"mark_forwarded,omitempty"`
-	MessageFormat    *string                       `json:"message_format,omitempty"`
-	MethodName       *string                       `json:"method_name,omitempty"`
-	OriginFilter     *RoutingOrigin                `json:"origin_filter,omitempty"`
-	ProcessStatus    *ProcessStatus                `json:"process_status,omitempty"`
-	Reason           *string                       `json:"reason,omitempty"`
-	RouteTimes       *int                          `json:"route_times,omitempty"`
-	Transformer      *RoutingRuleInput_Transformer `json:"transformer,omitempty"`
+	Agent            *AgentTag           `json:"agent,omitempty"`
+	AgentStateUpdate *StateTransformer   `json:"agent_state_update,omitempty"`
+	AgentType        *string             `json:"agent_type,omitempty"`
+	Destination      *RoutingDestination `json:"destination,omitempty"`
+	GuildStateUpdate *StateTransformer   `json:"guild_state_update,omitempty"`
+	MarkForwarded    *bool               `json:"mark_forwarded,omitempty"`
+	MessageFormat    *string             `json:"message_format,omitempty"`
+	MethodName       *string             `json:"method_name,omitempty"`
+	OriginFilter     *RoutingOrigin      `json:"origin_filter,omitempty"`
+
+	// Presentation How Studio shows the messages this rule produces: step marks work toward a turn's answer. Omitted when unset.
+	Presentation  *Presentation                 `json:"presentation,omitempty"`
+	ProcessStatus *ProcessStatus                `json:"process_status,omitempty"`
+	Reason        *string                       `json:"reason,omitempty"`
+	RouteTimes    *int                          `json:"route_times,omitempty"`
+	Transformer   *RoutingRuleInput_Transformer `json:"transformer,omitempty"`
 }
 
 // RoutingRuleInput_Transformer defines model for RoutingRuleInput.Transformer.
@@ -3509,19 +3533,22 @@ type RoutingRuleInput_Transformer struct {
 //	guild_state_update (Optional[StateTransformer]): The state update request to be applied to the guild.
 //	process_status (Optional[ProcessStatus]): The status of message processing.
 type RoutingRuleOutput struct {
-	Agent            *AgentTag                      `json:"agent,omitempty"`
-	AgentStateUpdate *StateTransformer              `json:"agent_state_update,omitempty"`
-	AgentType        *string                        `json:"agent_type,omitempty"`
-	Destination      *RoutingDestination            `json:"destination,omitempty"`
-	GuildStateUpdate *StateTransformer              `json:"guild_state_update,omitempty"`
-	MarkForwarded    *bool                          `json:"mark_forwarded,omitempty"`
-	MessageFormat    *string                        `json:"message_format,omitempty"`
-	MethodName       *string                        `json:"method_name,omitempty"`
-	OriginFilter     *RoutingOrigin                 `json:"origin_filter,omitempty"`
-	ProcessStatus    *ProcessStatus                 `json:"process_status,omitempty"`
-	Reason           *string                        `json:"reason,omitempty"`
-	RouteTimes       *int                           `json:"route_times,omitempty"`
-	Transformer      *RoutingRuleOutput_Transformer `json:"transformer,omitempty"`
+	Agent            *AgentTag           `json:"agent,omitempty"`
+	AgentStateUpdate *StateTransformer   `json:"agent_state_update,omitempty"`
+	AgentType        *string             `json:"agent_type,omitempty"`
+	Destination      *RoutingDestination `json:"destination,omitempty"`
+	GuildStateUpdate *StateTransformer   `json:"guild_state_update,omitempty"`
+	MarkForwarded    *bool               `json:"mark_forwarded,omitempty"`
+	MessageFormat    *string             `json:"message_format,omitempty"`
+	MethodName       *string             `json:"method_name,omitempty"`
+	OriginFilter     *RoutingOrigin      `json:"origin_filter,omitempty"`
+
+	// Presentation How Studio shows the messages this rule produces: step marks work toward a turn's answer. Omitted when unset.
+	Presentation  *Presentation                  `json:"presentation,omitempty"`
+	ProcessStatus *ProcessStatus                 `json:"process_status,omitempty"`
+	Reason        *string                        `json:"reason,omitempty"`
+	RouteTimes    *int                           `json:"route_times,omitempty"`
+	Transformer   *RoutingRuleOutput_Transformer `json:"transformer,omitempty"`
 }
 
 // RoutingRuleOutput_Transformer defines model for RoutingRuleOutput.Transformer.

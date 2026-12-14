@@ -83,6 +83,26 @@ func TestDecodeBridgeMessageAcceptsObjectAndJSONString(t *testing.T) {
 	require.Equal(t, uint64(456), message.ID)
 }
 
+func TestBridgeCarriesPresentationOnlyWhenSet(t *testing.T) {
+	roundTrip := func(raw string) map[string]json.RawMessage {
+		t.Helper()
+		message, err := decodeBridgeMessage(json.RawMessage(raw))
+		require.NoError(t, err)
+		encoded, err := marshalMessages([]protocol.Message{message})
+		require.NoError(t, err)
+		var keys map[string]json.RawMessage
+		require.NoError(t, json.Unmarshal(encoded[0], &keys))
+		return keys
+	}
+
+	unset := roundTrip(`{"id":123,"topics":"user_message_broadcast","sender":{"id":"a"},"payload":{}}`)
+	_, ok := unset["presentation"]
+	require.False(t, ok, "an unset presentation was written")
+
+	step := roundTrip(`{"id":124,"topics":"user_message_broadcast","sender":{"id":"a"},"payload":{},"presentation":"step"}`)
+	require.JSONEq(t, `"step"`, string(step["presentation"]))
+}
+
 func TestResolvedTransportFromEnv(t *testing.T) {
 	require.Equal(
 		t,

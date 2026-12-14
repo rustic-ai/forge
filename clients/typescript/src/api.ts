@@ -2194,6 +2194,10 @@ export interface Message {
     'origin_guild_stack'?: Array<GuildStackEntry>;
     'payload': { [key: string]: any; };
     /**
+     * How Studio shows the message: step marks work toward a turn\'s answer. Omitted when unset.
+     */
+    'presentation'?: Presentation | null;
+    /**
      * Read-only property to get the priority of the message.  Returns:     Priority: The priority of the message.
      */
     'priority': Priority;
@@ -2353,6 +2357,17 @@ export interface PreparationUnitFailure {
     'blocked'?: boolean;
 }
 /**
+ * How Studio shows a message sent to the user. step marks work toward a turn\'s answer, not the answer.
+ */
+
+export const Presentation = {
+    Step: 'step',
+} as const;
+
+export type Presentation = typeof Presentation[keyof typeof Presentation];
+
+
+/**
  * Priority levels for messages.
  */
 
@@ -2469,6 +2484,10 @@ export interface RoutingRuleInput {
     'message_format'?: string | null;
     'method_name'?: string | null;
     'origin_filter'?: RoutingOrigin | null;
+    /**
+     * How Studio shows the messages this rule produces: step marks work toward a turn\'s answer. Omitted when unset.
+     */
+    'presentation'?: Presentation | null;
     'process_status'?: ProcessStatus | null;
     'reason'?: string | null;
     'route_times'?: number;

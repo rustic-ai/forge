@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -232,6 +233,66 @@ func TestUserCommsEgressOnlyUserNotifications(t *testing.T) {
 	var shouldNotArrive protocol.Message
 	err = conn.ReadJSON(&shouldNotArrive)
 	require.Error(t, err)
+}
+
+// The Studio socket carries a message's presentation and error mark, and
+// leaves both out when they are unset.
+func TestUserCommsProxyCompatCarriesPresentationAndIsError(t *testing.T) {
+	mr, err := miniredis.Run()
+	require.NoError(t, err)
+	defer mr.Close()
+	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	defer func() { _ = rdb.Close() }()
+	msgClient := messaging.NewClient(rdb)
+	dbStore, err := store.NewGormStore(store.DriverSQLite, filepath.Join(t.TempDir(), "usercomms-shape.db"))
+	require.NoError(t, err)
+	defer func() { _ = dbStore.Close() }()
+	require.NoError(t, dbStore.CreateGuild(&store.GuildModel{
+		ID:             "g1",
+		Name:           "test-guild",
+		OrganizationID: "org-test",
+		Status:         store.GuildStatusRunning,
+	}))
+	gemGen, _ := protocol.NewGemstoneGenerator(1)
+	mux := http.NewServeMux()
+	mux.HandleFunc("/ws/guilds/{id}/usercomms/{user_id}/{user_name}", gateway.UserCommsProxyCompatHandler(msgClient, dbStore, gemGen).ServeHTTP)
+	server := httptest.NewServer(mux)
+	defer server.Close()
+
+	conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http")+"/ws/guilds/g1/usercomms/u1/Alice", nil)
+	require.NoError(t, err)
+	defer func() { _ = conn.Close() }()
+	time.Sleep(100 * time.Millisecond)
+
+	gen, _ := protocol.NewGemstoneGenerator(0)
+	step := protocol.PresentationStep
+	stepID, _ := gen.Generate(protocol.PriorityNormal)
+	answerID, _ := gen.Generate(protocol.PriorityNormal)
+	ctx := context.Background()
+	require.NoError(t, msgClient.PublishMessage(ctx, "g1", "user_notifications:u1", &protocol.Message{
+		ID: stepID.ToInt(), Format: "Text", Payload: json.RawMessage(`{"text":"step"}`),
+		Presentation: &step, IsErrorMessage: true,
+	}))
+	require.NoError(t, msgClient.PublishMessage(ctx, "g1", "user_notifications:u1", &protocol.Message{
+		ID: answerID.ToInt(), Format: "Text", Payload: json.RawMessage(`{"text":"answer"}`),
+	}))
+
+	stepKey, answerKey := strconv.FormatUint(stepID.ToInt(), 10), strconv.FormatUint(answerID.ToInt(), 10)
+	received := map[string]map[string]interface{}{}
+	require.NoError(t, conn.SetReadDeadline(time.Now().Add(5*time.Second)))
+	for received[stepKey] == nil || received[answerKey] == nil {
+		var out map[string]interface{}
+		require.NoError(t, conn.ReadJSON(&out))
+		if id, ok := out["id"].(string); ok {
+			received[id] = out
+		}
+	}
+	marked := received[stepKey]
+	require.Equal(t, "step", marked["presentation"])
+	require.Equal(t, true, marked["isError"])
+	plain := received[answerKey]
+	require.NotContains(t, plain, "presentation")
+	require.NotContains(t, plain, "isError")
 }
 
 func TestUserCommsRejectsUnknownGuild(t *testing.T) {

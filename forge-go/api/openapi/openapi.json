@@ -4857,6 +4857,17 @@
             "title": "Payload",
             "type": "object"
           },
+          "presentation": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Presentation"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How Studio shows the message: step marks work toward a turn's answer. Omitted when unset."
+          },
           "priority": {
             "$ref": "#/components/schemas/Priority",
             "description": "Read-only property to get the priority of the message.\n\nReturns:\n    Priority: The priority of the message.",
@@ -5204,6 +5215,14 @@
         ],
         "title": "ProcessEntry",
         "type": "object"
+      },
+      "Presentation": {
+        "description": "How Studio shows a message sent to the user. step marks work toward a turn's answer, not the answer.",
+        "enum": [
+          "step"
+        ],
+        "title": "Presentation",
+        "type": "string"
       },
       "ProcessStatus": {
         "enum": [
@@ -5557,6 +5576,17 @@
               }
             ]
           },
+          "presentation": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Presentation"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How Studio shows the messages this rule produces: step marks work toward a turn's answer. Omitted when unset."
+          },
           "process_status": {
             "anyOf": [
               {
@@ -5691,6 +5721,17 @@
                 "type": "null"
               }
             ]
+          },
+          "presentation": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Presentation"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How Studio shows the messages this rule produces: step marks work toward a turn's answer. Omitted when unset."
           },
           "process_status": {
             "anyOf": [

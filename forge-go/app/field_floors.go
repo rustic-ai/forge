@@ -1,8 +1,10 @@
 package app
 
 import (
+	"encoding/json"
 	"fmt"
 	"reflect"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -246,11 +248,61 @@ func PackageForgeFloor(manifest *Manifest, entries []registry.AgentRegistryEntry
 	return fieldFloor(used)
 }
 
-// raiseForgeFloor raises the manifest's engines.forge to what the fields it
-// and the registry entries use need (compatibility-policy.md). A range that
-// already requires it is kept; a lower bound below it is replaced, and an
-// upper bound is kept.
-func raiseForgeFloor(manifest *Manifest, registryYAML []byte) error {
+// RouteFieldFloors maps a routing-rule field to the Forge version that
+// carries it. A blueprint route that sets one, or a transformer whose source
+// names it, needs that Forge: an older one's strict message decode skips the
+// messages the route produces. Each key is a RoutingRule field in
+// protocol.CoreFieldFloors.
+var RouteFieldFloors = map[string]string{
+	"presentation": "0.11.0",
+}
+
+// BlueprintForgeFloor returns the Forge version a blueprint's routes need, and
+// the fields that need it ("routes.steps[].<field>", or
+// "routes.steps[].transformer" for a transformer that sets a field). It is ""
+// when they use none.
+func BlueprintForgeFloor(spec map[string]interface{}) (string, []string) {
+	used := map[string]string{}
+	note := func(path, floor string) {
+		if have, ok := used[path]; !ok || version.CompareVersions(floor, have) > 0 {
+			used[path] = floor
+		}
+	}
+	routes, _ := spec["routes"].(map[string]interface{})
+	steps, _ := routes["steps"].([]interface{})
+	for _, raw := range steps {
+		step, _ := raw.(map[string]interface{})
+		for field, floor := range RouteFieldFloors {
+			if value, ok := step[field]; ok && value != nil {
+				note("routes.steps[]."+field, floor)
+			}
+			if transformer := step["transformer"]; transformer != nil {
+				text, _ := json.Marshal(transformer)
+				if regexp.MustCompile(`\b` + regexp.QuoteMeta(field) + `\b`).Match(text) {
+					note("routes.steps[].transformer", floor)
+				}
+			}
+		}
+	}
+	floor := ""
+	var fields []string
+	for path, need := range used {
+		switch c := version.CompareVersions(need, floor); {
+		case floor == "" || c > 0:
+			floor, fields = need, []string{path}
+		case c == 0:
+			fields = append(fields, path)
+		}
+	}
+	sort.Strings(fields)
+	return floor, fields
+}
+
+// raiseForgeFloor raises the manifest's engines.forge to what the fields it,
+// the registry entries and the blueprint's routes use need
+// (compatibility-policy.md). A range that already requires it is kept; a
+// lower bound below it is replaced, and an upper bound is kept.
+func raiseForgeFloor(manifest *Manifest, registryYAML []byte, spec map[string]interface{}) error {
 	var entries []registry.AgentRegistryEntry
 	if len(registryYAML) > 0 {
 		var cfg registry.RegistryConfig
@@ -260,6 +312,9 @@ func raiseForgeFloor(manifest *Manifest, registryYAML []byte) error {
 		entries = cfg.Entries
 	}
 	floor, _ := PackageForgeFloor(manifest, entries)
+	if routeFloor, _ := BlueprintForgeFloor(spec); routeFloor != "" && (floor == "" || version.CompareVersions(routeFloor, floor) > 0) {
+		floor = routeFloor
+	}
 	if floor == "" {
 		return nil
 	}

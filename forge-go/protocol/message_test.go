@@ -220,3 +220,35 @@ func TestGuildStackEntryRoundTrip(t *testing.T) {
 	assert.Equal(t, entry.GuildID, decoded.GuildID)
 	assert.Equal(t, *entry.SagaID, *decoded.SagaID)
 }
+
+func TestPresentationWrittenOnlyWhenSet(t *testing.T) {
+	keys := func(v interface{}) map[string]json.RawMessage {
+		t.Helper()
+		raw, err := json.Marshal(v)
+		require.NoError(t, err)
+		var out map[string]json.RawMessage
+		require.NoError(t, json.Unmarshal(raw, &out))
+		return out
+	}
+	for name, v := range map[string]interface{}{
+		"Message": NewMessage(), "MessageRoutable": NewMessageRoutable(), "RoutingRule": NewRoutingRule(),
+	} {
+		assert.NotContains(t, keys(v), "presentation", name)
+	}
+
+	step := PresentationStep
+	msg := NewMessage()
+	msg.Presentation = &step
+	routable := NewMessageRoutable()
+	routable.Presentation = &step
+	rule := NewRoutingRule()
+	rule.Presentation = &step
+	for name, v := range map[string]interface{}{"Message": msg, "MessageRoutable": routable, "RoutingRule": rule} {
+		assert.JSONEq(t, `"step"`, string(keys(v)["presentation"]), name)
+	}
+
+	var decoded Message
+	require.NoError(t, json.Unmarshal([]byte(`{"id":1,"topics":"t","sender":{"id":"a"},"payload":{},"presentation":"step"}`), &decoded))
+	require.NotNil(t, decoded.Presentation)
+	assert.Equal(t, PresentationStep, *decoded.Presentation)
+}

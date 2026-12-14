@@ -405,6 +405,7 @@ func ToRoutingRule(model *GuildRoutes) *protocol.RoutingRule {
 		Reason:           model.Reason,
 		MarkForwarded:    model.MarkForwarded,
 		MessageFormat:    model.CurrentMessageFormat,
+		Presentation:     presentationFromSpecData(model.SpecData),
 	}
 
 	if model.AgentName != nil || model.AgentID != nil {
@@ -452,6 +453,21 @@ func ToRoutingRule(model *GuildRoutes) *protocol.RoutingRule {
 
 	rule.Normalize()
 	return rule
+}
+
+// presentationFromSpecData reads a rule's presentation from the stored rule:
+// it has no column of its own.
+func presentationFromSpecData(raw RawJSON) *protocol.Presentation {
+	if len(raw) == 0 {
+		return nil
+	}
+	var rule struct {
+		Presentation *protocol.Presentation `json:"presentation"`
+	}
+	if err := json.Unmarshal(raw, &rule); err != nil {
+		return nil
+	}
+	return rule.Presentation
 }
 
 // legacyDependencyProfilesProperty is where Forge 0.8.1 and earlier recorded an agent's launch-time dependency

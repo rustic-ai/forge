@@ -282,7 +282,7 @@ func (p *Package) withFiles(manifest Manifest, entries []registry.AgentRegistryE
 		}
 	}
 	extra[RegistryFile] = registryYAML
-	if err := raiseForgeFloor(&manifest, registryYAML); err != nil {
+	if err := raiseForgeFloor(&manifest, registryYAML, p.Blueprint.Spec); err != nil {
 		return nil, err
 	}
 	if len(catalog) > 0 {

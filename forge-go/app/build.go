@@ -139,7 +139,7 @@ func Build(dir string, host *Host) (*Package, Report, error) {
 		return nil, Report{}, fmt.Errorf("created (%s) in %s is after the time of this build (%s)", manifest.Created, SourceManifestFile, updated.Format(time.RFC3339))
 	}
 
-	if err := raiseForgeFloor(&manifest, extra[RegistryFile]); err != nil {
+	if err := raiseForgeFloor(&manifest, extra[RegistryFile], spec); err != nil {
 		return nil, Report{}, err
 	}
 	pkg, err := NewPackage(manifest, blueprint, extra)

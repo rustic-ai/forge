@@ -11,7 +11,7 @@ import (
 
 // RoutingRuleHash mirrors rustic-ai RoutingRule.hashid:
 // - model dump with exclude_none
-// - excludes route_times, process_status, reason
+// - excludes route_times, process_status, reason, presentation
 // - deterministic JSON + sha256 hex digest
 func RoutingRuleHash(rule *protocol.RoutingRule) (string, error) {
 	if rule == nil {
@@ -31,6 +31,7 @@ func RoutingRuleHash(rule *protocol.RoutingRule) (string, error) {
 	delete(canonical, "route_times")
 	delete(canonical, "process_status")
 	delete(canonical, "reason")
+	delete(canonical, "presentation")
 
 	pruneNilRecursive(canonical)
 

@@ -68,7 +68,7 @@ func TestLaunchPresetsNeedAForgeThatServesThem(t *testing.T) {
 		if tc.author != "" {
 			manifest.Engines = map[string]string{EngineForge: tc.author}
 		}
-		if err := raiseForgeFloor(&manifest, nil); err != nil {
+		if err := raiseForgeFloor(&manifest, nil, nil); err != nil {
 			t.Fatal(err)
 		}
 		if got := manifest.Engines[EngineForge]; got != tc.want {
@@ -76,7 +76,7 @@ func TestLaunchPresetsNeedAForgeThatServesThem(t *testing.T) {
 		}
 	}
 	manifest := Manifest{}
-	if err := raiseForgeFloor(&manifest, nil); err != nil {
+	if err := raiseForgeFloor(&manifest, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if len(manifest.Engines) != 0 {

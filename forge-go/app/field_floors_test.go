@@ -2,12 +2,14 @@ package app
 
 import (
 	"os"
+	"path/filepath"
 	"reflect"
 	"sort"
 	"strings"
 	"testing"
 
 	"github.com/rustic-ai/forge/forge-go/dependencies"
+	"github.com/rustic-ai/forge/forge-go/protocol"
 	"github.com/rustic-ai/forge/forge-go/registry"
 	"github.com/rustic-ai/forge/forge-go/version"
 )
@@ -113,7 +115,7 @@ func TestPackRaisesForgeFloorOnlyForFieldsInTheTable(t *testing.T) {
 	if floor, _ := PackageForgeFloor(&plain, nil); floor != "" {
 		t.Fatalf("a manifest using no floored field needs %q", floor)
 	}
-	if err := raiseForgeFloor(&plain, nil); err != nil {
+	if err := raiseForgeFloor(&plain, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if len(plain.Engines) != 0 {
@@ -130,7 +132,7 @@ func TestPackRaisesForgeFloorOnlyForFieldsInTheTable(t *testing.T) {
 	// A registry entry's field counts as the package's.
 	withNeeds := Manifest{ID: "com.example.needs", Listing: Listing{Name: "Needs"}}
 	registryYAML := []byte("entries:\n  - id: a\n    class_name: a.B\n    runtime: uvx\n    needs:\n      - key: llm\n        type: llm\n")
-	if err := raiseForgeFloor(&withNeeds, registryYAML); err != nil {
+	if err := raiseForgeFloor(&withNeeds, registryYAML, nil); err != nil {
 		t.Fatal(err)
 	}
 	if got := withNeeds.Engines[EngineForge]; got != ">=0.10.0" {
@@ -173,5 +175,106 @@ func TestPackageNeedingNewerForgeIsRefusedNamingFieldAndVersion(t *testing.T) {
 	_, err = fromFiles(map[string][]byte{ManifestFile: manifest})
 	if err == nil || !strings.Contains(err.Error(), `"effects"`) || strings.Contains(err.Error(), "needs Forge") {
 		t.Fatalf("refusal = %v", err)
+	}
+}
+
+func TestBlueprintForgeFloorFromRoutes(t *testing.T) {
+	spec := func(steps ...map[string]interface{}) map[string]interface{} {
+		list := make([]interface{}, len(steps))
+		for i, step := range steps {
+			list[i] = step
+		}
+		return map[string]interface{}{"routes": map[string]interface{}{"steps": list}}
+	}
+	plain := map[string]interface{}{"agent": map[string]interface{}{"id": "a"}, "process_status": "completed"}
+	router := map[string]interface{}{"transformer": map[string]interface{}{
+		"style": "content_based_router", "handler": `({"format": "x.Text", "payload": $.payload, "representation": 1})`,
+	}}
+	if floor, fields := BlueprintForgeFloor(spec(plain, router)); floor != "" {
+		t.Fatalf("routes setting no floored field need %q (%v)", floor, fields)
+	}
+	if floor, _ := BlueprintForgeFloor(nil); floor != "" {
+		t.Fatalf("a spec without routes needs %q", floor)
+	}
+
+	step := map[string]interface{}{"agent": map[string]interface{}{"id": "a"}, "presentation": "step"}
+	floor, fields := BlueprintForgeFloor(spec(plain, step))
+	if floor != "0.11.0" || !reflect.DeepEqual(fields, []string{"routes.steps[].presentation"}) {
+		t.Fatalf("a route setting presentation: floor %q from %v", floor, fields)
+	}
+
+	perBranch := map[string]interface{}{"transformer": map[string]interface{}{
+		"style": "content_based_router", "handler": `($.payload.done ? {"payload": $.payload} : {"payload": $.payload, "presentation": "step"})`,
+	}}
+	floor, fields = BlueprintForgeFloor(spec(plain, perBranch))
+	if floor != "0.11.0" || !reflect.DeepEqual(fields, []string{"routes.steps[].transformer"}) {
+		t.Fatalf("a transformer setting presentation: floor %q from %v", floor, fields)
+	}
+}
+
+func TestRouteFieldFloorsNameCoreFields(t *testing.T) {
+	for field, floor := range RouteFieldFloors {
+		if _, ok := protocol.CoreFieldFloors["RoutingRule."+field]; !ok {
+			t.Errorf("%s is not a RoutingRule field in protocol.CoreFieldFloors", field)
+		}
+		if !version.ValidVersion(floor) || version.CompareVersions(floor, version.Version) > 0 {
+			t.Errorf("%s: floor %q is not a released Forge version", field, floor)
+		}
+	}
+}
+
+// Pack raises engines.forge for an app whose routes or transformer handlers
+// set presentation, and not for one that sets neither.
+func TestBuildRaisesForgeFloorFromRoutes(t *testing.T) {
+	build := func(edit func(dir string)) string {
+		t.Helper()
+		dir := initTemplate(t)
+		manifestPath := filepath.Join(dir, SourceManifestFile)
+		data, err := os.ReadFile(manifestPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lowered := strings.Replace(string(data), `forge: ">=0.11.0"`, `forge: ">=0.5.0"`, 1)
+		if lowered == string(data) {
+			t.Fatal("the template's engines.forge changed; update this test")
+		}
+		if err := os.WriteFile(manifestPath, []byte(lowered), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if edit != nil {
+			edit(dir)
+		}
+		return buildTemplate(t, dir).Manifest.Engines[EngineForge]
+	}
+	appendTo := func(dir, file, old, replacement string) {
+		t.Helper()
+		path := filepath.Join(dir, "blueprint", file)
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		changed := strings.Replace(string(data), old, replacement, 1)
+		if changed == string(data) {
+			t.Fatalf("%s has no %q", file, old)
+		}
+		if err := os.WriteFile(path, []byte(changed), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if got := build(nil); version.RangeRequires(got, "0.11.0") {
+		t.Fatalf("an app that sets no presentation got engines.forge %q", got)
+	}
+	routeStep := build(func(dir string) {
+		appendTo(dir, "routes.yaml", "    process_status: completed\n", "    process_status: completed\n    presentation: step\n")
+	})
+	if !version.RangeRequires(routeStep, "0.11.0") {
+		t.Fatalf("a route setting presentation got engines.forge %q", routeStep)
+	}
+	handlerStep := build(func(dir string) {
+		appendTo(dir, "routes/model-error.jsonata", `"format":`, `"presentation": "step",`+"\n  \"format\":")
+	})
+	if !version.RangeRequires(handlerStep, "0.11.0") {
+		t.Fatalf("a transformer setting presentation got engines.forge %q", handlerStep)
 	}
 }

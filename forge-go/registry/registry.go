@@ -896,9 +896,16 @@ func AddHostExtraDeps(packages ...string) {
 }
 
 // PlatformRequirements lists the Python packages the host provides to every
-// agent: the Forge runner and rustic-ai core.
+// agent: the Forge runner and rustic-ai core, at least the core that reads
+// every message and spec field Forge writes (protocol.CoreFieldFloors).
 func PlatformRequirements() []string {
-	return []string{forgePythonPackage(), "rusticai-core"}
+	return []string{forgePythonPackage(), CoreRequirement()}
+}
+
+// CoreRequirement is the rusticai-core requirement every agent environment
+// gets. forge-python's pyproject.toml carries the same floor.
+func CoreRequirement() string {
+	return "rusticai-core>=" + protocol.MaxCoreFieldFloor()
 }
 
 // AgentRequirements lists what an agent's environment needs from its own

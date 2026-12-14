@@ -41,7 +41,7 @@ const (
 ```
 
 - **Canonical** (`/ws/...`) — clients send and receive raw `protocol.Message` JSON: `format`, `payload`, `sender`, `topics`, `thread`, `message_history`, `id`, `traceparent`.
-- **Proxy-compat** (`/rustic/ws/...`) — used by the legacy local Rustic UI. The outbound envelope is reshaped: `payload`→`data`, `topics`→`topic`, `thread`→`threads` (stringified), `message_history`→`messageHistory`, `in_response_to`→`inReplyTo`, plus a synthetic `conversationId: "default"`, a human-readable priority name, and a JS-style timestamp string. It also rewrites media/file URLs to `/rustic/api/guilds/{guild}/files/...` and applies per-format transforms (e.g. `ChatCompletionResponse`→`MarkdownFormat`, `AgentsHealthReport`→`healthReport`, `AgentActivityUpdate`→`agentActivity`, `StopGuildResponse`→`stoppingChat`).
+- **Proxy-compat** (`/rustic/ws/...`) — used by the legacy local Rustic UI. The outbound envelope is reshaped: `payload`→`data`, `topics`→`topic`, `thread`→`threads` (stringified), `message_history`→`messageHistory`, `in_response_to`→`inReplyTo`, `process_status`→`processStatus`, `presentation` (written only when set, e.g. `"step"`), `is_error_message`→`isError` (written only when true), plus a synthetic `conversationId: "default"`, a human-readable priority name, and a JS-style timestamp string. It also rewrites media/file URLs to `/rustic/api/guilds/{guild}/files/...` and applies per-format transforms (e.g. `ChatCompletionResponse`→`MarkdownFormat`, `AgentsHealthReport`→`healthReport`, `AgentActivityUpdate`→`agentActivity`, `StopGuildResponse`→`stoppingChat`).
 
 Both shapes are backed by the exact same handler constructors — `WireShapeCanonical` and `WireShapeProxyCompat` are just a parameter into `userCommsHandler` / `sysCommsHandler`.
 

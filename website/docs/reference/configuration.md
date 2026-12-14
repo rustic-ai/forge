@@ -215,7 +215,7 @@ Full detail on the secret chain, OAuth PKCE flow, and keychain bridging is in [S
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `FORGE_PYTHON_PKG` | — | Path to the local `forge-python` package; required for any run that spawns agents. |
+| `FORGE_PYTHON_PKG` | — | Path to the local `forge-python` package; required for any run that spawns agents. Every agent environment also gets `rusticai-core>=1.5.7`, the oldest core that reads every message and spec field this Forge writes; `forge-python` requires the same floor. |
 | `FORGE_UV_CACHE_DIR` (+ `UV_CACHE_DIR`, `XDG_CACHE_HOME`, `XDG_DATA_HOME`) | — | Writable cache/data dirs for `uv`/`uvx` when spawning agent processes. |
 | `FORGE_UVX_PATH` | — | Override the `uvx` binary path. |
 | `FORGE_AGENT_REGISTRY` | — | Path to `forge-agent-registry.yaml`. |
