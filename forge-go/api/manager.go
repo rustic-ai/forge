@@ -268,6 +268,11 @@ func (s *Server) HandleManagerEnsureAgent(w http.ResponseWriter, r *http.Request
 	if !isManager {
 		boundProfiles, status, err := s.prepareAddedAgent(guildModel, &spec, validatedProfiles)
 		if err != nil {
+			var refused *effectRefusalError
+			if errors.As(err, &refused) {
+				replyEffectRefusal(w, refused.unmet, refused.checkErr)
+				return
+			}
 			ReplyError(w, status, err.Error())
 			return
 		}
@@ -352,7 +357,7 @@ func (s *Server) missingAgentCredentials(guildModel *store.GuildModel, spec *pro
 	needs := []launchevents.CredentialNeed{}
 	guildSpec := store.ToGuildSpec(guildModel)
 	guildSpec.Agents = []protocol.AgentSpec{*spec}
-	response, err := s.evaluateAgentRequirements(guildSpec, map[string][]string{spec.ID: profiles}, []string{spec.ID}, guildModel.OrganizationID)
+	response, err := s.evaluateAgentRequirements(guildSpec, map[string][]string{spec.ID: profiles}, []string{spec.ID}, guildModel.OrganizationID, storedEffectContext(guildModel))
 	if err != nil {
 		slog.Warn("could not check an added agent's credentials", "guild_id", guildModel.ID, "agent_id", spec.ID, "error", err)
 		return needs
@@ -364,6 +369,11 @@ func (s *Server) missingAgentCredentials(guildModel *store.GuildModel, spec *pro
 func requirementNeeds(requirements []LaunchRequirement) []launchevents.CredentialNeed {
 	needs := []launchevents.CredentialNeed{}
 	for _, requirement := range requirements {
+		// Only credentials: an added agent's effects refuse it before
+		// (prepareAddedAgent), and its needs are bound.
+		if requirement.Kind != "secret" && requirement.Kind != "oauth" {
+			continue
+		}
 		if requirement.Optional || requirement.Status == "configured" {
 			continue
 		}
@@ -714,7 +724,7 @@ func (s *Server) withCredentialNeeds(guildID, agentID string, lastError json.Raw
 		return lastError
 	}
 	guildSpec := store.ToGuildSpec(model)
-	response, err := s.evaluateAgentRequirements(guildSpec, map[string][]string{agentID: agentModel.LaunchDependencyProfiles()}, []string{agentID}, model.OrganizationID)
+	response, err := s.evaluateAgentRequirements(guildSpec, map[string][]string{agentID: agentModel.LaunchDependencyProfiles()}, []string{agentID}, model.OrganizationID, storedEffectContext(model))
 	if err != nil {
 		return lastError
 	}

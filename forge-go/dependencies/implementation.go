@@ -19,7 +19,31 @@ import (
 	"github.com/rustic-ai/forge/forge-go/guild/store"
 	"github.com/rustic-ai/forge/forge-go/protocol"
 	"github.com/rustic-ai/forge/forge-go/registry"
+	"github.com/rustic-ai/forge/forge-go/version"
 )
+
+// lenientEngines reads only the engines of an implementation or manifest
+// document (YAML or JSON), ignoring every other field.
+func lenientEngines(data []byte) map[string]string {
+	var doc struct {
+		Engines map[string]string `yaml:"engines" json:"engines"`
+	}
+	_ = yaml.Unmarshal(data, &doc)
+	return doc.Engines
+}
+
+// needsNewerForge is the part of a decode error that names the Forge version a
+// document needs, when its engines.forge excludes this Forge; "" otherwise.
+func needsNewerForge(engines map[string]string) string {
+	constraint := strings.TrimSpace(engines[EngineForge])
+	if constraint == "" {
+		return ""
+	}
+	if ok, err := version.EngineSatisfied(constraint, version.Version); err != nil || ok {
+		return ""
+	}
+	return fmt.Sprintf(" (it needs Forge %s; this is %s)", constraint, version.Version)
+}
 
 // SourceBuiltin marks an implementation built into the host (loaded from
 // --implementations-dir) rather than added from an app store.
@@ -49,6 +73,28 @@ type Implementation struct {
 	// Needs are the dependencies the resolver injects itself.
 	Needs   []ImplementationNeed `yaml:"needs,omitempty" json:"needs"`
 	Presets []Preset             `yaml:"presets,omitempty" json:"presets"`
+	// Engines limits the Forge versions that list this version (engines.forge,
+	// such as ">=0.12.0"), as an app's manifest does. Written only when the
+	// implementation uses a field older Forges don't know
+	// (compatibility-policy.md); a Forge whose version it doesn't accept leaves
+	// the version out of its catalog.
+	Engines map[string]string `yaml:"engines,omitempty" json:"engines,omitempty"`
+	// Effects are what the resolver does outside the chat window
+	// (effect-consent.md, "The declaration"). The id's newest version's
+	// effects cover every version of it (NewestImplementation), and a new
+	// version may not drop an effect an older one declares (DroppedEffects).
+	Effects []registry.Effect `yaml:"effects,omitempty" json:"effects,omitempty"`
+}
+
+// EngineForge is the one engine an implementation's engines may name.
+const EngineForge = "forge"
+
+// ForgeAccepts reports whether this Forge's version satisfies the
+// implementation's engines.forge. An implementation without one, or a
+// development build, is accepted; an unreadable range is not.
+func (impl *Implementation) ForgeAccepts() bool {
+	ok, err := version.EngineSatisfied(impl.Engines[EngineForge], version.Version)
+	return err == nil && ok
 }
 
 // ImplementationNeed is a dependency a resolver injects: a fixed key, or
@@ -70,10 +116,43 @@ type ImplementationNeed struct {
 // PropertyDefault is the string default the properties schema gives a
 // top-level property, or "" when it gives none.
 func (impl *Implementation) PropertyDefault(name string) string {
-	properties, _ := impl.PropertiesSchema["properties"].(map[string]interface{})
+	value, _ := impl.PropertyDefaultValue(name)
+	text, _ := value.(string)
+	return strings.TrimSpace(text)
+}
+
+// PropertyDefaultValue is the default the properties schema gives a
+// top-level property, typed as the schema states it (a boolean, a number, a
+// list), and whether it gives one.
+func (impl *Implementation) PropertyDefaultValue(name string) (interface{}, bool) {
+	return SchemaPropertyDefault(impl.PropertiesSchema, name)
+}
+
+// SchemaPropertyDefault is the default a JSON schema gives a top-level
+// property, and whether it gives one. A property defined by a local
+// reference ($ref "#/$defs/..." or "#/definitions/...", as pydantic writes
+// them) is followed one level.
+func SchemaPropertyDefault(schema map[string]interface{}, name string) (interface{}, bool) {
+	properties, _ := schema["properties"].(map[string]interface{})
 	property, _ := properties[name].(map[string]interface{})
-	value, _ := property["default"].(string)
-	return strings.TrimSpace(value)
+	if property == nil {
+		return nil, false
+	}
+	if value, ok := property["default"]; ok {
+		return value, true
+	}
+	ref, _ := property["$ref"].(string)
+	for _, prefix := range []string{"#/$defs/", "#/definitions/"} {
+		if !strings.HasPrefix(ref, prefix) {
+			continue
+		}
+		defs, _ := schema[strings.TrimSuffix(strings.TrimPrefix(prefix, "#/"), "/")].(map[string]interface{})
+		def, _ := defs[strings.TrimPrefix(ref, prefix)].(map[string]interface{})
+		if value, ok := def["default"]; ok {
+			return value, true
+		}
+	}
+	return nil, false
 }
 
 // Preset is a ready-made profile of an implementation.
@@ -96,12 +175,15 @@ var implementationIDPattern = regexp.MustCompile(`^[a-z0-9]+(\.[a-z0-9][a-z0-9-]
 func ValidImplementationID(id string) bool { return implementationIDPattern.MatchString(id) }
 
 // ParseImplementation strictly parses implementation YAML and validates it.
+// When the strict decode fails and the implementation's engines.forge isn't
+// met, the error names the Forge version it needs (compatibility-policy.md,
+// "A readable refusal").
 func ParseImplementation(data []byte, source string) (*Implementation, error) {
 	var impl Implementation
 	decoder := yaml.NewDecoder(bytes.NewReader(data))
 	decoder.KnownFields(true)
 	if err := decoder.Decode(&impl); err != nil && err != io.EOF {
-		return nil, fmt.Errorf("parse implementation %s: %w", source, err)
+		return nil, fmt.Errorf("parse implementation %s: %w%s", source, err, needsNewerForge(lenientEngines(data)))
 	}
 	if err := impl.Validate(); err != nil {
 		return nil, fmt.Errorf("implementation %s: %w", source, err)
@@ -123,6 +205,16 @@ func (impl *Implementation) Validate() error {
 	}
 	if strings.TrimSpace(impl.ProvidedType) == "" {
 		problems = append(problems, "provided_type is required")
+	}
+	problems = append(problems, registry.ValidateEffects(impl.Effects)...)
+	for engine, constraint := range impl.Engines {
+		if engine != EngineForge {
+			problems = append(problems, fmt.Sprintf("engines.%s is not a known engine (forge)", engine))
+			continue
+		}
+		if err := version.ValidRange(constraint); err != nil {
+			problems = append(problems, fmt.Sprintf("engines.%s: %v", engine, err))
+		}
 	}
 	if pkg := strings.TrimSpace(impl.Package); pkg != "" {
 		if !strings.Contains(pkg, "==") || strings.ContainsAny(pkg, ",;") {
@@ -268,11 +360,23 @@ func (impl *Implementation) Record(source, signer, publisher string) (*store.Dep
 	if err != nil {
 		return nil, err
 	}
+	var enginesJSON store.RawJSON
+	if len(impl.Engines) > 0 {
+		if enginesJSON, err = encode(impl.Engines); err != nil {
+			return nil, err
+		}
+	}
+	var effectsJSON store.RawJSON
+	if len(impl.Effects) > 0 {
+		if effectsJSON, err = encode(impl.Effects); err != nil {
+			return nil, err
+		}
+	}
 	return &store.DependencyImplementation{
 		ID: impl.ID, Version: impl.Version, DisplayName: impl.DisplayName, Description: impl.Description,
 		ProvidedType: impl.ProvidedType, ClassName: impl.ClassName, Package: impl.Package,
 		Capabilities: store.JSONBStringList(append([]string{}, impl.Capabilities...)), PropertiesSchema: schema,
-		Requirements: requirements, Needs: needsJSON, Presets: presetsJSON,
+		Requirements: requirements, Needs: needsJSON, Presets: presetsJSON, Engines: enginesJSON, Effects: effectsJSON,
 		Source: source, Signer: signer, Publisher: publisher,
 	}, nil
 }
@@ -302,6 +406,12 @@ func FromRecord(row *store.DependencyImplementation) (*Implementation, error) {
 	if err := decode(row.Presets, &impl.Presets); err != nil {
 		return nil, fmt.Errorf("implementation %s %s presets: %w", row.ID, row.Version, err)
 	}
+	if err := decode(row.Engines, &impl.Engines); err != nil {
+		return nil, fmt.Errorf("implementation %s %s engines: %w", row.ID, row.Version, err)
+	}
+	if err := decode(row.Effects, &impl.Effects); err != nil {
+		return nil, fmt.Errorf("implementation %s %s effects: %w", row.ID, row.Version, err)
+	}
 	impl.Requirements.Normalize()
 	if impl.Needs == nil {
 		impl.Needs = []ImplementationNeed{}
@@ -315,7 +425,10 @@ func FromRecord(row *store.DependencyImplementation) (*Implementation, error) {
 // SyncBuiltins stores the implementations of dir as built-in ones. A new
 // version is added and an unchanged one left as it is. A stored version with
 // other content is kept, with a warning: profiles pin a version, so a change
-// needs a new version. Nothing is removed, since profiles may pin any version.
+// needs a new version. A new version that drops an effect an older stored
+// version declares is refused, with an error naming the effect: an effect is
+// retired by a Forge release, not by a version that omits it. Nothing is
+// removed, since profiles may pin any version.
 func SyncBuiltins(db store.DependencyStore, dir string) (int, error) {
 	impls, err := LoadDir(dir)
 	if err != nil {
@@ -336,6 +449,10 @@ func SyncBuiltins(db store.DependencyStore, dir string) (int, error) {
 			continue
 		case !errors.Is(err, store.ErrNotFound):
 			return 0, fmt.Errorf("read implementation %s %s: %w", impl.ID, impl.Version, err)
+		}
+		if err := CheckEffectsKept(db, "", impl); err != nil {
+			slog.Error("refusing a built-in dependency implementation", "id", impl.ID, "version", impl.Version, "dir", dir, "error", err)
+			continue
 		}
 		if err := db.SaveDependencyImplementation(row); err != nil {
 			return 0, fmt.Errorf("store implementation %s %s: %w", impl.ID, impl.Version, err)

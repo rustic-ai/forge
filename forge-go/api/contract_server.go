@@ -98,15 +98,15 @@ func (s *Server) CreateBoard(c *gin.Context, _ contract.CreateBoardParams) {
 }
 
 func (s *Server) GetBoardMessageIds(c *gin.Context, boardID string, _ contract.GetBoardMessageIdsParams) {
-	s.dispatch(c, s.HandleGetBoardMessageIDs, map[string]string{"board_id": boardID})
+	s.dispatch(c, s.boardRoute(PermissionGuildOpen, s.HandleGetBoardMessageIDs), map[string]string{"board_id": boardID})
 }
 
 func (s *Server) AddMessageToBoard(c *gin.Context, boardID string, _ contract.AddMessageToBoardParams) {
-	s.dispatch(c, s.HandleAddMessageToBoard, map[string]string{"board_id": boardID})
+	s.dispatch(c, s.boardRoute(PermissionGuildBoardsWrite, s.HandleAddMessageToBoard), map[string]string{"board_id": boardID})
 }
 
 func (s *Server) RemoveMessageFromBoard(c *gin.Context, boardID, messageID string, _ contract.RemoveMessageFromBoardParams) {
-	s.dispatch(c, s.HandleRemoveMessageFromBoard, map[string]string{"board_id": boardID, "message_id": messageID})
+	s.dispatch(c, s.boardRoute(PermissionGuildBoardsWrite, s.HandleRemoveMessageFromBoard), map[string]string{"board_id": boardID, "message_id": messageID})
 }
 
 func (s *Server) CreateGuild(c *gin.Context) {
@@ -114,30 +114,33 @@ func (s *Server) CreateGuild(c *gin.Context) {
 }
 
 func (s *Server) GetGuildDetailsById(c *gin.Context, guildID string, _ contract.GetGuildDetailsByIdParams) {
-	s.dispatch(c, s.HandleGetGuild, map[string]string{"id": guildID})
+	s.dispatch(c, s.guildRoute(PermissionGuildOpen, "id", s.HandleGetGuild), map[string]string{"id": guildID})
 }
 
 func (s *Server) DeleteGuild(c *gin.Context, guildID string, _ contract.DeleteGuildParams) {
-	s.dispatch(c, s.HandleDeleteGuild, map[string]string{"id": guildID})
+	s.dispatch(c, s.guildRoute(PermissionGuildDelete, "id", s.HandleDeleteGuild), map[string]string{"id": guildID})
 }
 
 func (s *Server) ListFilesForAgent(c *gin.Context, guildID, agentID string, _ contract.ListFilesForAgentParams) {
-	s.dispatch(c, s.HandleAgentFileList, map[string]string{"id": guildID, "agent_id": agentID})
+	s.dispatch(c, s.guildRoute(PermissionGuildOpen, "id", s.HandleAgentFileList), map[string]string{"id": guildID, "agent_id": agentID})
 }
 
 func (s *Server) UploadFileForAgent(c *gin.Context, guildID, agentID string, _ contract.UploadFileForAgentParams) {
-	s.dispatch(c, s.HandleAgentFileUpload, map[string]string{"id": guildID, "agent_id": agentID})
+	s.dispatch(c, s.guildRoute(PermissionGuildFilesWrite, "id", s.HandleAgentFileUpload), map[string]string{"id": guildID, "agent_id": agentID})
 }
 
 func (s *Server) DeleteAgentFile(c *gin.Context, guildID, agentID, filename string, _ contract.DeleteAgentFileParams) {
-	s.dispatch(c, s.HandleAgentFileDelete, map[string]string{"id": guildID, "agent_id": agentID, "filename": filename})
+	s.dispatch(c, s.guildRoute(PermissionGuildFilesWrite, "id", s.HandleAgentFileDelete), map[string]string{"id": guildID, "agent_id": agentID, "filename": filename})
 }
 
 func (s *Server) GetFileForAgent(c *gin.Context, guildID, agentID, filename string, _ contract.GetFileForAgentParams) {
-	s.dispatch(c, s.HandleAgentFileDownload, map[string]string{"id": guildID, "agent_id": agentID, "filename": filename})
+	s.dispatch(c, s.guildRoute(PermissionGuildOpen, "id", s.HandleAgentFileDownload), map[string]string{"id": guildID, "agent_id": agentID, "filename": filename})
 }
 
 func (s *Server) ListFilesForGuild(c *gin.Context, guildID string, _ contract.ListFilesForGuildParams) {
+	if !s.checkGuildPermission(c.Writer, c.Request, guildID, PermissionGuildOpen) {
+		return
+	}
 	if isRusticPath(c) {
 		s.dispatchRusticGuildFiles(c, guildID)
 		return
@@ -146,6 +149,9 @@ func (s *Server) ListFilesForGuild(c *gin.Context, guildID string, _ contract.Li
 }
 
 func (s *Server) UploadFileForGuild(c *gin.Context, guildID string, _ contract.UploadFileForGuildParams) {
+	if !s.checkGuildPermission(c.Writer, c.Request, guildID, PermissionGuildFilesWrite) {
+		return
+	}
 	if isRusticPath(c) {
 		s.dispatchRusticGuildFileUpload(c, guildID)
 		return
@@ -154,30 +160,37 @@ func (s *Server) UploadFileForGuild(c *gin.Context, guildID string, _ contract.U
 }
 
 func (s *Server) DeleteGuildFile(c *gin.Context, guildID, filename string, _ contract.DeleteGuildFileParams) {
-	s.dispatch(c, s.HandleFileDelete, map[string]string{"id": guildID, "filename": filename})
+	s.dispatch(c, s.guildRoute(PermissionGuildFilesWrite, "id", s.HandleFileDelete), map[string]string{"id": guildID, "filename": filename})
 }
 
 func (s *Server) GetFileForGuild(c *gin.Context, guildID, filename string, _ contract.GetFileForGuildParams) {
-	s.dispatch(c, s.HandleFileDownload, map[string]string{"id": guildID, "filename": filename})
+	s.dispatch(c, s.guildRoute(PermissionGuildOpen, "id", s.HandleFileDownload), map[string]string{"id": guildID, "filename": filename})
 }
 
 func (s *Server) RelaunchGuild(c *gin.Context, guildID string, _ contract.RelaunchGuildParams) {
-	s.dispatch(c, s.HandleRelaunchGuild, map[string]string{"id": guildID})
+	s.dispatch(c, s.guildRoute(PermissionGuildRelaunch, "id", s.HandleRelaunchGuild), map[string]string{"id": guildID})
 }
 
 func (s *Server) RetryGuildLaunch(c *gin.Context, guildID string) {
-	s.dispatch(c, s.HandleRetryGuild, map[string]string{"id": guildID})
+	s.dispatch(c, s.guildRoute(PermissionGuildRetry, "id", s.HandleRetryGuild), map[string]string{"id": guildID})
 }
 
 func (s *Server) RemoveGuildAgent(c *gin.Context, guildID, agentID string) {
-	s.dispatch(c, s.HandleRemoveGuildAgent, map[string]string{"id": guildID, "agent_id": agentID})
+	s.dispatch(c, s.guildRoute(PermissionGuildAgentsManage, "id", s.HandleRemoveGuildAgent), map[string]string{"id": guildID, "agent_id": agentID})
 }
 
 func (s *Server) StopGuild(c *gin.Context, guildID string) {
-	s.dispatch(c, s.HandleStopGuild, map[string]string{"id": guildID})
+	s.dispatch(c, s.guildRoute(PermissionGuildStop, "id", s.HandleStopGuild), map[string]string{"id": guildID})
 }
 
 func (s *Server) GetHistoricalUserMessages(c *gin.Context, guildID, userID string, _ contract.GetHistoricalUserMessagesParams) {
+	if !s.checkGuildPermission(c.Writer, c.Request, guildID, PermissionGuildOpen) {
+		return
+	}
+	if caller := s.callerID(c.Request, ""); caller != "" && caller != userID {
+		ReplyError(c.Writer, http.StatusForbidden, "the path's user is not the caller")
+		return
+	}
 	if isRusticPath(c) {
 		s.dispatchRusticHistoricalMessages(c, guildID, userID)
 		return
@@ -286,19 +299,19 @@ func (s *Server) GetBlueprintsByCategoryName(c *gin.Context, categoryName string
 }
 
 func (s *Server) GetBlueprintForGuild(c *gin.Context, guildID string, _ contract.GetBlueprintForGuildParams) {
-	s.dispatch(c, handleGetBlueprintForGuild(s.store, s.launchBindingOrg), map[string]string{"guild_id": guildID})
+	s.dispatch(c, s.guildRoute(PermissionGuildOpen, "guild_id", handleGetBlueprintForGuild(s.store, s.launchBindingOrg)), map[string]string{"guild_id": guildID})
 }
 
 func (s *Server) GetUsersAddedToGuild(c *gin.Context, guildID string, _ contract.GetUsersAddedToGuildParams) {
-	s.dispatch(c, handleGetUsersForGuild(s.store), map[string]string{"guild_id": guildID})
+	s.dispatch(c, s.guildRoute(PermissionGuildOpen, "guild_id", handleGetUsersForGuild(s.store)), map[string]string{"guild_id": guildID})
 }
 
 func (s *Server) RemoveUserFromGuild(c *gin.Context, guildID, userID string, _ contract.RemoveUserFromGuildParams) {
-	s.dispatch(c, handleRemoveUserFromGuild(s.store), map[string]string{"guild_id": guildID, "user_id": userID})
+	s.dispatch(c, s.guildRoute(PermissionGuildMembersManage, "guild_id", handleRemoveUserFromGuild(s.store)), map[string]string{"guild_id": guildID, "user_id": userID})
 }
 
 func (s *Server) AddUserToGuild(c *gin.Context, guildID, userID string, _ contract.AddUserToGuildParams) {
-	s.dispatch(c, handleAddUserToGuild(s.store), map[string]string{"guild_id": guildID, "user_id": userID})
+	s.dispatch(c, s.guildRoute(PermissionGuildMembersManage, "guild_id", handleAddUserToGuild(s.store)), map[string]string{"guild_id": guildID, "user_id": userID})
 }
 
 func (s *Server) GetOrganizationBlueprints(c *gin.Context, organizationID string, _ contract.GetOrganizationBlueprintsParams) {
@@ -310,7 +323,7 @@ func (s *Server) GetSharedBlueprintsByOrganizationId(c *gin.Context, organizatio
 }
 
 func (s *Server) GetGuildsForOrganization(c *gin.Context, organizationID string, _ contract.GetGuildsForOrganizationParams) {
-	s.dispatch(c, handleGetGuildsForOrg(s.store, s.statusStore), map[string]string{"org_id": organizationID})
+	s.dispatch(c, s.handleGetOpenableOrgGuilds(), map[string]string{"org_id": organizationID})
 }
 
 func (s *Server) ListTags(c *gin.Context, _ contract.ListTagsParams) {
@@ -330,7 +343,7 @@ func (s *Server) GetUserBlueprints(c *gin.Context, userID string, _ contract.Get
 }
 
 func (s *Server) GetGuildsForUser(c *gin.Context, userID string, _ contract.GetGuildsForUserParams) {
-	s.dispatch(c, handleGetGuildsForUser(s.store, s.statusStore), map[string]string{"user_id": userID})
+	s.dispatch(c, s.handleGetCallerGuilds(), map[string]string{"user_id": userID})
 }
 
 // Secrets and OAuth are optional features: their routes are always part of the
@@ -477,35 +490,35 @@ func (s *Server) ExportBlueprint(c *gin.Context, blueprintID string) {
 }
 
 func (s *Server) GetGuildSBOM(c *gin.Context, guildID string) {
-	s.dispatch(c, s.HandleGuildSBOM, map[string]string{"id": guildID})
+	s.dispatch(c, s.guildRoute(PermissionGuildOpen, "id", s.HandleGuildSBOM), map[string]string{"id": guildID})
 }
 
 func (s *Server) GetGuildApp(c *gin.Context, guildID string, _ contract.GetGuildAppParams) {
-	s.dispatch(c, s.HandleGetGuildApp, map[string]string{"id": guildID})
+	s.dispatch(c, s.guildRoute(PermissionGuildOpen, "id", s.HandleGetGuildApp), map[string]string{"id": guildID})
 }
 
 func (s *Server) PlanGuildUpgrade(c *gin.Context, guildID string, _ contract.PlanGuildUpgradeParams) {
-	s.dispatch(c, sameSiteOnly(s.HandlePlanGuildUpgrade), map[string]string{"id": guildID})
+	s.dispatch(c, s.guildRoute(PermissionGuildUpdate, "id", sameSiteOnly(s.HandlePlanGuildUpgrade)), map[string]string{"id": guildID})
 }
 
 func (s *Server) StartGuildUpgrade(c *gin.Context, guildID string, _ contract.StartGuildUpgradeParams) {
-	s.dispatch(c, sameSiteOnly(s.HandleStartGuildUpgrade), map[string]string{"id": guildID})
+	s.dispatch(c, s.guildRoute(PermissionGuildUpdate, "id", sameSiteOnly(s.HandleStartGuildUpgrade)), map[string]string{"id": guildID})
 }
 
 func (s *Server) ListGuildUpgrades(c *gin.Context, guildID string, _ contract.ListGuildUpgradesParams) {
-	s.dispatch(c, s.HandleListGuildUpgrades, map[string]string{"id": guildID})
+	s.dispatch(c, s.guildRoute(PermissionGuildOpen, "id", s.HandleListGuildUpgrades), map[string]string{"id": guildID})
 }
 
 func (s *Server) GetGuildUpgrade(c *gin.Context, guildID, upgradeID string, _ contract.GetGuildUpgradeParams) {
-	s.dispatch(c, s.HandleGetGuildUpgrade, map[string]string{"id": guildID, "upgrade_id": upgradeID})
+	s.dispatch(c, s.guildRoute(PermissionGuildOpen, "id", s.HandleGetGuildUpgrade), map[string]string{"id": guildID, "upgrade_id": upgradeID})
 }
 
 func (s *Server) CancelGuildUpgrade(c *gin.Context, guildID, upgradeID string, _ contract.CancelGuildUpgradeParams) {
-	s.dispatch(c, sameSiteOnly(s.HandleCancelGuildUpgrade), map[string]string{"id": guildID, "upgrade_id": upgradeID})
+	s.dispatch(c, s.guildRoute(PermissionGuildUpdate, "id", sameSiteOnly(s.HandleCancelGuildUpgrade)), map[string]string{"id": guildID, "upgrade_id": upgradeID})
 }
 
 func (s *Server) ApplyGuildUpgrade(c *gin.Context, guildID, upgradeID string, _ contract.ApplyGuildUpgradeParams) {
-	s.dispatch(c, sameSiteOnly(s.HandleApplyGuildUpgrade), map[string]string{"id": guildID, "upgrade_id": upgradeID})
+	s.dispatch(c, s.guildRoute(PermissionGuildUpdate, "id", sameSiteOnly(s.HandleApplyGuildUpgrade)), map[string]string{"id": guildID, "upgrade_id": upgradeID})
 }
 
 func (s *Server) ListDependencyImplementations(c *gin.Context, _ contract.ListDependencyImplementationsParams) {
@@ -558,4 +571,20 @@ func (s *Server) SaveAgentOverride(c *gin.Context, _ contract.SaveAgentOverrideP
 
 func (s *Server) DeleteAgentOverride(c *gin.Context, _ contract.DeleteAgentOverrideParams) {
 	s.dispatch(c, sameSiteOnly(s.handleDeleteAgentOverride()), nil)
+}
+
+func (s *Server) ListEffectAgreements(c *gin.Context, _ contract.ListEffectAgreementsParams) {
+	s.dispatch(c, s.handleListEffectAgreements(), nil)
+}
+
+func (s *Server) RecordEffectAgreement(c *gin.Context) {
+	s.dispatch(c, sameSiteOnly(s.handleRecordEffectAgreement()), nil)
+}
+
+func (s *Server) WithdrawEffectAgreement(c *gin.Context, agreementID string) {
+	s.dispatch(c, sameSiteOnly(s.handleWithdrawEffectAgreement()), map[string]string{"agreement_id": agreementID})
+}
+
+func (s *Server) GetMyPermissions(c *gin.Context) {
+	s.dispatch(c, s.handleGetMyPermissions, nil)
 }

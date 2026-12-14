@@ -3,6 +3,25 @@
 # from their packages, and Studio's overrides from agent-overrides.yaml.
 # needs: are read from each class (forge app pack's introspection) and are
 # bound by Studio, never by a package.
+#
+# The effects of known app-packaged classes whose installed packages predate
+# rustic_effects (effect-consent.md). An app's registry entry for one of these
+# classes that carries no effects gets these, so an existing install is asked
+# at its next launch without an app release; an entry with effects uses its
+# own. Keep each in step with the class's rustic_effects.
+class_effects:
+  rustic_ai.playwright.agent.PlaywrightScraperAgent:
+    - id: opens-window
+      where: desktop
+      when: {headless: false}
+      summary: Opens a Chrome window on this computer to read web pages.
+    - id: browser-profile
+      where: desktop
+      summary: Reads web pages in its own browser on this computer, which keeps cookies between chats and accepts cookie banners for you.
+    - id: browser-profile
+      where: hosted
+      summary: Reads web pages in a browser on the server that runs this chat, which keeps cookies between chats, shared with other chats on that server, and accepts cookie banners for you.
+
 entries:
   - id: TestEchoAgent
     class_name: rustic_ai.core.agents.testutils.echo_agent.EchoAgent

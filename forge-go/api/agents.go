@@ -1,6 +1,8 @@
 package api
 
 import (
+	"github.com/rustic-ai/forge/forge-go/registry"
+
 	"encoding/json"
 	"log/slog"
 	"net/http"
@@ -21,6 +23,9 @@ type AgentRegistryEntry struct {
 	AgentPropsSchema   map[string]interface{} `json:"agent_props_schema"`
 	MessageHandlers    map[string]interface{} `json:"message_handlers"`
 	AgentDependencies  []AgentDependencyEntry `json:"agent_dependencies"`
+	// Effects is what the class does outside the chat window, as its
+	// rustic_effects declares (effect-consent.md).
+	Effects []registry.Effect `json:"effects,omitempty"`
 }
 
 type AgentDependencyEntry struct {

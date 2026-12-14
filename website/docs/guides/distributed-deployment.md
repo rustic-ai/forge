@@ -128,7 +128,35 @@ A node scrubs each line before it leaves the machine, and lines are stored scrub
 
 ## Identity headers
 
-Forge reads the caller's identity from two headers: `X-Forge-Effective-User` and `X-Forge-Effective-Org`. A launch preparation, and the uv output its failures carry, is answered only to the user and organization that created it, but that check passes when the headers are absent. A hosted front end must therefore set both headers on every request it sends to Forge, from the signed-in user, and drop any value a client sent.
+Outside local identity mode (`FORGE_IDENTITY_MODE` other than `local`), Forge reads the caller's identity from two headers: `X-Forge-Effective-User` and `X-Forge-Effective-Org`. A request without them is refused with `403`. A body or query that names another user or organization than the headers (`user_id`, `org_id`, `organization_id`, `requested_by`) is refused with `403` too; one naming the same user and organization, as older clients send, is accepted. A hosted front end must therefore set both headers on every request it sends to Forge, from the signed-in user and the organization they act in, and strip every `X-Forge-*` header a client sent.
+
+In local identity mode, as Studio runs Forge, every request is the local user's in the local organization, whatever headers it carries.
+
+### The organization admin role
+
+A front end vouches for an organization admin with `X-Forge-Effective-Role: org_admin`, sent for a user whose role in the organization named is Owner or Manager, and for no other role. Nothing but the network attests these headers, and a front end that predates the role header would pass a browser's copy through, so Forge honours it only when the server runs with:
+
+```bash
+export FORGE_TRUST_ROLE_HEADER=1
+```
+
+Set it once the front end strips every client-supplied `X-Forge-*` header. Without it, no hosted request holds the role. The role decides for the organization; it opens no one else's chat.
+
+### Guild membership and permissions
+
+A guild is open to its creator and its members, which the creator adds and removes with `POST` and `DELETE /catalog/guilds/{guild_id}/users/{user_id}`; the creator is never removed. Every guild-scoped route names a permission from one table in Forge, and the sockets included answer `404` to anyone who can't open the guild. Members may read the chat and write its files and boards; acting on a guild (relaunch, retry, stop, remove an agent, update the chat, add or remove members, delete) is the creator's alone: a member gets `403` with a body naming the permission, `{"detail": "…", "permission": "guild.retry"}`. The guild lists take the caller: `GET /catalog/users/{user_id}/guilds/` accepts only the caller's own id, and `GET /catalog/organizations/{organization_id}/guilds/` lists only the guilds the caller may open.
+
+Forge tells the front end what the caller may do: `GET /api/guilds/{id}` returns `permissions` and `GET /api/me/permissions` the organization's (`org.effects.manage` for an organization admin). They list only what this Forge accepts now, so hosted Forge leaves out `guild.delete` and `guild.update`, which it answers with `501`. Each replica works them out per request from the shared database and the identity headers, so all replicas agree; a follower forwards relaunch, retry and updates to the leader with the headers intact, and the leader checks again. See [Who may open or act on a chat](../reference/http-api.md#who-may-open-or-act-on-a-chat).
+
+These rules are stricter than earlier releases: a client that sent another user's or organization's id in a body, a user who could open a chat they weren't a member of, or one who listed another user's chats, is now refused. List them in the release notes for hosted operators.
+
+### Effect agreements
+
+An agent that does something outside the chat window, such as keeping a browser profile, starts only once its guild's owner, or the organization, has agreed to it (see [Effects and agreements](../reference/http-api.md#effects-and-agreements)). Agreements are rows in the shared database (`dependency_effect_agreement`), so an organization admin's agreement given through one server replica covers a launch through another, and two replicas recording the same agreement at once end with one row (a partial unique index on the active rows, which works on Postgres and SQLite). Every replica evaluates an implementation's newest declaration from the same database, so all give the same answer. Only an organization admin may agree for the organization: on hosted Forge that needs `X-Forge-Effective-Role: org_admin` and `FORGE_TRUST_ROLE_HEADER=1`.
+
+A Forge without its built-in node is **hosted** for effects, whatever its identity mode: it lists each effect's hosted wording, and refuses a desktop-only effect (a `headless: false` browser profile, which would open a window on the server) with reason `effect_unavailable_here`. Intake checks every spawn request against the stored guild, so a node that sends its own spawn can't start an agent that isn't agreed to; a re-placement after a lost node, or a retry on another node, of a launch already accepted is not checked again.
+
+Effects are a field of Forge 0.11.0: an app or implementation that declares them requires `forge >= 0.11.0`, and an older replica leaves such an implementation version out of its catalog. Upgrade every replica before publishing them.
 
 ## Declaring node capacity
 

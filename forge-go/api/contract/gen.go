@@ -59,6 +59,39 @@ func (e AgentLogResponseReason) Valid() bool {
 	}
 }
 
+// Defines values for AppAgentEffectSourceKind.
+const (
+	AppAgentEffectSourceKindAgent AppAgentEffectSourceKind = "agent"
+)
+
+// Valid indicates whether the value is a known member of the AppAgentEffectSourceKind enum.
+func (e AppAgentEffectSourceKind) Valid() bool {
+	switch e {
+	case AppAgentEffectSourceKindAgent:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for AppAgentEffectWhere.
+const (
+	AppAgentEffectWhereDesktop AppAgentEffectWhere = "desktop"
+	AppAgentEffectWhereHosted  AppAgentEffectWhere = "hosted"
+)
+
+// Valid indicates whether the value is a known member of the AppAgentEffectWhere enum.
+func (e AppAgentEffectWhere) Valid() bool {
+	switch e {
+	case AppAgentEffectWhereDesktop:
+		return true
+	case AppAgentEffectWhereHosted:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for AppAgentInfoSource.
 const (
 	AppAgentInfoSourceApp    AppAgentInfoSource = "app"
@@ -149,6 +182,24 @@ func (e AppGuildUpgradeStatus) Valid() bool {
 	case AppGuildUpgradeStatusStarting:
 		return true
 	case AppGuildUpgradeStatusSwitching:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for AppInspectResponseEffectAgreementScope.
+const (
+	AppInspectResponseEffectAgreementScopeOrg  AppInspectResponseEffectAgreementScope = "org"
+	AppInspectResponseEffectAgreementScopeUser AppInspectResponseEffectAgreementScope = "user"
+)
+
+// Valid indicates whether the value is a known member of the AppInspectResponseEffectAgreementScope enum.
+func (e AppInspectResponseEffectAgreementScope) Valid() bool {
+	switch e {
+	case AppInspectResponseEffectAgreementScopeOrg:
+		return true
+	case AppInspectResponseEffectAgreementScopeUser:
 		return true
 	default:
 		return false
@@ -392,6 +443,138 @@ func (e DependencyBindingRequestLevel) Valid() bool {
 	}
 }
 
+// Defines values for DependencyImplementationEffectWhere.
+const (
+	DependencyImplementationEffectWhereDesktop DependencyImplementationEffectWhere = "desktop"
+	DependencyImplementationEffectWhereHosted  DependencyImplementationEffectWhere = "hosted"
+)
+
+// Valid indicates whether the value is a known member of the DependencyImplementationEffectWhere enum.
+func (e DependencyImplementationEffectWhere) Valid() bool {
+	switch e {
+	case DependencyImplementationEffectWhereDesktop:
+		return true
+	case DependencyImplementationEffectWhereHosted:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for EffectAgreementScope.
+const (
+	EffectAgreementScopeOrg  EffectAgreementScope = "org"
+	EffectAgreementScopeUser EffectAgreementScope = "user"
+)
+
+// Valid indicates whether the value is a known member of the EffectAgreementScope enum.
+func (e EffectAgreementScope) Valid() bool {
+	switch e {
+	case EffectAgreementScopeOrg:
+		return true
+	case EffectAgreementScopeUser:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for EffectAgreementSourceKind.
+const (
+	EffectAgreementSourceKindAgent          EffectAgreementSourceKind = "agent"
+	EffectAgreementSourceKindImplementation EffectAgreementSourceKind = "implementation"
+)
+
+// Valid indicates whether the value is a known member of the EffectAgreementSourceKind enum.
+func (e EffectAgreementSourceKind) Valid() bool {
+	switch e {
+	case EffectAgreementSourceKindAgent:
+		return true
+	case EffectAgreementSourceKindImplementation:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for EffectAgreementRequestEffectId.
+const (
+	BrowserProfile EffectAgreementRequestEffectId = "browser-profile"
+	OpensWindow    EffectAgreementRequestEffectId = "opens-window"
+)
+
+// Valid indicates whether the value is a known member of the EffectAgreementRequestEffectId enum.
+func (e EffectAgreementRequestEffectId) Valid() bool {
+	switch e {
+	case BrowserProfile:
+		return true
+	case OpensWindow:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for EffectAgreementRequestScope.
+const (
+	EffectAgreementRequestScopeOrg  EffectAgreementRequestScope = "org"
+	EffectAgreementRequestScopeUser EffectAgreementRequestScope = "user"
+)
+
+// Valid indicates whether the value is a known member of the EffectAgreementRequestScope enum.
+func (e EffectAgreementRequestScope) Valid() bool {
+	switch e {
+	case EffectAgreementRequestScopeOrg:
+		return true
+	case EffectAgreementRequestScopeUser:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for EffectAgreementRequestSourceKind.
+const (
+	EffectAgreementRequestSourceKindAgent          EffectAgreementRequestSourceKind = "agent"
+	EffectAgreementRequestSourceKindImplementation EffectAgreementRequestSourceKind = "implementation"
+)
+
+// Valid indicates whether the value is a known member of the EffectAgreementRequestSourceKind enum.
+func (e EffectAgreementRequestSourceKind) Valid() bool {
+	switch e {
+	case EffectAgreementRequestSourceKindAgent:
+		return true
+	case EffectAgreementRequestSourceKindImplementation:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for EffectRefusalReason.
+const (
+	EffectRefusalReasonEffectCheckFailed     EffectRefusalReason = "effect_check_failed"
+	EffectRefusalReasonEffectNotAgreed       EffectRefusalReason = "effect_not_agreed"
+	EffectRefusalReasonEffectUnavailableHere EffectRefusalReason = "effect_unavailable_here"
+	EffectRefusalReasonUnknownResolver       EffectRefusalReason = "unknown_resolver"
+)
+
+// Valid indicates whether the value is a known member of the EffectRefusalReason enum.
+func (e EffectRefusalReason) Valid() bool {
+	switch e {
+	case EffectRefusalReasonEffectCheckFailed:
+		return true
+	case EffectRefusalReasonEffectNotAgreed:
+		return true
+	case EffectRefusalReasonEffectUnavailableHere:
+		return true
+	case EffectRefusalReasonUnknownResolver:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for FunctionalTransformerStyle.
 const (
 	FunctionalTransformerStyleContentBasedRouter FunctionalTransformerStyle = "content_based_router"
@@ -545,6 +728,60 @@ func (e JSONataPredicatePredicateType) Valid() bool {
 	}
 }
 
+// Defines values for LaunchEffectAgreementScope.
+const (
+	LaunchEffectAgreementScopeOrg  LaunchEffectAgreementScope = "org"
+	LaunchEffectAgreementScopeUser LaunchEffectAgreementScope = "user"
+)
+
+// Valid indicates whether the value is a known member of the LaunchEffectAgreementScope enum.
+func (e LaunchEffectAgreementScope) Valid() bool {
+	switch e {
+	case LaunchEffectAgreementScopeOrg:
+		return true
+	case LaunchEffectAgreementScopeUser:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LaunchEffectSourceKind.
+const (
+	LaunchEffectSourceKindAgent          LaunchEffectSourceKind = "agent"
+	LaunchEffectSourceKindImplementation LaunchEffectSourceKind = "implementation"
+)
+
+// Valid indicates whether the value is a known member of the LaunchEffectSourceKind enum.
+func (e LaunchEffectSourceKind) Valid() bool {
+	switch e {
+	case LaunchEffectSourceKindAgent:
+		return true
+	case LaunchEffectSourceKindImplementation:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LaunchEffectWhere.
+const (
+	LaunchEffectWhereDesktop LaunchEffectWhere = "desktop"
+	LaunchEffectWhereHosted  LaunchEffectWhere = "hosted"
+)
+
+// Valid indicates whether the value is a known member of the LaunchEffectWhere enum.
+func (e LaunchEffectWhere) Valid() bool {
+	switch e {
+	case LaunchEffectWhereDesktop:
+		return true
+	case LaunchEffectWhereHosted:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for LaunchPreflightResponseStatus.
 const (
 	LaunchPreflightResponseStatusBlocked LaunchPreflightResponseStatus = "blocked"
@@ -635,6 +872,7 @@ func (e LaunchPreparationResponseStatus) Valid() bool {
 // Defines values for LaunchRequirementKind.
 const (
 	LaunchRequirementKindDependency LaunchRequirementKind = "dependency"
+	LaunchRequirementKindEffect     LaunchRequirementKind = "effect"
 	LaunchRequirementKindOauth      LaunchRequirementKind = "oauth"
 	LaunchRequirementKindSecret     LaunchRequirementKind = "secret"
 )
@@ -643,6 +881,8 @@ const (
 func (e LaunchRequirementKind) Valid() bool {
 	switch e {
 	case LaunchRequirementKindDependency:
+		return true
+	case LaunchRequirementKindEffect:
 		return true
 	case LaunchRequirementKindOauth:
 		return true
@@ -653,27 +893,57 @@ func (e LaunchRequirementKind) Valid() bool {
 	}
 }
 
+// Defines values for LaunchRequirementReason.
+const (
+	LaunchRequirementReasonEffectCheckFailed     LaunchRequirementReason = "effect_check_failed"
+	LaunchRequirementReasonEffectNotAgreed       LaunchRequirementReason = "effect_not_agreed"
+	LaunchRequirementReasonEffectUnavailableHere LaunchRequirementReason = "effect_unavailable_here"
+	LaunchRequirementReasonUnknownResolver       LaunchRequirementReason = "unknown_resolver"
+)
+
+// Valid indicates whether the value is a known member of the LaunchRequirementReason enum.
+func (e LaunchRequirementReason) Valid() bool {
+	switch e {
+	case LaunchRequirementReasonEffectCheckFailed:
+		return true
+	case LaunchRequirementReasonEffectNotAgreed:
+		return true
+	case LaunchRequirementReasonEffectUnavailableHere:
+		return true
+	case LaunchRequirementReasonUnknownResolver:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for LaunchRequirementStatus.
 const (
-	Configured          LaunchRequirementStatus = "configured"
-	Expired             LaunchRequirementStatus = "expired"
-	InsufficientScope   LaunchRequirementStatus = "insufficient_scope"
-	Missing             LaunchRequirementStatus = "missing"
-	ProviderUnavailable LaunchRequirementStatus = "provider_unavailable"
+	LaunchRequirementStatusCheckFailed         LaunchRequirementStatus = "check_failed"
+	LaunchRequirementStatusConfigured          LaunchRequirementStatus = "configured"
+	LaunchRequirementStatusExpired             LaunchRequirementStatus = "expired"
+	LaunchRequirementStatusInsufficientScope   LaunchRequirementStatus = "insufficient_scope"
+	LaunchRequirementStatusMissing             LaunchRequirementStatus = "missing"
+	LaunchRequirementStatusProviderUnavailable LaunchRequirementStatus = "provider_unavailable"
+	LaunchRequirementStatusUnavailable         LaunchRequirementStatus = "unavailable"
 )
 
 // Valid indicates whether the value is a known member of the LaunchRequirementStatus enum.
 func (e LaunchRequirementStatus) Valid() bool {
 	switch e {
-	case Configured:
+	case LaunchRequirementStatusCheckFailed:
 		return true
-	case Expired:
+	case LaunchRequirementStatusConfigured:
 		return true
-	case InsufficientScope:
+	case LaunchRequirementStatusExpired:
 		return true
-	case Missing:
+	case LaunchRequirementStatusInsufficientScope:
 		return true
-	case ProviderUnavailable:
+	case LaunchRequirementStatusMissing:
+		return true
+	case LaunchRequirementStatusProviderUnavailable:
+		return true
+	case LaunchRequirementStatusUnavailable:
 		return true
 	default:
 		return false
@@ -842,6 +1112,24 @@ const (
 func (e TypeEqualsPredicatePredicateType) Valid() bool {
 	switch e {
 	case TypeEquals:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ListEffectAgreementsParamsSourceKind.
+const (
+	ListEffectAgreementsParamsSourceKindAgent          ListEffectAgreementsParamsSourceKind = "agent"
+	ListEffectAgreementsParamsSourceKindImplementation ListEffectAgreementsParamsSourceKind = "implementation"
+)
+
+// Valid indicates whether the value is a known member of the ListEffectAgreementsParamsSourceKind enum.
+func (e ListEffectAgreementsParamsSourceKind) Valid() bool {
+	switch e {
+	case ListEffectAgreementsParamsSourceKindAgent:
+		return true
+	case ListEffectAgreementsParamsSourceKindImplementation:
 		return true
 	default:
 		return false
@@ -1163,6 +1451,31 @@ type AppAgentChanges struct {
 	Removed []string         `json:"removed"`
 }
 
+// AppAgentEffect One effect of an app's agents, as the install and update review shows it.
+type AppAgentEffect struct {
+	AgentNames []string `json:"agent_names"`
+
+	// Agreed An agreement covers the reviewer already.
+	Agreed            bool                     `json:"agreed"`
+	ClassName         string                   `json:"class_name"`
+	DeclarationSha256 string                   `json:"declaration_sha256"`
+	Id                string                   `json:"id"`
+	SourceId          string                   `json:"source_id"`
+	SourceKind        AppAgentEffectSourceKind `json:"source_kind"`
+	Summary           string                   `json:"summary"`
+
+	// Unavailable A desktop-only effect on hosted Forge: no agreement allows it.
+	Unavailable *bool                   `json:"unavailable,omitempty"`
+	When        *map[string]interface{} `json:"when,omitempty"`
+	Where       *AppAgentEffectWhere    `json:"where,omitempty"`
+}
+
+// AppAgentEffectSourceKind defines model for AppAgentEffect.SourceKind.
+type AppAgentEffectSourceKind string
+
+// AppAgentEffectWhere defines model for AppAgentEffect.Where.
+type AppAgentEffectWhere string
+
 // AppAgentInfo defines model for AppAgentInfo.
 type AppAgentInfo struct {
 	// Args Arguments a binary agent runs with.
@@ -1242,11 +1555,17 @@ type AppGuildUpgradeStatus string
 
 // AppInspectResponse defines model for AppInspectResponse.
 type AppInspectResponse struct {
-	Agents           []AppAgentInfo   `json:"agents"`
-	AlreadyInstalled bool             `json:"already_installed"`
-	Conflicts        []AppConflict    `json:"conflicts"`
-	Engines          []AppEngineCheck `json:"engines"`
-	Errors           []string         `json:"errors"`
+	Agents           []AppAgentInfo `json:"agents"`
+	AlreadyInstalled bool           `json:"already_installed"`
+	Conflicts        []AppConflict  `json:"conflicts"`
+
+	// EffectAgreementScope The scope installing records the agreements in: org for an organization admin, user for anyone else.
+	EffectAgreementScope *AppInspectResponseEffectAgreementScope `json:"effect_agreement_scope,omitempty"`
+
+	// Effects What the app's agents do outside the chat window on this server, each marked agreed when an agreement covers the reviewer. Installing records the rest.
+	Effects *[]AppAgentEffect `json:"effects,omitempty"`
+	Engines []AppEngineCheck  `json:"engines"`
+	Errors  []string          `json:"errors"`
 
 	// Icon The app icon as a data URI.
 	Icon                 *string `json:"icon,omitempty"`
@@ -1271,6 +1590,9 @@ type AppInspectResponse struct {
 	Vulnerabilities *AppVulnerabilities `json:"vulnerabilities,omitempty"`
 	Warnings        []string            `json:"warnings"`
 }
+
+// AppInspectResponseEffectAgreementScope The scope installing records the agreements in: org for an organization admin, user for anyone else.
+type AppInspectResponseEffectAgreementScope string
 
 // AppInspectResponseTrustMode The app trust policy the server applied.
 type AppInspectResponseTrustMode string
@@ -1395,7 +1717,7 @@ type AppPackageVersion struct {
 	Version string `json:"version"`
 }
 
-// AppPreparationRequest Who an install run prepares for, as the install endpoints' user_id and organization_id. The front end's effective identity (X-Forge-Effective-User, X-Forge-Effective-Org) takes precedence; without it the body, else Forge's local identity.
+// AppPreparationRequest Who an install run prepares for, as the install endpoints' user_id and organization_id. Both may name only the caller (403 otherwise): in local identity mode the local user and organization, else the user and organization the front end vouches for (X-Forge-Effective-User, X-Forge-Effective-Org). Omitted, they are the caller's.
 type AppPreparationRequest struct {
 	OrganizationId *string `json:"organization_id,omitempty"`
 	UserId         *string `json:"user_id,omitempty"`
@@ -1650,11 +1972,14 @@ type AppUpgradeInfo struct {
 	AccessToApprove []string `json:"access_to_approve"`
 
 	// Agents Blueprint agents compared by name.
-	Agents            AppAgentChanges `json:"agents"`
-	FromVersion       string          `json:"from_version"`
-	GuildCount        int             `json:"guild_count"`
-	ReleaseNotes      *string         `json:"release_notes,omitempty"`
-	RequirementsAdded []string        `json:"requirements_added"`
+	Agents AppAgentChanges `json:"agents"`
+
+	// EffectsToAgree The agents' effects of this version no agreement covers yet for the reviewer. Updating agrees to them.
+	EffectsToAgree    *[]AppAgentEffect `json:"effects_to_agree,omitempty"`
+	FromVersion       string            `json:"from_version"`
+	GuildCount        int               `json:"guild_count"`
+	ReleaseNotes      *string           `json:"release_notes,omitempty"`
+	RequirementsAdded []string          `json:"requirements_added"`
 
 	// Software The packages the two versions' SBOMs list.
 	Software AppSoftwareChanges `json:"software"`
@@ -2005,13 +2330,16 @@ type DependencyImplementation struct {
 	AddedAt time.Time `json:"added_at"`
 
 	// BuiltIn Shared by every organization; otherwise the requesting organization added it.
-	BuiltIn      bool                 `json:"built_in"`
-	Capabilities *[]string            `json:"capabilities,omitempty"`
-	ClassName    string               `json:"class_name"`
-	Description  *string              `json:"description,omitempty"`
-	DisplayName  string               `json:"display_name"`
-	Id           string               `json:"id"`
-	Needs        []ImplementationNeed `json:"needs"`
+	BuiltIn      bool      `json:"built_in"`
+	Capabilities *[]string `json:"capabilities,omitempty"`
+	ClassName    string    `json:"class_name"`
+	Description  *string   `json:"description,omitempty"`
+	DisplayName  string    `json:"display_name"`
+
+	// Effects The implementation's effects as the launch evaluator reads them: its id's newest stored version's declaration, those whose where is this Forge's deployment (desktop or hosted) or absent, so every version of an id lists the same. Empty when it declares none here.
+	Effects []DependencyImplementationEffect `json:"effects"`
+	Id      string                           `json:"id"`
+	Needs   []ImplementationNeed             `json:"needs"`
 
 	// Package The resolver's Python package, pinned; empty for a platform resolver.
 	Package          *string                 `json:"package,omitempty"`
@@ -2030,6 +2358,27 @@ type DependencyImplementation struct {
 	Source  string `json:"source"`
 	Version string `json:"version"`
 }
+
+// DependencyImplementationEffect One effect a dependency implementation declares for this deployment, with the hash an agreement to it names.
+type DependencyImplementationEffect struct {
+	// DeclarationSha256 The SHA-256 of the declaration's id, where and summary: what an agreement covers (an effect agreement's declaration_sha256).
+	DeclarationSha256 string `json:"declaration_sha256"`
+
+	// Id The effect's kind: opens-window or browser-profile.
+	Id string `json:"id"`
+
+	// Summary The declaration's text.
+	Summary string `json:"summary"`
+
+	// When The property values that switch the effect on; absent for always.
+	When *map[string]interface{} `json:"when,omitempty"`
+
+	// Where Where the declaration applies; absent for both.
+	Where *DependencyImplementationEffectWhere `json:"where,omitempty"`
+}
+
+// DependencyImplementationEffectWhere Where the declaration applies; absent for both.
+type DependencyImplementationEffectWhere string
 
 // DependencyPreset defines model for DependencyPreset.
 type DependencyPreset struct {
@@ -2112,6 +2461,73 @@ type DependencySpec struct {
 	Properties *map[string]JsonValue `json:"properties,omitempty"`
 }
 
+// EffectAgreement An agreement to an effect, active until withdrawn.
+type EffectAgreement struct {
+	AgreedAt          time.Time                 `json:"agreed_at"`
+	AgreedBy          string                    `json:"agreed_by"`
+	DeclarationSha256 string                    `json:"declaration_sha256"`
+	EffectId          string                    `json:"effect_id"`
+	Id                string                    `json:"id"`
+	OrgId             string                    `json:"org_id"`
+	Scope             EffectAgreementScope      `json:"scope"`
+	SourceId          string                    `json:"source_id"`
+	SourceKind        EffectAgreementSourceKind `json:"source_kind"`
+
+	// UserId The user it covers, for scope user; empty for scope org.
+	UserId      string     `json:"user_id"`
+	WithdrawnAt *time.Time `json:"withdrawn_at,omitempty"`
+	WithdrawnBy *string    `json:"withdrawn_by,omitempty"`
+}
+
+// EffectAgreementScope defines model for EffectAgreement.Scope.
+type EffectAgreementScope string
+
+// EffectAgreementSourceKind defines model for EffectAgreement.SourceKind.
+type EffectAgreementSourceKind string
+
+// EffectAgreementRequest An agreement to one effect of one source, as an effect requirement's allow_effect action sends it.
+type EffectAgreementRequest struct {
+	DeclarationSha256 string                         `json:"declaration_sha256"`
+	EffectId          EffectAgreementRequestEffectId `json:"effect_id"`
+
+	// OrgId The caller's organization, for older clients; another is refused with 403.
+	OrgId *string `json:"org_id,omitempty"`
+
+	// Scope user covers the caller's own guilds; org, which needs an organization admin, every guild of the organization.
+	Scope      EffectAgreementRequestScope      `json:"scope"`
+	SourceId   string                           `json:"source_id"`
+	SourceKind EffectAgreementRequestSourceKind `json:"source_kind"`
+}
+
+// EffectAgreementRequestEffectId defines model for EffectAgreementRequest.EffectId.
+type EffectAgreementRequestEffectId string
+
+// EffectAgreementRequestScope user covers the caller's own guilds; org, which needs an organization admin, every guild of the organization.
+type EffectAgreementRequestScope string
+
+// EffectAgreementRequestSourceKind defines model for EffectAgreementRequest.SourceKind.
+type EffectAgreementRequestSourceKind string
+
+// EffectAgreementsResponse A source's active agreements: the organization's, the caller's own, and whether the caller may give or withdraw the organization's.
+type EffectAgreementsResponse struct {
+	// CanManage Whether the caller holds org.effects.manage. Read GET /api/me/permissions instead; kept for one release.
+	// Deprecated: this property has been marked as deprecated upstream, but no `x-deprecated-reason` was set
+	CanManage    bool              `json:"can_manage"`
+	Organization []EffectAgreement `json:"organization"`
+	Own          []EffectAgreement `json:"own"`
+}
+
+// EffectRefusal A launch refused for its agents' effects: those not agreed (effect_not_agreed, effect_unavailable_here, unknown_resolver), or a check that couldn't run (effect_check_failed).
+type EffectRefusal struct {
+	// Detail Names each effect and its source.
+	Detail       string              `json:"detail"`
+	Reason       EffectRefusalReason `json:"reason"`
+	Requirements []LaunchRequirement `json:"requirements"`
+}
+
+// EffectRefusalReason defines model for EffectRefusal.Reason.
+type EffectRefusalReason string
+
 // ForwardHeader Represents the header for a forwarded message.
 //
 // Attributes:
@@ -2159,7 +2575,8 @@ type GuildApp struct {
 	AppId       string  `json:"app_id"`
 	BlueprintId *string `json:"blueprint_id,omitempty"`
 
-	// CanUpdate Whether the caller may update it (the chat's creator).
+	// CanUpdate Whether the caller holds guild.update. Read the guild's permissions instead; kept for one release.
+	// Deprecated: this property has been marked as deprecated upstream, but no `x-deprecated-reason` was set
 	CanUpdate            bool `json:"can_update"`
 	FixesVulnerabilities bool `json:"fixes_vulnerabilities"`
 
@@ -2236,9 +2653,12 @@ type GuildSpecResponse struct {
 	Id            *string                    `json:"id,omitempty"`
 
 	// LastError Why the guild's manager could not start; null unless the guild is in error.
-	LastError  *AgentLaunchFailure     `json:"last_error,omitempty"`
-	Name       string                  `json:"name"`
-	Properties *map[string]interface{} `json:"properties,omitempty"`
+	LastError *AgentLaunchFailure `json:"last_error,omitempty"`
+	Name      string              `json:"name"`
+
+	// Permissions The guild permissions the caller holds that this Forge accepts now: guild.open, guild.files.write, guild.boards.write, guild.relaunch, guild.retry, guild.stop, guild.agents.manage, guild.update, guild.members.manage, guild.delete. Ignore a name you don't know. Absent from a Forge without the permissions_v1 capability.
+	Permissions *[]string               `json:"permissions,omitempty"`
+	Properties  *map[string]interface{} `json:"properties,omitempty"`
 
 	// Routes Represents a routing slip for a message.
 	//
@@ -2377,6 +2797,63 @@ type LaunchDependencyNeed struct {
 	// ViaNames The display names of the profiles in via.
 	ViaNames *[]string `json:"via_names,omitempty"`
 }
+
+// LaunchEffect The effect of an effect requirement: what an agent or a dependency implementation does outside the chat window, who declares it and who uses it.
+type LaunchEffect struct {
+	AgentClass *string `json:"agent_class,omitempty"`
+
+	// AgreementId The agreement that covers it, on a configured row.
+	AgreementId    *string                     `json:"agreement_id,omitempty"`
+	AgreementScope *LaunchEffectAgreementScope `json:"agreement_scope,omitempty"`
+	AppId          *string                     `json:"app_id,omitempty"`
+
+	// DeclarationSha256 The SHA-256 of the declaration's id, where and summary: what an agreement covers.
+	DeclarationSha256 string `json:"declaration_sha256"`
+
+	// Guild A binding in the guild's dependency map, which every agent may use.
+	Guild bool `json:"guild"`
+
+	// Id The effect's kind: opens-window or browser-profile. Empty on an unknown_resolver row, whose source_id is the resolver class.
+	Id               string  `json:"id"`
+	ImplementationId *string `json:"implementation_id,omitempty"`
+
+	// ImplementationVersion The newest version, whose declaration is evaluated.
+	ImplementationVersion *string `json:"implementation_version,omitempty"`
+
+	// NeedKeys The dependency keys the profile is bound to: what Change profile rebinds.
+	NeedKeys *[]string `json:"need_keys,omitempty"`
+
+	// ProfileId The dependency profile that causes it, when one does.
+	ProfileId *string `json:"profile_id,omitempty"`
+
+	// ProvidedType The type those keys need.
+	ProvidedType *string `json:"provided_type,omitempty"`
+
+	// SourceId The implementation id, or <app id>:<class> (platform:<class> for a platform class) for an agent's class.
+	SourceId   string                 `json:"source_id"`
+	SourceKind LaunchEffectSourceKind `json:"source_kind"`
+
+	// SourceName The profile's or the agent's name, which the row names the cause by.
+	SourceName string `json:"source_name"`
+
+	// Summary The declaration's text, shown as the row's label.
+	Summary string `json:"summary"`
+
+	// When The property values that switch the effect on; absent for always.
+	When *map[string]interface{} `json:"when,omitempty"`
+
+	// Where Where the declaration applies; absent for both.
+	Where *LaunchEffectWhere `json:"where,omitempty"`
+}
+
+// LaunchEffectAgreementScope defines model for LaunchEffect.AgreementScope.
+type LaunchEffectAgreementScope string
+
+// LaunchEffectSourceKind defines model for LaunchEffect.SourceKind.
+type LaunchEffectSourceKind string
+
+// LaunchEffectWhere Where the declaration applies; absent for both.
+type LaunchEffectWhere string
 
 // LaunchGuildFromBlueprintRequest Request to launch a guild from a blueprint.
 type LaunchGuildFromBlueprintRequest struct {
@@ -2519,30 +2996,44 @@ type LaunchPreset struct {
 
 // LaunchRequirement defines model for LaunchRequirement.
 type LaunchRequirement struct {
-	Action        *LaunchRequirementAction  `json:"action,omitempty"`
-	Dependency    *LaunchDependencyNeed     `json:"dependency,omitempty"`
-	Id            string                    `json:"id"`
-	Kind          LaunchRequirementKind     `json:"kind"`
-	Label         string                    `json:"label"`
-	MissingScopes *[]string                 `json:"missing_scopes,omitempty"`
-	Optional      bool                      `json:"optional"`
-	Scopes        *[]string                 `json:"scopes,omitempty"`
-	Sources       []LaunchRequirementSource `json:"sources"`
-	Status        LaunchRequirementStatus   `json:"status"`
+	Action *LaunchRequirementAction `json:"action,omitempty"`
+
+	// Actions Every action that resolves the requirement, action first: an effect's allow_effect, then bind_dependency (Change profile) when a profile causes it on a new launch.
+	Actions    *[]LaunchRequirementAction `json:"actions,omitempty"`
+	Dependency *LaunchDependencyNeed      `json:"dependency,omitempty"`
+
+	// Effect The effect of an effect requirement: what an agent or a dependency implementation does outside the chat window, who declares it and who uses it.
+	Effect        *LaunchEffect         `json:"effect,omitempty"`
+	Id            string                `json:"id"`
+	Kind          LaunchRequirementKind `json:"kind"`
+	Label         string                `json:"label"`
+	MissingScopes *[]string             `json:"missing_scopes,omitempty"`
+	Optional      bool                  `json:"optional"`
+
+	// Reason Why an effect requirement isn't met.
+	Reason  *LaunchRequirementReason  `json:"reason,omitempty"`
+	Scopes  *[]string                 `json:"scopes,omitempty"`
+	Sources []LaunchRequirementSource `json:"sources"`
+	Status  LaunchRequirementStatus   `json:"status"`
 }
 
 // LaunchRequirementKind defines model for LaunchRequirement.Kind.
 type LaunchRequirementKind string
+
+// LaunchRequirementReason Why an effect requirement isn't met.
+type LaunchRequirementReason string
 
 // LaunchRequirementStatus defines model for LaunchRequirement.Status.
 type LaunchRequirementStatus string
 
 // LaunchRequirementAction defines model for LaunchRequirementAction.
 type LaunchRequirementAction struct {
-	Href                      string `json:"href"`
-	Kind                      string `json:"kind"`
-	Method                    string `json:"method"`
-	RequiresClientCredentials *bool  `json:"requires_client_credentials,omitempty"`
+	// Body What the action sends: the agreement an allow_effect action records.
+	Body                      *EffectAgreementRequest `json:"body,omitempty"`
+	Href                      string                  `json:"href"`
+	Kind                      string                  `json:"kind"`
+	Method                    string                  `json:"method"`
+	RequiresClientCredentials *bool                   `json:"requires_client_credentials,omitempty"`
 }
 
 // LaunchRequirementConfiguredResponse defines model for LaunchRequirementConfiguredResponse.
@@ -2735,6 +3226,20 @@ type PayloadTransformer struct {
 
 // PayloadTransformerStyle defines model for PayloadTransformer.Style.
 type PayloadTransformerStyle string
+
+// PermissionRefused A 403 for a permission the caller lacks. Fetch the caller's permissions again on it: a member may have been removed, or a role changed.
+type PermissionRefused struct {
+	Detail string `json:"detail"`
+
+	// Permission The permission the route needs, such as guild.retry.
+	Permission string `json:"permission"`
+}
+
+// PermissionsResponse The organization permissions the caller holds that this Forge accepts now.
+type PermissionsResponse struct {
+	// Permissions Today only org.effects.manage, held by an organization admin. Ignore a name you don't know.
+	Permissions []string `json:"permissions"`
+}
 
 // PreparationRetrying A unit waiting to be tried again after a temporary failure.
 type PreparationRetrying struct {
@@ -3263,11 +3768,28 @@ type RemoveMessageFromBoardParams struct {
 	Sqldb *string `form:"sqldb,omitempty" json:"sqldb,omitempty"`
 }
 
+// ListEffectAgreementsParams defines parameters for ListEffectAgreements.
+type ListEffectAgreementsParams struct {
+	SourceKind ListEffectAgreementsParamsSourceKind `form:"source_kind" json:"source_kind"`
+	SourceId   string                               `form:"source_id" json:"source_id"`
+}
+
+// ListEffectAgreementsParamsSourceKind defines parameters for ListEffectAgreements.
+type ListEffectAgreementsParamsSourceKind string
+
+// CreateGuild422JSONResponseBody defines parameters for CreateGuild.
+type CreateGuild422JSONResponseBody struct {
+	union json.RawMessage
+}
+
 // DeleteGuildParams defines parameters for DeleteGuild.
 type DeleteGuildParams struct {
-	UserId string `form:"user_id" json:"user_id"`
-	OrgId  string `form:"org_id" json:"org_id"`
-	Force  *bool  `form:"force,omitempty" json:"force,omitempty"`
+	// UserId Deprecated: the caller. May name only the caller.
+	UserId *string `form:"user_id,omitempty" json:"user_id,omitempty"`
+
+	// OrgId Deprecated: the caller's organization. May name only it.
+	OrgId *string `form:"org_id,omitempty" json:"org_id,omitempty"`
+	Force *bool   `form:"force,omitempty" json:"force,omitempty"`
 }
 
 // GetGuildDetailsByIdParams defines parameters for GetGuildDetailsById.
@@ -3408,7 +3930,7 @@ type GetMessageSchemaByClassParams struct {
 
 // DeleteAgentOverrideParams defines parameters for DeleteAgentOverride.
 type DeleteAgentOverrideParams struct {
-	// OrganizationId The organization. Defaults to Forge's local organization; a front end's X-Forge-Effective-Org wins, and naming another is refused.
+	// OrganizationId The organization. It may name only the caller's (403 otherwise): Forge's local organization in local identity mode, else the front end's X-Forge-Effective-Org.
 	OrganizationId *string `form:"organization_id,omitempty" json:"organization_id,omitempty"`
 
 	// AppId The app; empty for a global override.
@@ -3420,7 +3942,7 @@ type DeleteAgentOverrideParams struct {
 
 // ListAgentOverridesParams defines parameters for ListAgentOverrides.
 type ListAgentOverridesParams struct {
-	// OrganizationId The organization. Defaults to Forge's local organization; a front end's X-Forge-Effective-Org wins, and naming another is refused.
+	// OrganizationId The organization. It may name only the caller's (403 otherwise): Forge's local organization in local identity mode, else the front end's X-Forge-Effective-Org.
 	OrganizationId *string `form:"organization_id,omitempty" json:"organization_id,omitempty"`
 
 	// AppId An app the organization installed: list only the overrides that apply to it.
@@ -3429,7 +3951,7 @@ type ListAgentOverridesParams struct {
 
 // SaveAgentOverrideParams defines parameters for SaveAgentOverride.
 type SaveAgentOverrideParams struct {
-	// OrganizationId The organization. Defaults to Forge's local organization; a front end's X-Forge-Effective-Org wins, and naming another is refused.
+	// OrganizationId The organization. It may name only the caller's (403 otherwise): Forge's local organization in local identity mode, else the front end's X-Forge-Effective-Org.
 	OrganizationId *string `form:"organization_id,omitempty" json:"organization_id,omitempty"`
 }
 
@@ -3808,6 +4330,9 @@ type CreateBoardJSONRequestBody = CreateBoardRequest
 
 // AddMessageToBoardJSONRequestBody defines body for AddMessageToBoard for application/json ContentType.
 type AddMessageToBoardJSONRequestBody = AddMessageToBoardRequest
+
+// RecordEffectAgreementJSONRequestBody defines body for RecordEffectAgreement for application/json ContentType.
+type RecordEffectAgreementJSONRequestBody = EffectAgreementRequest
 
 // CreateGuildJSONRequestBody defines body for CreateGuild for application/json ContentType.
 type CreateGuildJSONRequestBody = LaunchGuildReq
@@ -4874,6 +5399,68 @@ func (t *ValidationError_Loc_Item) UnmarshalJSON(b []byte) error {
 	return err
 }
 
+// AsHTTPValidationError returns the union data inside the CreateGuild422JSONResponseBody as a HTTPValidationError
+func (t CreateGuild422JSONResponseBody) AsHTTPValidationError() (HTTPValidationError, error) {
+	var body HTTPValidationError
+	err := json.Unmarshal(t.union, &body)
+	return body, err
+}
+
+// FromHTTPValidationError overwrites any union data inside the CreateGuild422JSONResponseBody as the provided HTTPValidationError
+func (t *CreateGuild422JSONResponseBody) FromHTTPValidationError(v HTTPValidationError) error {
+	b, err := json.Marshal(v)
+	t.union = b
+	return err
+}
+
+// MergeHTTPValidationError performs a merge with any union data inside the CreateGuild422JSONResponseBody, using the provided HTTPValidationError
+func (t *CreateGuild422JSONResponseBody) MergeHTTPValidationError(v HTTPValidationError) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
+// AsEffectRefusal returns the union data inside the CreateGuild422JSONResponseBody as a EffectRefusal
+func (t CreateGuild422JSONResponseBody) AsEffectRefusal() (EffectRefusal, error) {
+	var body EffectRefusal
+	err := json.Unmarshal(t.union, &body)
+	return body, err
+}
+
+// FromEffectRefusal overwrites any union data inside the CreateGuild422JSONResponseBody as the provided EffectRefusal
+func (t *CreateGuild422JSONResponseBody) FromEffectRefusal(v EffectRefusal) error {
+	b, err := json.Marshal(v)
+	t.union = b
+	return err
+}
+
+// MergeEffectRefusal performs a merge with any union data inside the CreateGuild422JSONResponseBody, using the provided EffectRefusal
+func (t *CreateGuild422JSONResponseBody) MergeEffectRefusal(v EffectRefusal) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
+func (t CreateGuild422JSONResponseBody) MarshalJSON() ([]byte, error) {
+	b, err := t.union.MarshalJSON()
+	return b, err
+}
+
+func (t *CreateGuild422JSONResponseBody) UnmarshalJSON(b []byte) error {
+	err := t.union.UnmarshalJSON(b)
+	return err
+}
+
 // AsLaunchPreparationResponse returns the union data inside the CreateLaunchPreparation503JSONResponseBody as a LaunchPreparationResponse
 func (t CreateLaunchPreparation503JSONResponseBody) AsLaunchPreparationResponse() (LaunchPreparationResponse, error) {
 	var body LaunchPreparationResponse
@@ -4956,6 +5543,15 @@ type ServerInterface interface {
 	// RemoveMessageFromBoard Remove Message From Board
 	// (DELETE /addons/boards/{board_id}/messages/{message_id})
 	RemoveMessageFromBoard(c *gin.Context, boardId string, messageId string, params RemoveMessageFromBoardParams)
+	// ListEffectAgreements List Effect Agreements
+	// (GET /api/effect-agreements)
+	ListEffectAgreements(c *gin.Context, params ListEffectAgreementsParams)
+	// RecordEffectAgreement Record Effect Agreement
+	// (POST /api/effect-agreements)
+	RecordEffectAgreement(c *gin.Context)
+	// WithdrawEffectAgreement Withdraw Effect Agreement
+	// (DELETE /api/effect-agreements/{agreement_id})
+	WithdrawEffectAgreement(c *gin.Context, agreementId string)
 	// CreateGuild Create Guild
 	// (POST /api/guilds)
 	CreateGuild(c *gin.Context)
@@ -5031,6 +5627,9 @@ type ServerInterface interface {
 	// GetHistoricalUserMessages Get Historical User Notifications
 	// (GET /api/guilds/{guild_id}/{user_id}/messages)
 	GetHistoricalUserMessages(c *gin.Context, guildId string, userId string, params GetHistoricalUserMessagesParams)
+	// GetMyPermissions Get My Permissions
+	// (GET /api/me/permissions)
+	GetMyPermissions(c *gin.Context)
 	// GetAgentsByClass Get Agents
 	// (GET /api/registry/agents/)
 	GetAgentsByClass(c *gin.Context, params GetAgentsByClassParams)
@@ -5501,6 +6100,79 @@ func (siw *ServerInterfaceWrapper) RemoveMessageFromBoard(c *gin.Context) {
 	siw.Handler.RemoveMessageFromBoard(c, boardId, messageId, params)
 }
 
+// ListEffectAgreements operation middleware
+func (siw *ServerInterfaceWrapper) ListEffectAgreements(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params ListEffectAgreementsParams
+
+	// ------------- Required query parameter "source_kind" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, true, "source_kind", c.Request.URL.Query(), &params.SourceKind, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter source_kind: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// ------------- Required query parameter "source_id" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, true, "source_id", c.Request.URL.Query(), &params.SourceId, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter source_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.ListEffectAgreements(c, params)
+}
+
+// RecordEffectAgreement operation middleware
+func (siw *ServerInterfaceWrapper) RecordEffectAgreement(c *gin.Context) {
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.RecordEffectAgreement(c)
+}
+
+// WithdrawEffectAgreement operation middleware
+func (siw *ServerInterfaceWrapper) WithdrawEffectAgreement(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "agreement_id" -------------
+	var agreementId string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "agreement_id", c.Param("agreement_id"), &agreementId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter agreement_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.WithdrawEffectAgreement(c, agreementId)
+}
+
 // CreateGuild operation middleware
 func (siw *ServerInterfaceWrapper) CreateGuild(c *gin.Context) {
 
@@ -5532,17 +6204,17 @@ func (siw *ServerInterfaceWrapper) DeleteGuild(c *gin.Context) {
 	// Parameter object where we will unmarshal all parameters from the context
 	var params DeleteGuildParams
 
-	// ------------- Required query parameter "user_id" -------------
+	// ------------- Optional query parameter "user_id" -------------
 
-	err = runtime.BindQueryParameterWithOptions("form", true, true, "user_id", c.Request.URL.Query(), &params.UserId, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "user_id", c.Request.URL.Query(), &params.UserId, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
 	if err != nil {
 		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter user_id: %w", err), http.StatusBadRequest)
 		return
 	}
 
-	// ------------- Required query parameter "org_id" -------------
+	// ------------- Optional query parameter "org_id" -------------
 
-	err = runtime.BindQueryParameterWithOptions("form", true, true, "org_id", c.Request.URL.Query(), &params.OrgId, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "org_id", c.Request.URL.Query(), &params.OrgId, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
 	if err != nil {
 		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter org_id: %w", err), http.StatusBadRequest)
 		return
@@ -6554,6 +7226,19 @@ func (siw *ServerInterfaceWrapper) GetHistoricalUserMessages(c *gin.Context) {
 	}
 
 	siw.Handler.GetHistoricalUserMessages(c, guildId, userId, params)
+}
+
+// GetMyPermissions operation middleware
+func (siw *ServerInterfaceWrapper) GetMyPermissions(c *gin.Context) {
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.GetMyPermissions(c)
 }
 
 // GetAgentsByClass operation middleware
@@ -9498,6 +10183,9 @@ func RegisterHandlersWithOptions(router gin.IRouter, si ServerInterface, options
 	router.GET(options.BaseURL+"/addons/boards/:board_id/messages", wrapper.GetBoardMessageIds)
 	router.POST(options.BaseURL+"/addons/boards/:board_id/messages", wrapper.AddMessageToBoard)
 	router.DELETE(options.BaseURL+"/addons/boards/:board_id/messages/:message_id", wrapper.RemoveMessageFromBoard)
+	router.GET(options.BaseURL+"/api/effect-agreements", wrapper.ListEffectAgreements)
+	router.POST(options.BaseURL+"/api/effect-agreements", wrapper.RecordEffectAgreement)
+	router.DELETE(options.BaseURL+"/api/effect-agreements/:agreement_id", wrapper.WithdrawEffectAgreement)
 	router.POST(options.BaseURL+"/api/guilds", wrapper.CreateGuild)
 	router.DELETE(options.BaseURL+"/api/guilds/:guild_id", wrapper.DeleteGuild)
 	router.GET(options.BaseURL+"/api/guilds/:guild_id", wrapper.GetGuildDetailsById)
@@ -9523,6 +10211,7 @@ func RegisterHandlersWithOptions(router gin.IRouter, si ServerInterface, options
 	router.GET(options.BaseURL+"/api/guilds/:guild_id/upgrades/:upgrade_id", wrapper.GetGuildUpgrade)
 	router.POST(options.BaseURL+"/api/guilds/:guild_id/upgrades/:upgrade_id/apply", wrapper.ApplyGuildUpgrade)
 	router.GET(options.BaseURL+"/api/guilds/:guild_id/:user_id/messages", wrapper.GetHistoricalUserMessages)
+	router.GET(options.BaseURL+"/api/me/permissions", wrapper.GetMyPermissions)
 	router.GET(options.BaseURL+"/api/registry/agents/", wrapper.GetAgentsByClass)
 	router.GET(options.BaseURL+"/api/registry/message_schema/", wrapper.GetMessageSchemaByClass)
 	router.GET(options.BaseURL+"/capabilities", wrapper.GetForgeCapabilities)

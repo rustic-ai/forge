@@ -40,6 +40,16 @@ func (r *ControlQueueResponder) SendResponseFor(ctx context.Context, requestID s
 	return r.transport.PushResponse(ctx, requestID, b, ttl)
 }
 
+// SendRefusal answers a request with an error typed by its launch failure's
+// reason and cause.
+func (r *ControlQueueResponder) SendRefusal(ctx context.Context, requestID, errMsg, reason, cause string) error {
+	b, err := json.Marshal(&protocol.ErrorResponse{RequestID: requestID, Success: false, Error: errMsg, Reason: reason, Cause: cause})
+	if err != nil {
+		return fmt.Errorf("failed to marshal error payload: %w", err)
+	}
+	return r.transport.PushResponse(ctx, requestID, b, 30*time.Second)
+}
+
 // SendError constructs an ErrorResponse payload and delivers it to the request's response queue.
 func (r *ControlQueueResponder) SendError(ctx context.Context, requestID, errMsg string) error {
 	resp := &protocol.ErrorResponse{

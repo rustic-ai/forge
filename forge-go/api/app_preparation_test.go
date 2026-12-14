@@ -243,8 +243,11 @@ func TestCreateAppPreparation_Route(t *testing.T) {
 	rec = postAppPreparation(t, env, "/catalog/apps/"+upgradeTestApp+"/9.9.9/preparations", identity, nil)
 	assert.Equal(t, http.StatusNotFound, rec.Code, "not installed")
 
-	// The caller's headers decide the organization: a hosted caller can't name another one.
+	// The caller's headers decide the organization: a body naming another one is refused, and
+	// the caller's own organization hasn't installed it.
 	rec = postAppPreparation(t, env, path, identity, map[string]string{effectiveUserHeader: "user-2", effectiveOrgHeader: "org-2"})
+	assert.Equal(t, http.StatusForbidden, rec.Code, "the body names another user and organization")
+	rec = postAppPreparation(t, env, path, map[string]string{}, map[string]string{effectiveUserHeader: "user-2", effectiveOrgHeader: "org-2"})
 	assert.Equal(t, http.StatusNotFound, rec.Code, "not installed for the caller's organization")
 }
 

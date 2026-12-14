@@ -30,6 +30,8 @@ import (
 )
 
 type Server struct {
+	// builtInNode is set when this server runs a built-in node (--with-client).
+	builtInNode bool
 	// leadership, when set, is the leader lease: endpoints that decide a placement go to the leader.
 	leadership Leadership
 	// decisions, when set, is the leader's reconciler: Relaunch and Retry decide from it.
@@ -324,8 +326,8 @@ func (s *Server) buildRouter() *gin.Engine {
 		router.GET("/dependencies", wrapHTTP(handleListConfiguredDependencies(s.store, s.dependencyOrgID)))
 		router.GET("/dependencies/provided-type/:provided_type", wrapHTTPWithPathValues(handleListConfiguredDependencies(s.store, s.dependencyOrgID), "provided_type"))
 		router.GET("/catalog/agents/:class_name/dependencies", wrapHTTPWithPathValues(handleGetCatalogAgentDependenciesByClassName(s.store), "class_name"))
-		router.GET("/ws/guilds/:id/usercomms/:user_id/:user_name", wrapHTTPWithPathValues(s.onlyTheCaller(gateway.UserCommsHandler(s.msgClient, s.store, gemGen)), "id", "user_id", "user_name"))
-		router.GET("/ws/guilds/:id/syscomms/:user_id", wrapHTTPWithPathValues(gateway.SysCommsHandler(s.msgClient, s.store, gemGen), "id", "user_id"))
+		router.GET("/ws/guilds/:id/usercomms/:user_id/:user_name", wrapHTTPWithPathValues(s.guildRoute(PermissionGuildOpen, "id", s.onlyTheCaller(gateway.UserCommsHandler(s.msgClient, s.store, gemGen))), "id", "user_id", "user_name"))
+		router.GET("/ws/guilds/:id/syscomms/:user_id", wrapHTTPWithPathValues(s.guildRoute(PermissionGuildOpen, "id", s.onlyTheCaller(gateway.SysCommsHandler(s.msgClient, s.store, gemGen))), "id", "user_id"))
 
 		// Contract-first REST surface. Secrets and OAuth are part of this
 		// generated surface too; their handlers guard on the relevant manager
@@ -347,7 +349,7 @@ func (s *Server) buildRouter() *gin.Engine {
 		s.registerRusticUIRoutes(router, gemGen)
 		router.GET("/rustic/modelfit/local-models", wrapHTTP(s.handleListLocalModelFits()))
 		router.GET("/rustic/modelfit/capabilities", wrapHTTP(s.handleGetModelFitCapabilities()))
-		router.GET("/rustic/observe/guilds/:guild_id/messages/:msg_id/spans", wrapHTTPWithPathValues(s.handleObserveMessageSpans(), "guild_id", "msg_id"))
+		router.GET("/rustic/observe/guilds/:guild_id/messages/:msg_id/spans", wrapHTTPWithPathValues(s.guildRoute(PermissionGuildOpen, "guild_id", s.handleObserveMessageSpans()), "guild_id", "msg_id"))
 		router.GET("/rustic/catalog/blueprints/:blueprint_id/dependencies", wrapHTTPWithPathValues(handleGetBlueprintDependencies(s.store), "blueprint_id"))
 		router.GET("/rustic/dependencies", wrapHTTP(handleListConfiguredDependencies(s.store, s.dependencyOrgID)))
 		router.GET("/rustic/dependencies/provided-type/:provided_type", wrapHTTPWithPathValues(handleListConfiguredDependencies(s.store, s.dependencyOrgID), "provided_type"))

@@ -40,14 +40,14 @@ Every preparation response has a `kind`: `launch`, `install` or `update`. Only a
 
 Starts an install run for an installed app version: Python on each node, then each agent environment, on the nodes the scheduler would place the app's agents on, materialized with the organization's default configuration (`api/app_preparation.go`). It reserves nothing and creates no guild; the run's guild id is a synthetic `prep-install-…` id.
 
-The body is optional: `{"user_id": "...", "organization_id": "..."}`, as the install endpoints take. `X-Forge-Effective-User` and `X-Forge-Effective-Org` take precedence over it, so a hosted caller can't name another organization; without headers or body, the local identity is used.
+The body is optional: `{"user_id": "...", "organization_id": "..."}`, as the install endpoints take. It may name only the caller, by the [identity rule](#who-is-asking): a body naming another user or organization is refused with `403`. Without it, the run is the caller's.
 
 | Status | Body | Meaning |
 |---|---|---|
 | 202 | preparation | Install run started |
 | 200 | preparation | A running or ready install run of the same version and configuration |
 | 204 | none | Nothing to prepare: the app doesn't materialize with the organization's defaults (a required setting with no default). The first launch prepares it. |
-| 403 | error | The user may not launch the app |
+| 403 | error | The user may not launch the app, or the body names another user or organization |
 | 404 | error | The version isn't installed for the organization |
 | 422 | error | No user or organization |
 | 503 | error or failed preparation | As for a launch preparation, below |
@@ -60,14 +60,220 @@ The run lives only in the leader's memory, so when an update's run ends `failed`
 
 A `503` from creating or reading a preparation is either forwarding's, with `Retry-After`, or, when creating, a preparation that couldn't be set up (no capable node), whose body is a failed preparation and which has no `Retry-After`.
 
+## Who is asking
+
+Every route takes the caller the same way (`api/identity.go`):
+
+- **Local identity mode** (`FORGE_IDENTITY_MODE=local`, as Studio runs Forge): every request is the local user's (`FORGE_LOCAL_USER_ID`), in the local organization (`FORGE_LOCAL_ORGANIZATION_ID`), whatever `X-Forge-*` headers it carries.
+- **Hosted** (any other mode): the authenticating front end vouches for the user in `X-Forge-Effective-User` and the organization in `X-Forge-Effective-Org`. A request without them is refused with `403`. See [Identity headers](../guides/distributed-deployment/#identity-headers).
+- **A body or query may name only the caller.** Older clients send `user_id`, `org_id`, `organization_id` or `requested_by`; a value naming the caller is accepted, one naming another user or organization is refused with `403`. Left out, it is the caller's.
+
+This holds for a launch, its preflight and its preparation, an app install and an install preparation, `POST /api/guilds`, the store and dependency routes, a chat update's routes, and retry, stop and remove agent.
+
+The **organization admin** role is held by the local user in local identity mode. On hosted Forge a request holds it only when the front end sends `X-Forge-Effective-Role: org_admin` with both identity headers, and only while the server runs with `FORGE_TRUST_ROLE_HEADER=1`. It decides for the organization; it opens no one else's chat.
+
+## Who may open or act on a chat
+
+A guild's **creator** is the user who created it (`created_by`). Its **participants** are its members (`GET /catalog/guilds/{guild_id}/users`). Forge holds one table of permissions and the role each needs (`api/permissions.go`), enforces it on every guild-scoped route, and tells the client which permissions the caller holds. A client shows a control when the caller holds its permission, and decides nothing else.
+
+| Permission | Who holds it | Routes |
+|---|---|---|
+| `guild.open` | creator, participant | `GET /api/guilds/{id}`, its history (`GET /api/guilds/{id}/{user_id}/messages`), files and agent files (list, download), `GET …/sbom`, `GET …/app`, `GET …/upgrades[/{upgrade_id}]`, `GET …/agents/{agent_id}/log`, `GET /catalog/guilds/{guild_id}/blueprints/`, `GET /catalog/guilds/{guild_id}/users`, the sockets (`/ws/guilds/{id}/usercomms/…`, `/ws/guilds/{id}/syscomms/…`, `/rustic/guilds/{guild_id}/ws`), spans (`/rustic/observe/guilds/{guild_id}/…`), `GET /addons/boards/` and a board's messages |
+| `guild.files.write` | creator, participant | upload and delete guild files and agent files, any member's included |
+| `guild.boards.write` | creator, participant | `POST /addons/boards/`, add and remove a board's messages |
+| `guild.relaunch` | creator | `POST /api/guilds/{id}/relaunch` (relaunch and restart) |
+| `guild.retry` | creator | `POST /api/guilds/{id}/retry` |
+| `guild.stop` | creator | `POST /api/guilds/{id}/stop` |
+| `guild.agents.manage` | creator | `POST /api/guilds/{id}/agents/{agent_id}/remove` |
+| `guild.update` | creator | `POST …/upgrade/plan`, `POST …/upgrade`, `DELETE …/upgrades/{upgrade_id}`, `POST …/upgrades/{upgrade_id}/apply` |
+| `guild.members.manage` | creator | `POST` and `DELETE /catalog/guilds/{guild_id}/users/{user_id}` |
+| `guild.delete` | creator | `DELETE /api/guilds/{id}` |
+| `org.effects.manage` | organization admin | `POST /api/effect-agreements` with `scope: org`, withdrawing the organization's agreement |
+
+**Refusals.** A caller who can't open the guild gets `404`, so a guild's existence isn't disclosed. A member whose role lacks the route's permission gets `403` naming it:
+
+```json
+{"detail": "only the chat's creator can do this", "permission": "guild.retry"}
+```
+
+A client should fetch the caller's permissions again on such a `403`: a member may have been removed, or a role changed, mid-session.
+
+**What the caller holds.** A permission means "Forge would accept it here now", so the lists leave out what this Forge refuses for everyone: `guild.delete` and `guild.update` outside local identity mode, where `DELETE /api/guilds/{id}` and the update routes answer `501` (the same condition as the `guild_deletion_v1` and `app_upgrades_v1` capabilities). The routes still check the role alone, so there a creator gets the route's `501` and a participant `403`. Clients ignore a permission name they don't know.
+
+- `GET /api/guilds/{id}` returns `permissions`, the guild permissions the caller holds, in the table's order. In local identity mode (Studio) that is every one of them; for a hosted creator `["guild.open", "guild.files.write", "guild.boards.write", "guild.relaunch", "guild.retry", "guild.stop", "guild.agents.manage", "guild.members.manage"]`; for a participant `["guild.open", "guild.files.write", "guild.boards.write"]`.
+- `GET /api/me/permissions` returns `{"permissions": [...]}`, the organization permissions the caller holds: `["org.effects.manage"]` for an organization admin, else `[]`. It takes the caller as [Who is asking](#who-is-asking) says.
+- `GET /capabilities` lists `permissions_v1`. A client talking to a Forge without it keeps its own rules; Forge refuses in any case.
+- `can_update` on `GET /api/guilds/{id}/app` (`guild.update`) and `can_manage` on `GET /api/effect-agreements` (`org.effects.manage`) are computed from the same table and kept for one release.
+
+Permissions are read per request from the shared database (the guild's `created_by` and its members) and the front end's headers, so every server replica gives the same answer.
+
+**Guild lists take the caller.** `GET /catalog/users/{user_id}/guilds/` accepts only the caller's own id (in local identity mode the local user's), and its `org_id` only the caller's organization; another is `403`. `GET /catalog/organizations/{organization_id}/guilds/` accepts only the caller's organization and lists only the guilds the caller may open: those they created or are a member of.
+
+A route whose path names a user (the history, the canonical sockets) also refuses with `403` a user other than the caller. The creator is never removed from the members (`409`). In local identity mode the local user is the creator of every guild. Routes the manager agent and Forge's own components call (`/manager/…`, `/internal/…`) are outside the check. A request the guild's manager receives as a chat message (stop, add or remove an agent) is the guild's own to handle; the table governs Forge's routes.
+
+## Effects and agreements
+
+Some agents do things outside the chat window: open a Chrome window on the user's computer, or keep a browser profile with cookies between chats. Whoever causes it declares it, as an **effect**: a dependency implementation in its entry's `effects`, an agent class in `rustic_effects` (written on its registry entry at `forge app pack`), and, for app-packaged classes whose installed packages predate `rustic_effects`, Forge's platform registry under `class_effects`. Forge refuses to start an agent with an effect its guild's owner hasn't agreed to (`api/effects.go`).
+
+**Which effects a launch has.** The guild's dependency map (once per guild), each agent's dependency map and bound profiles, and each agent's class. A resolver's effects are its implementation id's **newest** declaration this Forge can read, whatever version a profile pins; a profile's properties, with its pinned version's schema defaults, decide `when`. A raw resolver spec that matches no profile takes every implementation with its class (a module-path alias, such as `…filesystem.filesystem.FileSystemResolver`, is the catalog's class). An effect applies where its `where` is the deployment's or empty: **desktop** is local identity mode with the built-in node; everything else, desktop Studio connected to a hosted Forge included, is **hosted**.
+
+**Who agrees.** An agreement covers one declaration (`source_kind`, `source_id`, `effect_id`, `declaration_sha256`, a hash of the effect's id, where and summary): changing the wording asks again. One with `scope: org` covers every guild of the organization; one with `scope: user` covers the guilds that user owns. The owner is the guild's creator from the database, or the caller of a new launch. Agreements live in the database every server shares.
+
+**When.** At every new launch: preflight, launch, launch preparation, `POST /api/guilds`, relaunch, retry, a manager-added agent, a chat update, and intake of every spawn request. Effects are evaluated before credentials, so a credential error can't skip them. A launch already accepted continues: its crash restarts, re-placements and retries on another node are not checked again, and a withdrawal applies at the next new launch.
+
+### The `effect` requirement
+
+A preflight, a relaunch's or retry's `412`, and an update plan list effects as requirements of kind `effect`, configured when an agreement covers them:
+
+```json
+{
+  "id": "req_4c1f0d8e2a7b9c6d5e3f1a20",
+  "kind": "effect",
+  "label": "Searches in its own browser on this computer, which keeps cookies between chats and accepts cookie banners for you.",
+  "optional": false,
+  "status": "missing",
+  "reason": "effect_not_agreed",
+  "scopes": [],
+  "sources": [
+    {"origin": "profile", "profile_key": "browser", "profile_name": "Browser search"},
+    {"origin": "agent", "agent_id": "g#scholar", "agent_name": "Scholar"}
+  ],
+  "effect": {
+    "id": "browser-profile",
+    "summary": "Searches in its own browser on this computer, which keeps cookies between chats and accepts cookie banners for you.",
+    "where": "desktop",
+    "declaration_sha256": "9f2c…",
+    "source_kind": "implementation",
+    "source_id": "ai.rustic.browser-search",
+    "source_name": "Browser search",
+    "profile_id": "browser",
+    "implementation_id": "ai.rustic.browser-search",
+    "implementation_version": "1.2.0",
+    "need_keys": ["search"],
+    "provided_type": "rustic_ai.serpapi.agent_ext.search.SearchTool",
+    "guild": false
+  },
+  "action": {
+    "kind": "allow_effect", "method": "POST", "href": "/rustic/api/effect-agreements",
+    "body": {"scope": "user", "source_kind": "implementation", "source_id": "ai.rustic.browser-search",
+             "effect_id": "browser-profile", "declaration_sha256": "9f2c…"}
+  },
+  "actions": [
+    {"kind": "allow_effect", "method": "POST", "href": "/rustic/api/effect-agreements", "body": {"…": "as above"}},
+    {"kind": "bind_dependency", "method": "PUT", "href": "/rustic/catalog/dependency-bindings"}
+  ]
+}
+```
+
+An agent class's effect has `source_kind: agent`, `source_id` `<app id>:<class>` (or `platform:<class>` for a class without an app), `agent_class` and `app_id`, and no Change profile. `bind_dependency` is offered only when a profile causes the effect on a new launch; a stored guild keeps its bindings. A configured row has `agreement_id` and `agreement_scope` and no action.
+
+| `status` | `reason` | Meaning |
+|---|---|---|
+| `configured` | — | an agreement covers it |
+| `missing` | `effect_not_agreed` | no agreement covers it: Allow records one |
+| `unavailable` | `effect_unavailable_here` | a desktop-only effect on hosted Forge (a `headless: false` browser): only another profile clears it |
+| `missing` | `unknown_resolver` | a resolver class no implementation has, whose class name an implementation declaring effects shares: it could hide an effect |
+| `check_failed` | `effect_check_failed` | the catalog, the agreements or an implementation row the guild uses couldn't be read; no agreement clears it, trying again does once they can be |
+
+Effects fail closed where other requirements don't: a relaunch whose credentials can't be resolved still goes ahead, but one whose effects can't be checked is refused.
+
+### Refusals
+
+`POST /api/guilds` and a manager-added agent (`POST /manager/guilds/{guild_id}/agents/ensure`) refuse before anything starts, with `422`:
+
+```json
+{
+  "detail": "This chat needs your agreement: Searches in its own browser on this computer, which keeps cookies between chats and accepts cookie banners for you (browser-profile, from Browser search)",
+  "reason": "effect_not_agreed",
+  "requirements": [{"kind": "effect", "…": "as above"}]
+}
+```
+
+`reason` is `effect_not_agreed`, `unknown_resolver`, `effect_unavailable_here` or `effect_check_failed` (then `requirements` is empty). The added agent isn't created.
+
+Intake refuses a spawn request whatever it carries, reading the stored guild: it publishes a launch failure with reason `spawn_rejected` and cause **`consent_required`** (final), and answers the request with `{"request_id": "…", "success": false, "error": "<the detail above>", "reason": "spawn_rejected", "cause": "consent_required"}`. A check that can't read the database returns the request for redelivery.
+
+### Agreement routes
+
+Each takes the caller as [Who is asking](#who-is-asking) says. `GET /capabilities` lists `effect_agreements_v1`.
+
+| Method | Path | Success | Notes |
+|---|---|---|---|
+| POST | `/api/effect-agreements` | `201`, or `200` with the active agreement | Body `{scope, source_kind, source_id, effect_id, declaration_sha256}`, as the Allow action sends it. `scope: org` needs `org.effects.manage`, an organization admin (`403` naming it otherwise). `422` for a declaration the source doesn't make now (reload the requirements). Two servers recording the same agreement at once end with one row. |
+| GET | `/api/effect-agreements?source_kind=…&source_id=…` | `200` | `{organization: [...], own: [...], can_manage}`: the organization's active agreements, the caller's own, and whether the caller holds `org.effects.manage` (deprecated: read `GET /api/me/permissions`; kept for one release) |
+| DELETE | `/api/effect-agreements/{agreement_id}` | `200` with the withdrawn agreement | An organization admin withdraws the organization's (`403` naming `org.effects.manage` for a member); a user their own. Another user's, or another organization's, is `404`. |
+
+An agreement:
+
+```json
+{
+  "id": "eag_3b8e5f0c1d2a4b6c8e9f0a1b",
+  "org_id": "acme",
+  "scope": "org",
+  "user_id": "",
+  "source_kind": "implementation",
+  "source_id": "ai.rustic.browser-search",
+  "effect_id": "browser-profile",
+  "declaration_sha256": "9f2c…",
+  "agreed_by": "user-1",
+  "agreed_at": "2026-12-13T10:00:00Z"
+}
+```
+
+A withdrawn one also has `withdrawn_by` and `withdrawn_at`.
+
+### An implementation's effects
+
+`GET /catalog/dependency-implementations` (and the implementation `POST /catalog/dependency-implementations` returns) lists each implementation's `effects` as the evaluator reads them, so a client shows and agrees to them without working anything out: the id's newest declaration this Forge can read (every version of an id lists the same), only those whose `where` is this deployment's or empty, each with the `declaration_sha256` an agreement to it names. `when` is listed but doesn't filter: a profile's properties decide it at launch. `effects` is `[]` for an implementation that declares none here.
+
+```json
+{
+  "id": "ai.rustic.browser-search",
+  "version": "1.0.0",
+  "effects": [{
+    "id": "browser-profile",
+    "summary": "Searches in its own browser on this computer, which keeps cookies between chats and accepts cookie banners for you.",
+    "where": "desktop",
+    "declaration_sha256": "9f2c…"
+  }],
+  "…": "…"
+}
+```
+
+### Install and update review
+
+`POST /catalog/apps/inspect` and the store's `…/inspect` list the app's agents' effects on this deployment, and installing records an agreement for each not yet agreed: `scope: org` for an organization admin, `scope: user` for anyone else. An update's review (`upgrade.effects_to_agree`) lists the new version's effects no agreement covers yet.
+
+```json
+{
+  "effects": [{
+    "id": "browser-profile",
+    "summary": "Reads web pages in its own browser on this computer, which keeps cookies between chats and accepts cookie banners for you.",
+    "where": "desktop",
+    "declaration_sha256": "51aa…",
+    "source_kind": "agent",
+    "source_id": "ai.rustic.scholar:rustic_ai.playwright.agent.PlaywrightScraperAgent",
+    "class_name": "rustic_ai.playwright.agent.PlaywrightScraperAgent",
+    "agent_names": ["Web Reader"],
+    "agreed": false
+  }],
+  "effect_agreement_scope": "org",
+  "upgrade": {"effects_to_agree": [], "…": "…"}
+}
+```
+
+`unavailable: true` marks a desktop-only effect on hosted Forge, which installing doesn't agree to. A chat update refused at apply says the new version "needs keys, accounts or your agreement that aren't set".
+
 ## Guild routes
 
 Guild routes persist a `protocol.GuildSpec`, bootstrap the store rows, and enqueue the system `GuildManagerAgent` (GMA) that drives the rest of launch. The **persisted** spec — not the one you submitted — is canonical from this point on; every downstream spawn re-reads it via `store.ToGuildSpec`.
 
 | Method | Path | Handler | Success | Notes |
 |---|---|---|---|---|
-| POST | `/api/guilds` | `HandleCreateGuild` | 201 | Body: `CreateGuildRequest{spec, org_id}` |
-| GET | `/api/guilds/{id}` | `HandleGetGuild` | 200 / 404 | Returns the persisted guild spec plus `status` |
+| POST | `/api/guilds` | `HandleCreateGuild` | 201 / 422 | Body: `CreateGuildRequest{spec, org_id, user_id}`; the creator and organization are the caller's ([Who is asking](#who-is-asking)). `422` for an agent with an effect the caller hasn't agreed to ([Refusals](#refusals)) |
+| GET | `/api/guilds/{id}` | `HandleGetGuild` | 200 / 404 | Returns the persisted guild spec plus `status` and the caller's `permissions` |
+| DELETE | `/api/guilds/{id}` | `HandleDeleteGuild` | 204 / 403 / 409 / 501 | Needs `guild.delete`. The caller deletes; `user_id` and `org_id`, which older clients send, may name only the caller. `501` outside local identity mode |
+| GET | `/api/me/permissions` | `handleGetMyPermissions` | 200 / 403 | The organization permissions the caller holds ([Who may open or act on a chat](#who-may-open-or-act-on-a-chat)) |
 | POST | `/api/guilds/{id}/relaunch` | `HandleRelaunchGuild` | 200 / 400 / 404 | Re-enqueues the GMA if the manager agent isn't already running; replies `{"is_relaunching": <bool>}` |
 | POST | `/manager/guilds/ensure` | `HandleManagerEnsureGuild` | 200 | One of several `/manager/*` metastore round-trips from the Python `GuildManagerAgent` |
 
@@ -82,13 +288,13 @@ One agent's recent lines: its stdout and stderr, and the node's own lines about 
 
 The response is `{launch_id, lines: [{at, source, text, node_id}], dropped, reason}`. With no lines, `reason` says why: `no_launch` (the agent has none in the store yet), `not_retained` (the launch is past the 7 days), `not_supported` (the node running it has no `log_store` capability: it predates the store or couldn't open it) or `store_mismatch` (the node writes another store than this server reads; the server logs the two locations). `node_gone` is no longer sent. `dropped` counts the older lines of the segments read, not of older segments.
 
-The guild's creator may read any agent's lines, and so may a user whose own agent (`upa-{user}`) is in the guild. A user agent's lines go only to that user. Others get `403`; an agent that isn't in the guild gets `404`.
+The guild's creator and its participants may read the agents' lines ([Who may open or act on a chat](#who-may-open-or-act-on-a-chat)); anyone else gets `404`. A user agent's lines go only to that user (`403` for others). An agent that isn't in the guild gets `404`.
 
 `GET /capabilities` names, besides the capabilities, this Forge's `forge_version` and each live node's `forge_version` and `uv_version`, for issue reports.
 
 ### POST /api/guilds
 
-Creates and bootstraps a guild. Internally this calls `guild.Bootstrap`, which applies defaults, merges dependency maps (spec-level, then forge-home `agent-dependencies.yaml`, then the conf path), rewrites filesystem dependency roots via `ApplyFilesystemGlobalRoot`, persists `GuildModel` + `AgentModel` rows with status `requested`, and pushes a `SpawnRequest` for the `GuildManagerAgent` onto the control queue.
+Creates and bootstraps a guild for the caller, who becomes its creator, in the caller's organization; `org_id` and `user_id` may name only them (`403` otherwise). A guild with an effect the caller hasn't agreed to is refused with `422` before anything is stored ([Refusals](#refusals)). Internally this calls `guild.Bootstrap`, which applies defaults, merges dependency maps (spec-level, then forge-home `agent-dependencies.yaml`, then the conf path), rewrites filesystem dependency roots via `ApplyFilesystemGlobalRoot`, persists `GuildModel` + `AgentModel` rows with status `requested`, and pushes a `SpawnRequest` for the `GuildManagerAgent` onto the control queue.
 
 ```bash
 curl -X POST http://localhost:PORT/api/guilds \
@@ -117,7 +323,7 @@ Guild creation is asynchronous by design: a `201` means the request was **accept
 
 ### GET /api/guilds/{id}
 
-Returns the persisted guild (agents, routes, dependency map, status). `404` if the ID doesn't exist in the store (`store.ErrNotFound`).
+Returns the persisted guild (agents, routes, dependency map, status) and `permissions`, the guild permissions the caller holds ([Who may open or act on a chat](#who-may-open-or-act-on-a-chat)). `404` if the ID doesn't exist in the store (`store.ErrNotFound`) or the caller can't open it.
 
 ### POST /api/guilds/{id}/relaunch
 
@@ -239,7 +445,7 @@ Guild, file, and node routes are part of a larger contract-first surface generat
 | `/catalog/agents`, `/catalog/agents/{class_name}` | agent catalog registration and lookup |
 | `/catalog/blueprints/`, `/catalog/blueprints/{id}` (+ `/icons`, `/reviews`, `/share`, `/organizations/shared`) | blueprint CRUD, launch (`POST /catalog/blueprints/{id}/guilds`), icons, reviews, and sharing |
 | `/catalog/categories/`, `/catalog/tags/` | category and tag browsing |
-| `/catalog/organizations/{id}/…`, `/catalog/users/{id}/…`, `/catalog/guilds/{id}/…` | blueprint/guild listings scoped by org, user, or guild |
+| `/catalog/organizations/{id}/…`, `/catalog/users/{id}/…`, `/catalog/guilds/{id}/…` | blueprint/guild listings scoped by org, user, or guild; the guild lists take the caller ([Who may open or act on a chat](#who-may-open-or-act-on-a-chat)) |
 | `/api/registry/agents/`, `/api/registry/message_schema/` | live agent-class registry and message-schema lookup |
 | `/api/guilds/{id}/{user_id}/messages` | historical user + broadcast messages (`HandleGetHistoricalMessages`) |
 | `/addons/boards/`, `/addons/boards/{board_id}/messages` | message-board add-on |
@@ -312,9 +518,9 @@ WebSockets are Forge's real-time client edge, split into two socket kinds per gu
 | usercomms | `GET /ws/guilds/:id/usercomms/:user_id/:user_name` | `GET /rustic/ws/:ws_id/usercomms` |
 | syscomms | `GET /ws/guilds/:id/syscomms/:user_id` | `GET /rustic/ws/:ws_id/syscomms` |
 
-The canonical `usercomms` route refuses (`403`) a `user_id` that isn't the authenticated caller: the socket starts that user's own agent, whose traffic is that user's alone. A request with no caller identity at all is let through as before.
+Every socket route is open only to the guild's creator and participants (`404` otherwise). The canonical `usercomms` and `syscomms` routes also refuse (`403`) a `user_id` that isn't the caller: the socket starts that user's own agent, whose traffic is that user's alone.
 
-The proxy-compat routes require a bootstrap session: `GET /rustic/guilds/:guild_id/ws?user=<name>` returns `{"wsId": "..."}`, a short-lived (30-minute) mapping from `ws_id` to `guildID`/`userID`/`user`. The `usercomms`/`syscomms` proxy routes then dereference that `ws_id`.
+The proxy-compat routes require a bootstrap session: `GET /rustic/guilds/:guild_id/ws?user=<name>` returns `{"wsId": "..."}`, a short-lived (30-minute) mapping from `ws_id` to `guildID`/`userID`/`user`. The session's user is the caller: the local user in local identity mode, the `X-Forge-Effective-User` on hosted Forge; `user` is only the display name. The `usercomms`/`syscomms` proxy routes then dereference that `ws_id`. Sessions live in the memory of the replica that made them.
 
 ```bash
 # canonical, direct guild+user addressing

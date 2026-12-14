@@ -22,6 +22,7 @@ import (
 	"golang.org/x/text/unicode/norm"
 
 	"github.com/rustic-ai/forge/forge-go/registry"
+	"github.com/rustic-ai/forge/forge-go/version"
 )
 
 // Limits applied when reading a package.
@@ -123,6 +124,9 @@ func (p *Package) RegistryEntries() ([]registry.AgentRegistryEntry, error) {
 	}
 	entries, err := registry.ParseEntries(data, RegistryFile)
 	if err != nil {
+		if note := forgeEngineNote(p.Manifest.ID, p.Manifest.Engines); note != "" {
+			return nil, fmt.Errorf("%w%s", err, note)
+		}
 		return nil, err
 	}
 	// The host keeps the first entry for a class and skips later ones, so a
@@ -396,7 +400,7 @@ func fromFiles(files map[string][]byte) (*Package, error) {
 	}
 	var manifest Manifest
 	if err := decodeStrictJSON(manifestJSON, &manifest); err != nil {
-		return nil, fmt.Errorf("parse %s: %w", ManifestFile, err)
+		return nil, fmt.Errorf("parse %s: %w%s", ManifestFile, err, needsNewerForge(manifestJSON))
 	}
 	if err := manifest.Validate(); err != nil {
 		return nil, err
@@ -443,6 +447,33 @@ func exposureOrPrivate(exposure string) string {
 		return "private"
 	}
 	return exposure
+}
+
+// needsNewerForge reads a manifest's id and engines leniently, before or after
+// its strict decode failed, and returns the note naming the Forge version it
+// needs when this Forge doesn't meet its engines.forge (compatibility-policy.md,
+// "A readable refusal"); "" otherwise.
+func needsNewerForge(manifestJSON []byte) string {
+	var lenient struct {
+		ID      string            `json:"id"`
+		Engines map[string]string `json:"engines"`
+	}
+	if json.Unmarshal(manifestJSON, &lenient) != nil {
+		return ""
+	}
+	return forgeEngineNote(lenient.ID, lenient.Engines)
+}
+
+// forgeEngineNote is needsNewerForge for a manifest already read.
+func forgeEngineNote(id string, engines map[string]string) string {
+	constraint := strings.TrimSpace(engines[EngineForge])
+	if constraint == "" {
+		return ""
+	}
+	if ok, err := EngineSatisfied(constraint, version.Version); err != nil || ok {
+		return ""
+	}
+	return fmt.Sprintf(" (%s needs Forge %s; this is %s)", id, constraint, version.Version)
 }
 
 // decodeStrictJSON decodes one JSON value into out, refusing unknown fields,

@@ -18,6 +18,15 @@ const (
 	// AppStoresV1Capability: organizations can add app stores and install
 	// from them (the /catalog/app-stores routes).
 	AppStoresV1Capability = "app_stores_v1"
+	// EffectAgreementsV1Capability: launch requirements carry effect rows
+	// whose Allow action records an agreement, and the
+	// /api/effect-agreements routes exist (effect-consent.md, "Endpoints").
+	EffectAgreementsV1Capability = "effect_agreements_v1"
+	// PermissionsV1Capability: GET /api/guilds/{id} returns the guild
+	// permissions the caller holds, GET /api/me/permissions the
+	// organization's, and a 403 for a permission the caller lacks names it
+	// (effect-consent.md, "Permissions: Forge says what the caller may do").
+	PermissionsV1Capability = "permissions_v1"
 )
 
 var rusticV1Capabilities = []string{
@@ -25,6 +34,8 @@ var rusticV1Capabilities = []string{
 	DependencyProfilesV1Capability,
 	LaunchPreparationV1Capability,
 	AppStoresV1Capability,
+	EffectAgreementsV1Capability,
+	PermissionsV1Capability,
 }
 
 type RusticCapabilitiesResponse struct {
@@ -46,8 +57,11 @@ type NodeVersion struct {
 func (s *Server) handleGetRusticCapabilities() http.HandlerFunc {
 	return func(w http.ResponseWriter, _ *http.Request) {
 		capabilities := append([]string(nil), rusticV1Capabilities...)
-		if envString("FORGE_IDENTITY_MODE", "local") == "local" {
-			capabilities = append(capabilities, GuildDeletionV1Capability, AppUpgradesV1Capability)
+		if guildDeletionAvailable() {
+			capabilities = append(capabilities, GuildDeletionV1Capability)
+		}
+		if appUpgradesAvailable() {
+			capabilities = append(capabilities, AppUpgradesV1Capability)
 		}
 		response := RusticCapabilitiesResponse{
 			Version:      "1",

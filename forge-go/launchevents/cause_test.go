@@ -33,6 +33,8 @@ func TestVerdict_TheCauseDecidesWhenSet(t *testing.T) {
 	assert.False(t, Verdict(ReasonDependencyInstall, ""))
 	assert.True(t, Verdict(ReasonDependencyInstall, CauseDependencyUnresolvable))
 	assert.True(t, Verdict(ReasonDependencyInstall, CausePackageMismatch))
+	// An intake refusal for an effect not agreed ends its launch: Retry leads to the agreement.
+	assert.True(t, Verdict(ReasonSpawnRejected, CauseConsentRequired))
 	assert.False(t, Verdict(ReasonDependencyInstall, CauseNetwork))
 	// unknown falls back to the reason.
 	assert.False(t, Verdict(ReasonDependencyInstall, CauseUnknown))

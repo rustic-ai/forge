@@ -163,6 +163,11 @@ type ErrorResponse struct {
 	RequestID string `json:"request_id"`
 	Success   bool   `json:"success"`
 	Error     string `json:"error"`
+	// Reason and Cause type a refusal with the launch failure it published
+	// (spawn_rejected and consent_required for an effect not agreed), so a
+	// client raises a typed error. Untyped errors leave them out.
+	Reason string `json:"reason,omitempty"`
+	Cause  string `json:"cause,omitempty"`
 }
 
 // PushSpawnRequest serialises req and enqueues it via the given ControlPusher.

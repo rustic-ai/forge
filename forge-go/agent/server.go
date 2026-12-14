@@ -418,6 +418,25 @@ func StartServer(ctx context.Context, cfg *ServerConfig) error {
 			req.AgentSpec.SetAppOrg(gm.OrganizationID)
 		}
 
+		// No agent with an effect the guild's creator hasn't agreed to starts, whoever enqueued
+		// it: the check reads the stored guild, never a caller's map (effect-consent.md, "A
+		// refusal at intake"). A check that can't run redelivers the request. Re-placements and
+		// retries the leader dispatches don't come through here, so a launch already accepted
+		// continues.
+		refusal, err := api.SpawnEffectRefusal(db, credentialRegistry, api.DeploymentFor(cfg.WithClient), gm, &req.AgentSpec, req.DependencyProfiles)
+		if err != nil {
+			return fmt.Errorf("check the spawn's effects: %w", err)
+		}
+		if refusal != "" {
+			slog.Default().Info("Refusing a spawn with effects not agreed", "guild", req.GuildID, "agent", agentID, "detail", refusal)
+			event := launchevents.FailedWith(req.GuildID, agentID, req.LaunchID, launchevents.ReasonSpawnRejected, launchevents.CauseConsentRequired, refusal)
+			if err := launchPublisher.Publish(ctx, event); err != nil {
+				slog.Default().Warn("Could not publish a consent refusal", "guild", req.GuildID, "agent", agentID, "error", err)
+			}
+			_ = responder.SendRefusal(ctx, req.RequestID, refusal, string(launchevents.ReasonSpawnRejected), string(launchevents.CauseConsentRequired))
+			return nil
+		}
+
 		resolvedRequirements, err := api.ResolveAgentCredentialRequirements(&req.AgentSpec, req.DependencyProfiles, credentialRegistry, db, gm.OrganizationID)
 		if err != nil {
 			_ = responder.SendError(ctx, req.RequestID, fmt.Sprintf("failed to resolve agent credential requirements: %v", err))
@@ -515,7 +534,8 @@ func StartServer(ctx context.Context, cfg *ServerConfig) error {
 		WithLaunchPreparationControl(controlPlane).
 		WithLeadership(serverLeadership{elector: leading, db: db}).
 		WithLeaderDecisions(reconciler).
-		WithAgentLog(reconciler, logStore)
+		WithAgentLog(reconciler, logStore).
+		WithBuiltInNode(cfg.WithClient)
 	preparations.Store(httpServer)
 	if err := httpServer.ValidateConfiguration(); err != nil {
 		return err

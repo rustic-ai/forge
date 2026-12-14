@@ -29,8 +29,6 @@ func Build(dir string, host *Host) (*Package, Report, error) {
 	if err != nil {
 		return nil, Report{}, err
 	}
-	requireReleaseNotesSupport(&manifest, version.Version)
-	requireLaunchPresetsSupport(&manifest, version.Version)
 
 	entry := manifest.Blueprint.Entry
 	if entry == "" {
@@ -141,6 +139,9 @@ func Build(dir string, host *Host) (*Package, Report, error) {
 		return nil, Report{}, fmt.Errorf("created (%s) in %s is after the time of this build (%s)", manifest.Created, SourceManifestFile, updated.Format(time.RFC3339))
 	}
 
+	if err := raiseForgeFloor(&manifest, extra[RegistryFile]); err != nil {
+		return nil, Report{}, err
+	}
 	pkg, err := NewPackage(manifest, blueprint, extra)
 	if err != nil {
 		return nil, Report{}, err
@@ -150,27 +151,6 @@ func Build(dir string, host *Host) (*Package, Report, error) {
 	requirements := report.Requirements
 	pkg.Manifest.Requirements = &requirements
 	return pkg, report, nil
-}
-
-// requireReleaseNotesSupport makes a package with release notes need a Forge
-// that knows the field: older Forges refuse unknown manifest fields before
-// they read engines, so the range only helps newer Forges explain it. A
-// range the author set is kept, and a development build adds none.
-func requireReleaseNotesSupport(manifest *Manifest, running string) {
-	if strings.TrimSpace(manifest.Listing.ReleaseNotes) == "" {
-		return
-	}
-	if strings.TrimSpace(manifest.Engines[EngineForge]) != "" {
-		return
-	}
-	v, ok := runningVersion(running)
-	if !ok {
-		return
-	}
-	if manifest.Engines == nil {
-		manifest.Engines = map[string]string{}
-	}
-	manifest.Engines[EngineForge] = fmt.Sprintf(">=%d.%d.%d", v.major, v.minor, v.patch)
 }
 
 func readSourceManifest(root string) (Manifest, error) {

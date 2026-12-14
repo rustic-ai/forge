@@ -17,6 +17,9 @@ type Cause string
 const (
 	CauseDependencyUnresolvable Cause = "dependency_unresolvable"
 	CausePackageMismatch        Cause = "package_mismatch"
+	// CauseConsentRequired is an agent with an effect its guild's owner hasn't agreed to: intake
+	// refuses its spawn (effect-consent.md, "A refusal at intake"). Retry leads to the agreement.
+	CauseConsentRequired        Cause = "consent_required"
 	CauseDiskFull               Cause = "disk_full"
 	CausePermissionDenied       Cause = "permission_denied"
 	CauseProgramNotRunnable     Cause = "program_not_runnable"
@@ -35,7 +38,7 @@ const (
 
 // AllCauses lists every cause, in core's order.
 var AllCauses = []Cause{
-	CauseDependencyUnresolvable, CausePackageMismatch, CauseDiskFull, CausePermissionDenied,
+	CauseDependencyUnresolvable, CausePackageMismatch, CauseConsentRequired, CauseDiskFull, CausePermissionDenied,
 	CauseProgramNotRunnable, CauseAgentError, CauseImageNotFound, CauseRegistryRefused,
 	CauseInvalidContainerConfig, CauseForgeMisconfigured, CauseNetwork, CauseTimeout, CauseServiceError,
 	CauseResourcesExhausted, CauseRuntimeUnreachable, CauseUnknown,
@@ -45,6 +48,7 @@ var AllCauses = []Cause{
 var finalCauses = map[Cause]bool{
 	CauseDependencyUnresolvable: true,
 	CausePackageMismatch:        true,
+	CauseConsentRequired:        true,
 	CauseDiskFull:               true,
 	CausePermissionDenied:       true,
 	CauseProgramNotRunnable:     true,

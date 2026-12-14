@@ -13,6 +13,7 @@ type Store interface {
 	AppUpgradeStore
 	AppStoreSourceStore
 	DependencyStore
+	EffectAgreementStore
 	LeaderStore
 	PlacementStore
 

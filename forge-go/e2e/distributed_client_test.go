@@ -195,8 +195,8 @@ agents:
 
 	launchBody, _ := json.Marshal(map[string]interface{}{
 		"spec":    parsedSpec,
-		"org_id":  "e2e-org",
-		"user_id": "e2e-user",
+		"org_id":  "test-org",
+		"user_id": "test-user",
 	})
 	launchResp, err := http.Post(baseURL+"/api/guilds", "application/json", bytes.NewBuffer(launchBody))
 	require.NoError(t, err)

@@ -2,6 +2,7 @@
   "causes": [
     "dependency_unresolvable",
     "package_mismatch",
+    "consent_required",
     "disk_full",
     "permission_denied",
     "program_not_runnable",

@@ -24,6 +24,12 @@ from rustic_ai.core.guild.dsl import GuildSpec
 from rustic_ai.core.guild.execution.execution_engine import ExecutionEngine
 from rustic_ai.core.messaging import Client, MessageTrackingClient, MessagingConfig
 
+# A core before launch failure causes: a refusal carries its reason only.
+try:
+    from rustic_ai.core.agents.system.launch import LaunchFailureCause
+except ImportError:
+    LaunchFailureCause = None  # type: ignore[assignment,misc]
+
 if TYPE_CHECKING:
     from redis import Redis
 
@@ -69,6 +75,34 @@ def _decode_redis(value: bytes | str) -> str:
     if isinstance(value, bytes):
         return value.decode("utf-8")
     return value
+
+
+def spawn_refusal(response: Dict[str, Any]) -> RuntimeError:
+    """The error for a spawn Forge refused.
+
+    A refusal that names its ``reason`` (and optionally its ``cause``), as intake's refusal of an
+    effect nobody agreed to does (``spawn_rejected``, ``consent_required``), is a
+    ``LaunchFailureError`` with them, so the launch failure carries them. A reason this core
+    doesn't know is still a refused spawn; a cause it doesn't know is ``unknown``. A refusal
+    without a reason is a bare ``RuntimeError``, as before.
+    """
+    error_msg = response.get("error") or response.get("message") or "unknown error"
+    message = f"Forge rejected agent spawn: {error_msg}"
+    reason = response.get("reason")
+    if not isinstance(reason, str) or not reason:
+        return RuntimeError(message)
+    try:
+        failure_reason = LaunchFailureReason(reason)
+    except ValueError:
+        failure_reason = LaunchFailureReason.SPAWN_REJECTED
+    error = LaunchFailureError(failure_reason, message)
+    cause = response.get("cause")
+    if isinstance(cause, str) and cause and LaunchFailureCause is not None:
+        try:
+            error.cause = LaunchFailureCause(cause)
+        except ValueError:
+            error.cause = LaunchFailureCause.UNKNOWN
+    return error
 
 
 class _CommandNotSent(Exception):
@@ -389,10 +423,7 @@ class ForgeExecutionEngine(ExecutionEngine):
                 f"Forge did not answer the spawn of {agent_spec.id} within {SPAWN_REPLY_TIMEOUT_SECONDS} s",
             )
         if not response.get("success", False):
-            error_msg = (
-                response.get("error") or response.get("message") or "unknown error"
-            )
-            raise RuntimeError(f"Forge rejected agent spawn: {error_msg}")
+            raise spawn_refusal(response)
 
         self._agents[agent_spec.id] = agent_spec
         # A spawn refused because the agent's launch is still live is answered with that launch:
@@ -489,7 +520,7 @@ class ForgeExecutionEngine(ExecutionEngine):
                 logger.error(
                     "Forge rejected the resent spawn of %s: %s",
                     agent_id,
-                    response.get("error") or response.get("message") or "unknown error",
+                    spawn_refusal(response),
                 )
             return
 

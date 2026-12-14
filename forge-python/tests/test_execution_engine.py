@@ -6,9 +6,15 @@ from unittest.mock import MagicMock, patch
 import pytest
 from redis import Redis
 
-from rustic_ai.core.agents.system.launch import LaunchFailureError, LaunchFailureReason
+from rustic_ai.core.agents.system.launch import (
+    LaunchFailureCause,
+    LaunchFailureError,
+    LaunchFailureReason,
+    failure_is_terminal,
+)
 from rustic_ai.core.guild.agent import AgentSpec
 from rustic_ai.core.guild.dsl import GuildSpec
+from rustic_ai.core.guild.execution.agent_wrapper import classify_launch_error
 from rustic_ai.core.messaging import MessagingConfig
 from rustic_ai.forge.execution_engine import ForgeExecutionEngine
 
@@ -305,6 +311,63 @@ def test_nats_run_agent_spawn_failure(nats_engine):
         )
 
     assert "agent-fail" not in nats_engine._agents
+
+
+def _refused_spawn(nats_engine, refusal, agent_id="agent-refused"):
+    nats_engine._mock_nats.wait_response.return_value = json.dumps(
+        {"request_id": "r", "success": False, **refusal}
+    ).encode()
+    with pytest.raises(RuntimeError) as raised:
+        nats_engine.run_agent(
+            guild_spec=MagicMock(spec=GuildSpec),
+            agent_spec=_make_agent_spec(agent_id),
+            messaging_config=_make_messaging_config(),
+            machine_id=1,
+        )
+    assert agent_id not in nats_engine._agents
+    return raised.value
+
+
+def test_a_refusal_for_consent_carries_its_reason_and_cause(nats_engine):
+    error = _refused_spawn(
+        nats_engine,
+        {
+            "error": "Web Reader would keep its own browser, which nobody has allowed",
+            "reason": "spawn_rejected",
+            "cause": "consent_required",
+        },
+    )
+    assert isinstance(error, LaunchFailureError)
+    assert error.reason == LaunchFailureReason.SPAWN_REJECTED
+    assert error.cause == LaunchFailureCause.CONSENT_REQUIRED
+    assert "Web Reader would keep its own browser" in str(error)
+    assert classify_launch_error(error) == (
+        LaunchFailureReason.SPAWN_REJECTED,
+        LaunchFailureCause.CONSENT_REQUIRED,
+    )
+    assert failure_is_terminal(error.reason, error.cause)
+
+
+def test_a_refusal_with_unknown_values_is_still_a_refused_spawn(nats_engine):
+    error = _refused_spawn(
+        nats_engine, {"error": "no", "reason": "moon_phase", "cause": "solar_flare"}
+    )
+    assert isinstance(error, LaunchFailureError)
+    assert error.reason == LaunchFailureReason.SPAWN_REJECTED
+    assert error.cause == LaunchFailureCause.UNKNOWN
+
+
+def test_a_refusal_with_a_reason_and_no_cause(nats_engine):
+    error = _refused_spawn(nats_engine, {"error": "no", "reason": "spawn_rejected"})
+    assert isinstance(error, LaunchFailureError)
+    assert error.reason == LaunchFailureReason.SPAWN_REJECTED
+    assert error.cause is None
+
+
+def test_a_refusal_without_a_reason_is_as_before(nats_engine):
+    error = _refused_spawn(nats_engine, {"error": "guild g1 is stopped"})
+    assert type(error) is RuntimeError
+    assert str(error) == "Forge rejected agent spawn: guild g1 is stopped"
 
 
 def test_nats_run_agent_timeout(nats_engine):

@@ -98,6 +98,18 @@ Client secrets are **never** stored in this file. Client credentials are supplie
 
 The agent registry: per-agent declarations of secret needs (`SecretNeed{Key, Label, Optional}`) and OAuth needs (`OAuthNeed{Provider, Label, Scopes, Optional}`), consumed by `helper/envvars.BuildAgentEnv` when constructing an agent's process environment. Overridden via `FORGE_AGENT_REGISTRY`.
 
+An entry may declare `effects`: what the agent does outside the chat window (`opens-window`, `browser-profile`), each with a `summary`, an optional `when` (property values that switch it on) and an optional `where` (`desktop` or `hosted`). App packages write them from each class's `rustic_effects` at `forge app pack`. The file's top-level `class_effects` lists the effects of known app-packaged classes, keyed by class, for installed packages that predate `rustic_effects`: an app entry for such a class with no `effects` gets these. An agent override never changes an entry's effects. Forge refuses to start an agent whose effects its guild's owner hasn't agreed to; see [Effects and agreements](http-api.md#effects-and-agreements).
+
+```yaml
+class_effects:
+  rustic_ai.playwright.agent.PlaywrightScraperAgent:
+    - id: browser-profile
+      where: desktop
+      summary: Reads web pages in its own browser on this computer, which keeps cookies between chats and accepts cookie banners for you.
+entries:
+  - id: ...
+```
+
 !!! note "These files are not under `~/.forge`"
     Unlike the SQLite metastore and workspace files, config YAML is resolved relative to the process's working directory by default (`conf/...`), not `forgepath.ForgeHome()`. Set the corresponding `FORGE_*_CONFIG` / `FORGE_AGENT_REGISTRY` env var to point at an absolute path when running `forge` from outside the repo.
 
@@ -163,6 +175,7 @@ See [Messaging](../concepts/messaging-protocol/) for how these map onto Redis/NA
 | `FORGE_KEYCHAIN_SERVICE` | `forge` | OS keychain service name used by both the keychain secret provider and the keychain token store. |
 | `FORGE_MANAGER_API_BASE_URL` | — | Externally reachable base URL used to build OAuth callback URLs. |
 | `FORGE_IDENTITY_MODE` | `local` | Identity mode for the manager surface. Local mode requires explicit local user and organization IDs. |
+| `FORGE_TRUST_ROLE_HEADER` | unset | Set to `1` to honour `X-Forge-Effective-Role: org_admin` from the front end outside local identity mode. Set it only once the front end strips client-supplied `X-Forge-*` headers. |
 | `FORGE_LOCAL_USER_ID` | — | Required safe user ID when `FORGE_IDENTITY_MODE=local`. |
 | `FORGE_LOCAL_USER_NAME` | `Anonymous User` | Display name for the local user. |
 | `FORGE_LOCAL_ORGANIZATION_ID` | — | Required safe organization ID when `FORGE_IDENTITY_MODE=local`. |

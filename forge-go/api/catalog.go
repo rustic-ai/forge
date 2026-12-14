@@ -1184,6 +1184,11 @@ func handleRemoveUserFromGuild(s store.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		guildID := r.PathValue("guild_id")
 		userID := r.PathValue("user_id")
+		// The creator is never removed (effect-consent.md, "Roles").
+		if model, err := s.GetGuild(guildID); err == nil && model.CreatedBy == userID {
+			ReplyError(w, http.StatusConflict, "the chat's creator can't be removed from it")
+			return
+		}
 		if err := s.RemoveUserFromGuild(guildID, userID); err != nil {
 			if err == store.ErrNotFound {
 				ReplyError(w, http.StatusNotFound, err.Error())
@@ -1235,6 +1240,15 @@ func handleGetGuildsForUser(s store.Store, statusStore supervisor.AgentStatusSto
 }
 
 func handleGetGuildsForOrg(s store.Store, statusStore supervisor.AgentStatusStore) http.HandlerFunc {
+	return listGuildsForOrg(s, statusStore, nil)
+}
+
+// guildFilter narrows a guild list to what a request's caller may see.
+type guildFilter func(r *http.Request, guilds []store.GuildModel) ([]store.GuildModel, error)
+
+// listGuildsForOrg lists the organization's guilds, narrowed by visible when
+// it is set.
+func listGuildsForOrg(s store.Store, statusStore supervisor.AgentStatusStore, visible guildFilter) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		orgID := r.PathValue("org_id")
 		statuses, err := parseStatuses(r)
@@ -1246,6 +1260,12 @@ func handleGetGuildsForOrg(s store.Store, statusStore supervisor.AgentStatusStor
 		if err != nil {
 			ReplyError(w, http.StatusInternalServerError, err.Error())
 			return
+		}
+		if visible != nil {
+			if guilds, err = visible(r, guilds); err != nil {
+				ReplyError(w, http.StatusInternalServerError, err.Error())
+				return
+			}
 		}
 		ReplyJSON(w, http.StatusOK, buildGuildListWithBlueprints(r.Context(), s, statusStore, guilds, ""))
 	}
@@ -1259,6 +1279,13 @@ func handleLaunchGuildFromBlueprint(server *Server) http.HandlerFunc {
 			ReplyError(w, http.StatusUnprocessableEntity, "invalid json")
 			return
 		}
+		// The caller launches, in the caller's organization (identity.go); the
+		// body may name only them.
+		userID, orgID, ok := server.requestIdentity(w, r, req.UserID, req.OrgID)
+		if !ok {
+			return
+		}
+		req.UserID, req.OrgID = userID, orgID
 		if req.GuildName == "" || req.UserID == "" || req.OrgID == "" {
 			ReplyError(w, http.StatusUnprocessableEntity, "guild_name, user_id and org_id are required")
 			return
@@ -1300,7 +1327,7 @@ func handleLaunchGuildFromBlueprint(server *Server) http.HandlerFunc {
 			ReplyError(w, http.StatusUnprocessableEntity, err.Error())
 			return
 		}
-		current, err := server.evaluateRequirements(launch.Spec, launch.DependencyProfiles, req.OrgID)
+		current, err := server.evaluateRequirements(launch.Spec, launch.DependencyProfiles, req.OrgID, effectContext{ownerID: req.UserID})
 		if err != nil {
 			replyRequirementsError(w, err)
 			return

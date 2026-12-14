@@ -30,7 +30,7 @@ type guildDeletionError struct {
 }
 
 func (s *Server) HandleDeleteGuild(w http.ResponseWriter, r *http.Request) {
-	if envString("FORGE_IDENTITY_MODE", "local") != "local" {
+	if !guildDeletionAvailable() {
 		ReplyJSON(w, http.StatusNotImplemented, guildDeletionError{Code: "hosted_auth_required", Detail: "guild deletion requires hosted token validation"})
 		return
 	}
@@ -39,8 +39,14 @@ func (s *Server) HandleDeleteGuild(w http.ResponseWriter, r *http.Request) {
 		ReplyJSON(w, http.StatusUnprocessableEntity, guildDeletionError{Code: "invalid_guild_id", Detail: err.Error()})
 		return
 	}
-	userID := strings.TrimSpace(r.URL.Query().Get("user_id"))
-	orgID := strings.TrimSpace(r.URL.Query().Get("org_id"))
+	// The caller deletes, in the caller's organization (identity.go): the
+	// query's user_id and org_id, which older clients send, may name only
+	// them. The route has checked guild.delete; the creator check below is
+	// the same rule for a guild in another organization.
+	userID, orgID, ok := s.requestIdentity(w, r, r.URL.Query().Get("user_id"), r.URL.Query().Get("org_id"))
+	if !ok {
+		return
+	}
 	if userID == "" || orgID == "" {
 		ReplyJSON(w, http.StatusUnprocessableEntity, guildDeletionError{Code: "missing_identity", Detail: "user_id and org_id are required"})
 		return

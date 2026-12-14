@@ -13,6 +13,8 @@ import (
 	"github.com/rustic-ai/forge/forge-go/dependencies"
 	"github.com/rustic-ai/forge/forge-go/guild/store"
 	"github.com/rustic-ai/forge/forge-go/protocol"
+	"github.com/rustic-ai/forge/forge-go/registry"
+	"github.com/rustic-ai/forge/forge-go/version"
 )
 
 // DependencyImplementationResponse is an implementation an organization
@@ -28,6 +30,22 @@ type DependencyImplementationResponse struct {
 	Signer    string    `json:"signer,omitempty"`
 	Publisher string    `json:"publisher,omitempty"`
 	AddedAt   time.Time `json:"added_at"`
+	// Effects are the implementation's effects as the evaluator sees them:
+	// its id's newest declaration, on this deployment. It replaces the
+	// version's own declaration the embedded Implementation carries.
+	Effects []DependencyImplementationEffect `json:"effects"`
+}
+
+// DependencyImplementationEffect is one effect an implementation declares for
+// this deployment, with the hash an agreement to it names.
+type DependencyImplementationEffect struct {
+	ID      string                 `json:"id"`
+	Summary string                 `json:"summary"`
+	Where   string                 `json:"where,omitempty"`
+	When    map[string]interface{} `json:"when,omitempty"`
+	// DeclarationSHA256 hashes the id, where and summary: what an agreement
+	// covers.
+	DeclarationSHA256 string `json:"declaration_sha256"`
 }
 
 // DependencyProfileResponse is an organization's profile.
@@ -110,7 +128,10 @@ type DependencyProfileUsageResponse struct {
 	Chats    []store.ProfileUse          `json:"chats"`
 }
 
-func implementationResponse(row *store.DependencyImplementation) (DependencyImplementationResponse, error) {
+// implementationResponse describes a stored implementation version; catalog
+// is the organization's, whose newest declaration of the id gives its
+// effects.
+func implementationResponse(row *store.DependencyImplementation, catalog *dependencies.Catalog, deployment Deployment) (DependencyImplementationResponse, error) {
 	impl, err := dependencies.FromRecord(row)
 	if err != nil {
 		return DependencyImplementationResponse{}, err
@@ -121,7 +142,38 @@ func implementationResponse(row *store.DependencyImplementation) (DependencyImpl
 	return DependencyImplementationResponse{
 		Implementation: *impl, Source: row.Source, BuiltIn: row.OrgID == "",
 		Signer: row.Signer, Publisher: row.Publisher, AddedAt: row.AddedAt,
+		Effects: deployedImplementationEffects(catalog, impl.ID, deployment),
 	}, nil
+}
+
+// deployedImplementationEffects lists the effects the evaluator reads for an
+// implementation id (effect-consent.md, "Effects across versions"): its
+// newest declaration (Catalog.Newest), those whose where is the deployment's
+// or empty, each with the hash agreements name. Whether a profile's
+// properties switch one on is the launch's to say, so when doesn't filter.
+func deployedImplementationEffects(catalog *dependencies.Catalog, id string, deployment Deployment) []DependencyImplementationEffect {
+	out := []DependencyImplementationEffect{}
+	if catalog == nil {
+		return out
+	}
+	newest := catalog.Newest(id)
+	if newest == nil {
+		return out
+	}
+	for _, effect := range newest.Effects {
+		if !effect.AppliesTo(string(deployment)) {
+			continue
+		}
+		out = append(out, implementationEffect(effect))
+	}
+	return out
+}
+
+func implementationEffect(effect registry.Effect) DependencyImplementationEffect {
+	return DependencyImplementationEffect{
+		ID: effect.ID, Summary: effect.Summary, Where: effect.Where, When: effect.When,
+		DeclarationSHA256: effect.DeclarationSHA256(),
+	}
 }
 
 // dependencyOrg is the organization a dependency request is for. The
@@ -135,34 +187,6 @@ func (s *Server) dependencyOrg(w http.ResponseWriter, r *http.Request) (string, 
 	return s.requestOrg(w, r, "")
 }
 
-// requestOrg is dependencyOrg for a request that may also name its
-// organization in its body (fromBody), as the app store routes do.
-func (s *Server) requestOrg(w http.ResponseWriter, r *http.Request, fromBody string) (string, bool) {
-	named := requestOrgID(r)
-	if named == "" {
-		named = strings.TrimSpace(fromBody)
-	}
-	if effective := strings.TrimSpace(r.Header.Get(effectiveOrgHeader)); effective != "" {
-		if named != "" && named != effective {
-			ReplyError(w, http.StatusForbidden, "the request names another organization")
-			return "", false
-		}
-		return effective, true
-	}
-	if !s.localIdentityMode() {
-		ReplyError(w, http.StatusForbidden, "outside local identity mode this request needs the X-Forge-Effective-Org header from the front end")
-		return "", false
-	}
-	if named == "" && s.localUI != nil && s.configurationError == nil {
-		named = s.localUI.org.ID
-	}
-	if named == "" {
-		ReplyError(w, http.StatusUnprocessableEntity, "organization_id is required")
-		return "", false
-	}
-	return named, true
-}
-
 func (s *Server) handleListDependencyImplementations() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		orgID, ok := s.dependencyOrg(w, r)
@@ -174,14 +198,30 @@ func (s *Server) handleListDependencyImplementations() http.HandlerFunc {
 			ReplyError(w, http.StatusInternalServerError, "failed to list dependency implementations")
 			return
 		}
+		catalog, err := dependencies.LoadCatalog(s.store, orgID)
+		if err != nil {
+			ReplyError(w, http.StatusInternalServerError, "failed to list dependency implementations")
+			return
+		}
+		deployment := s.Deployment()
 		out := make([]DependencyImplementationResponse, 0, len(rows))
 		for i := range rows {
-			if resp, err := implementationResponse(&rows[i]); err == nil {
+			if !implementationRowAccepted(&rows[i]) {
+				continue
+			}
+			if resp, err := implementationResponse(&rows[i], catalog, deployment); err == nil {
 				out = append(out, resp)
 			}
 		}
 		ReplyJSON(w, http.StatusOK, out)
 	}
+}
+
+// implementationRowAccepted reports whether this Forge lists a stored
+// implementation version: its engines are met (compatibility-policy.md).
+func implementationRowAccepted(row *store.DependencyImplementation) bool {
+	impl, err := dependencies.FromRecord(row)
+	return err == nil && impl.ForgeAccepts()
 }
 
 // newestImplementation returns the newest version of an implementation the
@@ -193,7 +233,7 @@ func (s *Server) newestImplementation(orgID, id string) (*store.DependencyImplem
 	}
 	var newest *store.DependencyImplementation
 	for i := range rows {
-		if rows[i].ID == id && (newest == nil || app.CompareVersions(rows[i].Version, newest.Version) > 0) {
+		if rows[i].ID == id && implementationRowAccepted(&rows[i]) && (newest == nil || app.CompareVersions(rows[i].Version, newest.Version) > 0) {
 			newest = &rows[i]
 		}
 	}
@@ -1025,6 +1065,18 @@ func (s *Server) handleAddDependencyImplementation() http.HandlerFunc {
 			ReplyError(w, status, err.Error())
 			return
 		}
+		// A new version may not drop an effect an older one declares
+		// (effect-consent.md, "Effects across versions").
+		if impl, err := dependencies.FromRecord(row); err == nil {
+			var dropped *dependencies.EffectDropError
+			if err := dependencies.CheckEffectsKept(s.store, orgID, impl); errors.As(err, &dropped) {
+				ReplyError(w, http.StatusUnprocessableEntity, err.Error())
+				return
+			} else if err != nil {
+				ReplyError(w, http.StatusInternalServerError, "failed to read the stored implementations")
+				return
+			}
+		}
 		if err := s.store.AddDependencyImplementation(row); err != nil {
 			if errors.Is(err, store.ErrConflict) {
 				ReplyError(w, http.StatusConflict, err.Error()+"; a changed implementation needs a new version")
@@ -1033,7 +1085,12 @@ func (s *Server) handleAddDependencyImplementation() http.HandlerFunc {
 			ReplyError(w, http.StatusInternalServerError, "failed to store the implementation")
 			return
 		}
-		resp, err := implementationResponse(row)
+		catalog, err := dependencies.LoadCatalog(s.store, orgID)
+		if err != nil {
+			ReplyError(w, http.StatusInternalServerError, "failed to read the stored implementations")
+			return
+		}
+		resp, err := implementationResponse(row, catalog, s.Deployment())
 		if err != nil {
 			ReplyError(w, http.StatusInternalServerError, err.Error())
 			return
@@ -1060,6 +1117,9 @@ func (s *Server) fetchImplementation(r *http.Request, orgID string, req AddDepen
 	if entry == nil {
 		return nil, http.StatusNotFound, fmt.Errorf("the store has no dependency %s %s", req.ID, req.Version)
 	}
+	if !entry.ForgeAccepts(version.Version) {
+		return nil, http.StatusUnprocessableEntity, fmt.Errorf("%s %s needs Forge %s; this is %s", entry.ID, entry.Version, entry.Engines[app.EngineForge], version.Version)
+	}
 	data, err := s.appStores().client.Download(r.Context(), entry.URL, entry.Size, entry.SHA256)
 	if err != nil {
 		return nil, http.StatusUnprocessableEntity, fmt.Errorf("download the implementation: %w", err)
@@ -1067,6 +1127,9 @@ func (s *Server) fetchImplementation(r *http.Request, orgID string, req AddDepen
 	pkg, err := dependencies.ReadDepPackage(data)
 	if err != nil {
 		return nil, http.StatusUnprocessableEntity, err
+	}
+	if !pkg.Implementation.ForgeAccepts() {
+		return nil, http.StatusUnprocessableEntity, fmt.Errorf("%s %s needs Forge %s; this is %s", pkg.Manifest.ID, pkg.Manifest.Version, pkg.Implementation.Engines[dependencies.EngineForge], version.Version)
 	}
 	if pkg.Manifest.ID != entry.ID || pkg.Manifest.Version != entry.Version {
 		return nil, http.StatusUnprocessableEntity, fmt.Errorf("the store's package is %s %s, not %s %s", pkg.Manifest.ID, pkg.Manifest.Version, entry.ID, entry.Version)

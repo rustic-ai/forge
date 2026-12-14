@@ -5,7 +5,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"strings"
+	"slices"
 
 	"github.com/rustic-ai/forge/forge-go/app"
 	"github.com/rustic-ai/forge/forge-go/guild/store"
@@ -22,19 +22,21 @@ type GuildAppPending struct {
 
 // GuildAppResponse is what a chat knows about the app version it runs.
 type GuildAppResponse struct {
-	AppID             string           `json:"app_id"`
-	Name              string           `json:"name,omitempty"`
-	Version           string           `json:"version"`
-	BlueprintID       string           `json:"blueprint_id,omitempty"`
-	LatestVersion     string           `json:"latest_version,omitempty"`
-	LatestBlueprintID string           `json:"latest_blueprint_id,omitempty"`
-	UpdateAvailable   bool             `json:"update_available"`
-	ReleaseNotes      string           `json:"release_notes,omitempty"`
-	FixesVulns        bool             `json:"fixes_vulnerabilities"`
-	Updatable         bool             `json:"updatable"`
-	Reason            string           `json:"reason,omitempty"`
-	CanUpdate         bool             `json:"can_update"`
-	Pending           *GuildAppPending `json:"pending"`
+	AppID             string `json:"app_id"`
+	Name              string `json:"name,omitempty"`
+	Version           string `json:"version"`
+	BlueprintID       string `json:"blueprint_id,omitempty"`
+	LatestVersion     string `json:"latest_version,omitempty"`
+	LatestBlueprintID string `json:"latest_blueprint_id,omitempty"`
+	UpdateAvailable   bool   `json:"update_available"`
+	ReleaseNotes      string `json:"release_notes,omitempty"`
+	FixesVulns        bool   `json:"fixes_vulnerabilities"`
+	Updatable         bool   `json:"updatable"`
+	Reason            string `json:"reason,omitempty"`
+	// CanUpdate is whether the caller holds guild.update. Deprecated: read
+	// the guild's permissions; kept for one release.
+	CanUpdate bool             `json:"can_update"`
+	Pending   *GuildAppPending `json:"pending"`
 	// LastUpgrade is the chat's most recent finished update when it needs
 	// the creator's attention (rolled back, failed or needs attention).
 	LastUpgrade *AppGuildUpgradeResponse `json:"last_upgrade,omitempty"`
@@ -44,15 +46,21 @@ type GuildAppResponse struct {
 	LaunchPresetTitle string `json:"launch_preset_title,omitempty"`
 }
 
-func identityParams(r *http.Request) (string, string) {
+// updateIdentity is who reads or updates a chat's app: the caller, by the
+// identity rule (identity.go). The query's user_id and org_id may name only
+// the caller. It answers the request when it refuses.
+func (s *Server) updateIdentity(w http.ResponseWriter, r *http.Request) (string, string, bool) {
 	query := r.URL.Query()
-	return strings.TrimSpace(query.Get("user_id")), strings.TrimSpace(query.Get("org_id"))
+	return s.requestIdentity(w, r, query.Get("user_id"), query.Get("org_id"))
 }
 
 // HandleGetGuildApp reports the app version a chat runs and whether it can be
 // updated.
 func (s *Server) HandleGetGuildApp(w http.ResponseWriter, r *http.Request) {
-	userID, orgID := identityParams(r)
+	userID, orgID, ok := s.updateIdentity(w, r)
+	if !ok {
+		return
+	}
 	model, err := s.loadGuildForUpdate(r.PathValue("id"), userID, orgID, false)
 	if err != nil {
 		replyUpgradeError(w, err)
@@ -67,7 +75,14 @@ func (s *Server) HandleGetGuildApp(w http.ResponseWriter, r *http.Request) {
 		ReplyError(w, http.StatusNotFound, "this chat wasn't launched from an installed app")
 		return
 	}
-	resp := GuildAppResponse{CanUpdate: model.CreatedBy == userID}
+	// can_update is guild.update from the permissions table, kept for one
+	// release beside GET /api/guilds/{id}'s permissions.
+	permissions, err := s.guildPermissionsFor(r, model)
+	if err != nil {
+		ReplyError(w, http.StatusInternalServerError, "failed to read the caller's permissions")
+		return
+	}
+	resp := GuildAppResponse{CanUpdate: slices.Contains(permissions, PermissionGuildUpdate)}
 	if blueprint, err := s.store.GetBlueprintForGuild(model.ID); err == nil && blueprint != nil {
 		resp.BlueprintID = blueprint.ID
 		if install := appInstallForBlueprint(s.store, blueprint.ID); install != nil {
@@ -157,7 +172,10 @@ func (s *Server) versionFixesVulnerabilities(r *http.Request, appID, current, la
 
 // HandlePlanGuildUpgrade works out what updating a chat does.
 func (s *Server) HandlePlanGuildUpgrade(w http.ResponseWriter, r *http.Request) {
-	userID, orgID := identityParams(r)
+	userID, orgID, ok := s.updateIdentity(w, r)
+	if !ok {
+		return
+	}
 	model, err := s.loadGuildForUpdate(r.PathValue("id"), userID, orgID, true)
 	if err != nil {
 		replyUpgradeError(w, err)
@@ -181,7 +199,10 @@ func (s *Server) HandlePlanGuildUpgrade(w http.ResponseWriter, r *http.Request) 
 
 // HandleStartGuildUpgrade starts an update from a plan.
 func (s *Server) HandleStartGuildUpgrade(w http.ResponseWriter, r *http.Request) {
-	userID, orgID := identityParams(r)
+	userID, orgID, ok := s.updateIdentity(w, r)
+	if !ok {
+		return
+	}
 	model, err := s.loadGuildForUpdate(r.PathValue("id"), userID, orgID, true)
 	if err != nil {
 		replyUpgradeError(w, err)
@@ -202,7 +223,10 @@ func (s *Server) HandleStartGuildUpgrade(w http.ResponseWriter, r *http.Request)
 
 // HandleListGuildUpgrades lists a chat's updates, newest first.
 func (s *Server) HandleListGuildUpgrades(w http.ResponseWriter, r *http.Request) {
-	userID, orgID := identityParams(r)
+	userID, orgID, ok := s.updateIdentity(w, r)
+	if !ok {
+		return
+	}
 	model, err := s.loadGuildForUpdate(r.PathValue("id"), userID, orgID, false)
 	if err != nil {
 		replyUpgradeError(w, err)
@@ -221,7 +245,10 @@ func (s *Server) HandleListGuildUpgrades(w http.ResponseWriter, r *http.Request)
 }
 
 func (s *Server) loadUpgrade(w http.ResponseWriter, r *http.Request, mustBeCreator bool) (*store.GuildModel, *store.AppGuildUpgrade, bool) {
-	userID, orgID := identityParams(r)
+	userID, orgID, ok := s.updateIdentity(w, r)
+	if !ok {
+		return nil, nil, false
+	}
 	model, err := s.loadGuildForUpdate(r.PathValue("id"), userID, orgID, mustBeCreator)
 	if err != nil {
 		replyUpgradeError(w, err)

@@ -448,11 +448,23 @@ func (s *Server) registerRusticUIRoutes(router gin.IRouter, gemGen *protocol.Gem
 				return
 			}
 		}
+		if !s.checkGuildPermission(c.Writer, c.Request, guildID, PermissionGuildOpen) {
+			return
+		}
+		// The socket's user is the caller (identity.go): the local user in
+		// local identity mode, else the user the front end vouches for.
+		userID, ok := s.requestUser(c.Writer, c.Request, "")
+		if !ok {
+			return
+		}
+		if userID == "" {
+			userID = s.localUI.user.ID
+		}
 
 		wsID := idgen.NewShortUUID()
 		s.localUI.setWSSession(wsID, wsBootstrapSession{
 			guildID: guildID,
-			userID:  s.localUI.user.ID,
+			userID:  userID,
 			user:    userName,
 			expires: time.Now().Add(30 * time.Minute),
 		})

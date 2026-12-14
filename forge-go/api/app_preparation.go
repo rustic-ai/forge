@@ -45,16 +45,13 @@ func preparationFingerprint(spec *protocol.GuildSpec, profiles map[string][]stri
 	return hex.EncodeToString(sum[:])
 }
 
-// appPreparationIdentity is installIdentity's rule with the caller's headers first: the effective
-// user and organization, else the body's, else the local identity.
-func (s *Server) appPreparationIdentity(r *http.Request, body AppPreparationRequest) (userID, orgID string) {
-	userID = strings.TrimSpace(r.Header.Get(effectiveUserHeader))
-	if userID == "" {
-		userID = strings.TrimSpace(body.UserID)
-	}
-	orgID = strings.TrimSpace(r.Header.Get(effectiveOrgHeader))
-	if orgID == "" {
-		orgID = strings.TrimSpace(body.OrganizationID)
+// appPreparationIdentity is who prepares an app version: the caller, by the
+// identity rule (identity.go). The body may name only the caller. It answers
+// the request when it refuses.
+func (s *Server) appPreparationIdentity(w http.ResponseWriter, r *http.Request, body AppPreparationRequest) (userID, orgID string, ok bool) {
+	userID, orgID, ok = s.requestIdentity(w, r, body.UserID, body.OrganizationID)
+	if !ok {
+		return "", "", false
 	}
 	if s.localUI != nil {
 		if userID == "" {
@@ -64,7 +61,7 @@ func (s *Server) appPreparationIdentity(r *http.Request, body AppPreparationRequ
 			orgID = s.localUI.org.ID
 		}
 	}
-	return userID, orgID
+	return userID, orgID, true
 }
 
 // handleCreateAppPreparation starts an install run of an app version for the caller's
@@ -83,7 +80,10 @@ func (s *Server) handleCreateAppPreparation() http.HandlerFunc {
 			ReplyError(w, http.StatusUnprocessableEntity, "invalid json")
 			return
 		}
-		userID, orgID := s.appPreparationIdentity(r, body)
+		userID, orgID, ok := s.appPreparationIdentity(w, r, body)
+		if !ok {
+			return
+		}
 		if userID == "" || orgID == "" {
 			ReplyError(w, http.StatusUnprocessableEntity, "user_id and organization_id are required")
 			return

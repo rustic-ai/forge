@@ -68,34 +68,16 @@ type AgentLogResponse struct {
 	Reason string `json:"reason,omitempty"`
 }
 
-// onlyTheCaller refuses a user socket whose path names a user other than the caller: a user agent
-// is only its own user's (launch-verdicts-and-agent-status.md, "Logs for one agent"). A request
-// with no authenticated caller at all (no identity mode, no front end) names no one to compare.
-func (s *Server) onlyTheCaller(next http.HandlerFunc) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		if caller := s.callerID(r, ""); caller != "" && caller != r.PathValue("user_id") {
-			http.Error(w, "the socket's user is not the caller", http.StatusForbidden)
-			return
-		}
-		next(w, r)
+// mayReadAgentLog is who may read an agent's lines, once the membership rule
+// (guild_access.go) has let the caller open the guild: a user agent's lines go
+// only to its own user. Organization membership, and the organization admin
+// role, open nothing here. A request to a Forge without a configured identity,
+// carrying no caller (tests), may read no user agent's lines.
+func mayReadAgentLog(callerID, agentID string) bool {
+	if strings.HasPrefix(agentID, userProxyAgentID("")) {
+		return callerID != "" && agentID == userProxyAgentID(callerID)
 	}
-}
-
-// mayReadAgentLog is who may read an agent's lines: the guild's creator, and a user whose own
-// agent is in the guild. A user agent's lines go only to its own user. Organization membership,
-// and the organization admin role, open nothing here.
-func mayReadAgentLog(model *store.GuildModel, callerID, agentID string) bool {
-	if callerID == "" {
-		return false
-	}
-	proxyPrefix := userProxyAgentID("")
-	if strings.HasPrefix(agentID, proxyPrefix) && agentID != userProxyAgentID(callerID) {
-		return false
-	}
-	if model.CreatedBy == callerID {
-		return true
-	}
-	return guildHasAgent(model, userProxyAgentID(callerID))
+	return true
 }
 
 func guildHasAgent(model *store.GuildModel, agentID string) bool {
@@ -112,11 +94,14 @@ func guildHasAgent(model *store.GuildModel, agentID string) bool {
 
 func (s *Server) handleGetAgentLog(w http.ResponseWriter, r *http.Request) {
 	guildID, agentID := r.PathValue("guild_id"), r.PathValue("agent_id")
+	if !s.checkGuildPermission(w, r, guildID, PermissionGuildOpen) {
+		return
+	}
 	model, ok := s.loadGuildForAction(w, guildID)
 	if !ok {
 		return
 	}
-	if !mayReadAgentLog(model, s.callerID(r, ""), agentID) {
+	if !mayReadAgentLog(s.callerID(r, ""), agentID) {
 		ReplyError(w, http.StatusForbidden, "not allowed to read this agent's log")
 		return
 	}

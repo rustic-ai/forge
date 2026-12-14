@@ -29,7 +29,7 @@ const (
 
 // RetryGuildRequest is the body of POST /api/guilds/{id}/retry (RetryGuildReq).
 type RetryGuildRequest struct {
-	// RequestedBy is read only when the request carries no authenticated caller (see callerID).
+	// RequestedBy may name only the caller (identity.go); omitted, it is the caller.
 	RequestedBy string `json:"requested_by"`
 	// AgentIDs limits the retry. Omitted, null and [] all mean the same: every agent whose launch
 	// failed, and the requester's own proxy.
@@ -39,35 +39,19 @@ type RetryGuildRequest struct {
 // RemoveGuildAgentRequest is the body of POST /api/guilds/{id}/agents/{agent_id}/remove
 // (RemoveGuildAgentReq).
 type RemoveGuildAgentRequest struct {
-	// RequestedBy is read only when the request carries no authenticated caller (see callerID).
+	// RequestedBy may name only the caller (identity.go); omitted, it is the caller.
 	RequestedBy string `json:"requested_by"`
 }
 
 // StopGuildActionRequest is the body of POST /api/guilds/{id}/stop (StopGuildReq).
 type StopGuildActionRequest struct {
-	// UserID is read only when the request carries no authenticated caller (see callerID).
+	// UserID may name only the caller (identity.go); omitted, it is the caller.
 	UserID string `json:"user_id"`
 }
 
 // effectiveUserHeader carries the user the authenticating front end vouches for, as the launch
 // preparation endpoints read it.
 const effectiveUserHeader = "X-Forge-Effective-User"
-
-// callerID returns the user a guild action is done for. The authenticated caller wins: the user
-// the front end vouches for in X-Forge-Effective-User, else, in local identity mode, the local
-// user. Only a request with no auth context at all (tests, a Forge run without identity) falls
-// back to the user named in the body, so a body can never act for someone else.
-func (s *Server) callerID(r *http.Request, fromBody string) string {
-	if userID := strings.TrimSpace(r.Header.Get(effectiveUserHeader)); userID != "" {
-		return userID
-	}
-	if s.localUI != nil && s.configurationError == nil {
-		if userID := strings.TrimSpace(s.localUI.user.ID); userID != "" {
-			return userID
-		}
-	}
-	return strings.TrimSpace(fromBody)
-}
 
 // managerState is how far a guild's manager is from taking protocol requests.
 type managerState int
@@ -125,7 +109,11 @@ func (s *Server) HandleRetryGuild(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSONBody(w, r, &req) {
 		return
 	}
-	req.RequestedBy = s.callerID(r, req.RequestedBy)
+	caller, callerOK := s.requestUser(w, r, req.RequestedBy)
+	if !callerOK {
+		return
+	}
+	req.RequestedBy = caller
 	if req.RequestedBy == "" {
 		ReplyError(w, http.StatusUnprocessableEntity, "requested_by is required")
 		return
@@ -206,7 +194,11 @@ func (s *Server) HandleRemoveGuildAgent(w http.ResponseWriter, r *http.Request) 
 	if !decodeJSONBody(w, r, &req) {
 		return
 	}
-	req.RequestedBy = s.callerID(r, req.RequestedBy)
+	caller, callerOK := s.requestUser(w, r, req.RequestedBy)
+	if !callerOK {
+		return
+	}
+	req.RequestedBy = caller
 	if req.RequestedBy == "" {
 		ReplyError(w, http.StatusUnprocessableEntity, "requested_by is required")
 		return
@@ -257,7 +249,11 @@ func (s *Server) HandleStopGuild(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSONBody(w, r, &req) {
 		return
 	}
-	req.UserID = s.callerID(r, req.UserID)
+	caller, callerOK := s.requestUser(w, r, req.UserID)
+	if !callerOK {
+		return
+	}
+	req.UserID = caller
 	if req.UserID == "" {
 		ReplyError(w, http.StatusUnprocessableEntity, "user_id is required")
 		return

@@ -107,18 +107,20 @@ func runningRecord(nodeID, logStore string, caps []string, running ...nodestate.
 }
 
 func TestAgentLog_WhoMayRead(t *testing.T) {
+	t.Setenv("FORGE_IDENTITY_MODE", "external")
 	f := newLogFixture(t)
+	require.NoError(t, f.db.AddUserToGuild("g1", "bob"))
 	cases := []struct {
 		user, guild, agent string
 		want               int
 	}{
 		{"alice", "g1", "worker", http.StatusOK},          // the creator
-		{"bob", "g1", "worker", http.StatusOK},            // a participant: his own agent is in the guild
+		{"bob", "g1", "worker", http.StatusOK},            // a participant: a member of the guild
 		{"bob", "g1", "upa-alice", http.StatusForbidden},  // another participant's own agent
 		{"alice", "g1", "upa-alice", http.StatusOK},       // her own agent
-		{"dave", "g1", "worker", http.StatusForbidden},    // an organization member who isn't in the chat
+		{"dave", "g1", "worker", http.StatusNotFound},     // an organization member who isn't in the chat
 		{"", "g1", "worker", http.StatusForbidden},        // no caller
-		{"alice", "g2", "worker", http.StatusForbidden},   // another person's guild
+		{"alice", "g2", "worker", http.StatusNotFound},    // another person's guild
 		{"alice", "g1", "elsewhere", http.StatusNotFound}, // not this guild's agent
 		{"alice", "nope", "worker", http.StatusNotFound},  // no such guild
 	}

@@ -37,6 +37,13 @@ func (s *Server) HandleCreateGuild(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// The caller creates the guild, in the caller's organization (identity.go);
+	// the body may name only them.
+	userID, orgID, ok := s.requestIdentity(w, r, req.UserID, req.OrganizationID)
+	if !ok {
+		return
+	}
+	req.UserID, req.OrganizationID = userID, orgID
 	if req.Spec == nil || req.OrganizationID == "" || req.UserID == "" {
 		ReplyError(w, http.StatusUnprocessableEntity, "spec, organization_id, and user_id are required")
 		return
@@ -56,6 +63,26 @@ func (s *Server) HandleCreateGuild(w http.ResponseWriter, r *http.Request) {
 		SourceComponent: "forge-go.api",
 		Message:         "guild launch requested",
 	})
+
+	// No agent with an effect the caller, who becomes the creator, hasn't
+	// agreed to starts: refused before any agent spawns (effect-consent.md,
+	// "Every path reaches it").
+	if s.store != nil {
+		reg, err := s.agentRegistry()
+		if err != nil {
+			replyEffectRefusal(w, nil, err)
+			return
+		}
+		effects, err := launchEffectRequirements(s.store, reg, s.Deployment(), req.Spec, nil, nil, req.OrganizationID, effectContext{ownerID: req.UserID})
+		if err != nil {
+			replyEffectRefusal(w, nil, err)
+			return
+		}
+		if unmet := unmetEffects(effects); len(unmet) > 0 {
+			replyEffectRefusal(w, unmet, nil)
+			return
+		}
+	}
 
 	model, err := guild.Bootstrap(r.Context(), s.store, s.controlPusher, s.infraPublisher, req.Spec, req.OrganizationID, req.UserID)
 	if err != nil {
@@ -262,6 +289,9 @@ type GuildSpecResponse struct {
 	CreatedBy string            `json:"created_by"`
 	// LastError is why the guild's manager could not start (core's AgentLaunchFailure), or null.
 	LastError json.RawMessage `json:"last_error"`
+	// Permissions are the guild permissions the caller holds that this Forge
+	// accepts now (permissions.go). Studio shows a control by its permission.
+	Permissions []Permission `json:"permissions"`
 }
 
 func (s *Server) HandleGetGuild(w http.ResponseWriter, r *http.Request) {
@@ -277,12 +307,18 @@ func (s *Server) HandleGetGuild(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	permissions, err := s.guildPermissionsFor(r, model)
+	if err != nil {
+		ReplyError(w, http.StatusInternalServerError, "failed to read the caller's permissions")
+		return
+	}
 	spec := store.ToGuildSpec(model)
 	response := GuildSpecResponse{
-		GuildSpec: spec,
-		Status:    model.Status,
-		CreatedBy: model.CreatedBy,
-		LastError: json.RawMessage("null"),
+		GuildSpec:   spec,
+		Status:      model.Status,
+		CreatedBy:   model.CreatedBy,
+		LastError:   json.RawMessage("null"),
+		Permissions: permissions,
 	}
 	if raw := nullableJSONValue(model.LastError); raw != nil {
 		response.LastError = raw.(json.RawMessage)

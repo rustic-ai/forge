@@ -332,7 +332,7 @@ func TestPreflightReportsUnboundNeedsAsDependencyRequirements(t *testing.T) {
 		{ID: "g#b", Name: "B", ClassName: testSearcherClass},
 	}}
 
-	blocked, err := s.evaluateRequirements(spec, nil, testOrgID)
+	blocked, err := s.evaluateRequirements(spec, nil, testOrgID, effectContext{})
 	require.NoError(t, err)
 	require.False(t, blocked.Ready)
 	require.Len(t, blocked.Requirements, 1, "a need shared by two agents is one requirement")
@@ -348,7 +348,7 @@ func TestPreflightReportsUnboundNeedsAsDependencyRequirements(t *testing.T) {
 	require.Empty(t, blocked.Profiles)
 
 	deptest.Bound(t, db, testOrgID, "search", testSearchType, "search.Resolver", nil)
-	ready, err := s.evaluateRequirements(spec, nil, testOrgID)
+	ready, err := s.evaluateRequirements(spec, nil, testOrgID, effectContext{})
 	require.NoError(t, err)
 	require.True(t, ready.Ready, "%+v", ready.Requirements)
 	// The organization's default binds both agents' need: the profile is

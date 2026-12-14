@@ -8,7 +8,8 @@ catalog fields) and, per dependency key, every scope a processor uses it at
 and its required type. Each plugin class (a class an agent's properties name
 in "kind") is written under "plugin:<class>": its JSON schema and its default
 depends_on. Keys are de-duplicated in the registry entry, first
-wins, so the scopes are read from each processor's depends_on instead.
+wins, so the scopes are read from each processor's depends_on instead. A
+class's rustic_effects, when it declares any, is written under "effects".
 
 The result goes to a file, not stdout, so a module that prints while it is
 imported can't corrupt it.
@@ -59,7 +60,13 @@ def read_class(qcn):
             need["type"] = required
     for need in needs.values():
         need["scopes"].sort()
-    return {"entry": entry.model_dump(mode="json"), "needs": needs}
+    out = {"entry": entry.model_dump(mode="json"), "needs": needs}
+    # What the class does outside the chat window (effect-consent.md), as it
+    # declares in rustic_effects. Pack validates and copies it to the entry.
+    effects = getattr(cls, "rustic_effects", None)
+    if effects is not None:
+        out["effects"] = json.loads(json.dumps(list(effects), default=str))
+    return out
 
 
 def read_plugin(qcn):

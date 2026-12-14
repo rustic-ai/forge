@@ -24,6 +24,9 @@ type LaunchRequirementAction struct {
 	Method                    string `json:"method"`
 	Href                      string `json:"href"`
 	RequiresClientCredentials bool   `json:"requires_client_credentials,omitempty"`
+	// Body is what the action sends: the agreement an effect's Allow
+	// records.
+	Body *EffectAgreementRequest `json:"body,omitempty"`
 }
 
 type LaunchRequirement struct {
@@ -36,6 +39,14 @@ type LaunchRequirement struct {
 	MissingScopes []string                      `json:"missing_scopes,omitempty"`
 	Sources       []CredentialRequirementSource `json:"sources"`
 	Action        *LaunchRequirementAction      `json:"action,omitempty"`
+	// Actions lists every action that resolves the requirement, Action
+	// first: an effect's Allow, then Change profile when a profile causes it.
+	Actions []LaunchRequirementAction `json:"actions,omitempty"`
+	// Reason says why an effect requirement isn't met: effect_not_agreed,
+	// effect_unavailable_here, effect_check_failed or unknown_resolver.
+	Reason string `json:"reason,omitempty"`
+	// Effect describes the effect of an "effect" requirement.
+	Effect *LaunchEffect `json:"effect,omitempty"`
 	// Dependency describes the need of a "dependency" requirement: a need
 	// no launch, app or organization binding covers.
 	Dependency *LaunchDependencyNeed `json:"dependency,omitempty"`
@@ -91,20 +102,40 @@ func opaqueRequirementID(kind, identity string) string {
 	return "req_" + hex.EncodeToString(sum[:12])
 }
 
-func (s *Server) evaluateRequirements(spec *protocol.GuildSpec, dependencyProfiles map[string][]string, orgID string) (LaunchPreflightResponse, error) {
+// evaluateRequirements checks a launch's requirements: its effects, its
+// bindings and its credentials. Effects are evaluated directly after the
+// catalog is loaded and before credentials (effect-consent.md, "When effects
+// are evaluated"), for the owner ectx names. A failure to evaluate them is an
+// EffectCheckError; when they block the launch, a later failure (a binding
+// plan or credentials that can't be resolved) still returns the blocked
+// response, so no other error skips them.
+func (s *Server) evaluateRequirements(spec *protocol.GuildSpec, dependencyProfiles map[string][]string, orgID string, ectx effectContext) (LaunchPreflightResponse, error) {
 	reg, err := s.agentRegistry()
 	if err != nil {
-		return LaunchPreflightResponse{}, err
+		return LaunchPreflightResponse{}, &guild.EffectCheckError{Err: fmt.Errorf("load agent registry: %w", err)}
 	}
-	// One read of the organization's catalog serves the bindings and the
-	// profiles' credentials.
+	// One read of the organization's catalog serves the effects, the
+	// bindings and the profiles' credentials.
 	depCatalog, err := dependencies.LoadCatalog(s.store, orgID)
 	if err != nil {
-		return LaunchPreflightResponse{}, fmt.Errorf("load dependency profiles: %w", err)
+		return LaunchPreflightResponse{}, &guild.EffectCheckError{Err: fmt.Errorf("load dependency profiles: %w", err)}
 	}
-	plan, err := guild.BindingPlanWith(depCatalog, spec, s.store, dependencyProfiles)
+	plan, planErr := guild.BindingPlanWith(depCatalog, spec, s.store, dependencyProfiles)
+	if planErr != nil {
+		plan = nil
+	}
+	effects, err := effectRequirementsWith(s.store, reg, s.Deployment(), depCatalog, plan, spec, dependencyProfiles, nil, orgID, ectx)
 	if err != nil {
 		return LaunchPreflightResponse{}, err
+	}
+	blockOnEffects := func(err error) (LaunchPreflightResponse, error) {
+		if len(unmetEffects(effects)) > 0 {
+			return effectsBlockedResponse(effects, spec, orgID), nil
+		}
+		return LaunchPreflightResponse{}, err
+	}
+	if planErr != nil {
+		return blockOnEffects(planErr)
 	}
 	// Bound profiles bring their credentials, as if chosen at launch.
 	withBound := map[string][]string{}
@@ -122,18 +153,19 @@ func (s *Server) evaluateRequirements(spec *protocol.GuildSpec, dependencyProfil
 	}
 	resolved, err := resolveGuildCredentialRequirements(spec, withBound, reg, profiles, orgID)
 	if err != nil {
-		return LaunchPreflightResponse{}, err
+		return blockOnEffects(err)
 	}
 	catalog, err := resolveCatalogCredentialRequirements(spec, profiles)
 	if err != nil {
-		return LaunchPreflightResponse{}, err
+		return blockOnEffects(err)
 	}
 	resolved = append(resolved, catalog)
 	response, err := s.evaluateResolvedRequirements(resolved, spec, orgID)
 	if err != nil {
-		return LaunchPreflightResponse{}, err
+		return blockOnEffects(err)
 	}
 	addDependencyRequirements(&response, plan, spec.App())
+	addEffectRequirements(&response, effects)
 	response.Profiles = boundProfiles(plan)
 	return response, nil
 }
@@ -356,6 +388,11 @@ func (s *Server) handlePreflightGuildFromBlueprint() http.HandlerFunc {
 			ReplyError(w, http.StatusUnprocessableEntity, "invalid json")
 			return
 		}
+		userID, orgID, ok := s.requestIdentity(w, r, req.UserID, req.OrgID)
+		if !ok {
+			return
+		}
+		req.UserID, req.OrgID = userID, orgID
 		if req.GuildID == nil || strings.TrimSpace(*req.GuildID) == "" || req.GuildName == "" || req.UserID == "" || req.OrgID == "" {
 			ReplyError(w, http.StatusUnprocessableEntity, "guild_id, guild_name, user_id and org_id are required")
 			return
@@ -386,7 +423,7 @@ func (s *Server) handlePreflightGuildFromBlueprint() http.HandlerFunc {
 			ReplyError(w, http.StatusUnprocessableEntity, err.Error())
 			return
 		}
-		response, err := s.evaluateRequirements(launch.Spec, launch.DependencyProfiles, req.OrgID)
+		response, err := s.evaluateRequirements(launch.Spec, launch.DependencyProfiles, req.OrgID, effectContext{ownerID: req.UserID})
 		if err != nil {
 			replyRequirementsError(w, err)
 			return

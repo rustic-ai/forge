@@ -246,6 +246,11 @@ func (s *Server) handleCreateLaunchPreparation() http.HandlerFunc {
 			return
 		}
 		req := request.LaunchGuildFromBlueprintRequest
+		userID, orgID, ok := s.requestIdentity(w, r, req.UserID, req.OrgID)
+		if !ok {
+			return
+		}
+		req.UserID, req.OrgID = userID, orgID
 		if req.GuildID == nil || strings.TrimSpace(*req.GuildID) == "" || req.GuildName == "" || req.UserID == "" || req.OrgID == "" || req.PreflightID == "" || req.Fingerprint == "" {
 			ReplyError(w, http.StatusUnprocessableEntity, "guild_id, guild_name, user_id, org_id, preflight_id and fingerprint are required")
 			return
@@ -272,7 +277,7 @@ func (s *Server) handleCreateLaunchPreparation() http.HandlerFunc {
 			ReplyError(w, http.StatusUnprocessableEntity, err.Error())
 			return
 		}
-		current, err := s.evaluateRequirements(launch.Spec, launch.DependencyProfiles, req.OrgID)
+		current, err := s.evaluateRequirements(launch.Spec, launch.DependencyProfiles, req.OrgID, effectContext{ownerID: req.UserID})
 		if err != nil {
 			replyRequirementsError(w, err)
 			return

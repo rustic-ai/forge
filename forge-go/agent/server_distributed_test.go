@@ -68,8 +68,8 @@ func TestStartServer_EnrichesMessagingConfigForNodeDispatch(t *testing.T) {
 	registerDistributedTestEchoAgent(t, cfg.DatabaseURL)
 
 	guildReq := map[string]interface{}{
-		"org_id":  "org-1",
-		"user_id": "user-1",
+		"org_id":  "test-org",
+		"user_id": "test-user",
 		"spec": map[string]interface{}{
 			"id":          "guild-dispatch",
 			"name":        "guild-dispatch",
@@ -113,7 +113,7 @@ func TestStartServer_EnrichesMessagingConfigForNodeDispatch(t *testing.T) {
 
 	spawnReq := protocol.SpawnRequest{
 		RequestID:          "dispatch-spawn-1",
-		OrganizationID:     "org-1",
+		OrganizationID:     "test-org",
 		GuildID:            createdGuildID,
 		DependencyProfiles: []string{"caller-supplied-profile"},
 		AgentSpec: protocol.AgentSpec{
@@ -125,7 +125,7 @@ func TestStartServer_EnrichesMessagingConfigForNodeDispatch(t *testing.T) {
 			},
 		},
 		ClientProperties: protocol.JSONB{
-			"organization_id": "org-1",
+			"organization_id": "test-org",
 		},
 	}
 	payload, _ := json.Marshal(map[string]interface{}{
@@ -162,7 +162,7 @@ func TestStartServer_EnrichesMessagingConfigForNodeDispatch(t *testing.T) {
 				assert.NotEmpty(t, dispatched.MessagingConfig.BackendModule)
 				assert.NotEmpty(t, dispatched.MessagingConfig.BackendClass)
 			}
-			assert.Equal(t, "org-1", dispatched.OrganizationID, "expected spawn dispatch to preserve organization from request")
+			assert.Equal(t, "test-org", dispatched.OrganizationID, "expected spawn dispatch to preserve organization from request")
 			gsRaw, ok := dispatched.ClientProperties["guild_spec"]
 			require.True(t, ok, "expected dispatched spawn payload to include guild_spec")
 			gsMap, ok := gsRaw.(map[string]interface{})
@@ -172,7 +172,7 @@ func TestStartServer_EnrichesMessagingConfigForNodeDispatch(t *testing.T) {
 			require.True(t, ok, "expected dispatched spawn payload to preserve organization_id in client_properties")
 			org, ok := orgRaw.(string)
 			require.True(t, ok, "expected client_properties.organization_id to be a string")
-			assert.Equal(t, "org-1", org)
+			assert.Equal(t, "test-org", org)
 			agents, ok := gsMap["agents"].([]interface{})
 			require.True(t, ok, "expected guild_spec.agents to be an array")
 			assert.NotEmpty(t, agents, "expected guild_spec.agents to contain at least one agent")
@@ -239,8 +239,8 @@ func TestStartServer_AcceptedSpawnSurvivesUntilNodeAvailable(t *testing.T) {
 	registerDistributedTestEchoAgent(t, cfg.DatabaseURL)
 
 	guildReq := map[string]interface{}{
-		"org_id":  "org-1",
-		"user_id": "user-1",
+		"org_id":  "test-org",
+		"user_id": "test-user",
 		"spec": map[string]interface{}{
 			"id":          "guild-accepted",
 			"name":        "guild-accepted",
@@ -266,7 +266,7 @@ func TestStartServer_AcceptedSpawnSurvivesUntilNodeAvailable(t *testing.T) {
 
 	spawnReq := protocol.SpawnRequest{
 		RequestID:      "dispatch-spawn-accepted",
-		OrganizationID: "org-1",
+		OrganizationID: "test-org",
 		GuildID:        createdGuildID,
 		AgentSpec: protocol.AgentSpec{
 			ID:        "echo-agent",
@@ -274,7 +274,7 @@ func TestStartServer_AcceptedSpawnSurvivesUntilNodeAvailable(t *testing.T) {
 			ClassName: "rustic_ai.core.agents.testutils.echo_agent.EchoAgent",
 		},
 		ClientProperties: protocol.JSONB{
-			"organization_id": "org-1",
+			"organization_id": "test-org",
 		},
 	}
 	payload, _ := json.Marshal(map[string]interface{}{

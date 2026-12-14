@@ -811,6 +811,21 @@
           },
           "upgrade": {
             "$ref": "#/components/schemas/AppUpgradeInfo"
+          },
+          "effects": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AppAgentEffect"
+            },
+            "description": "What the app's agents do outside the chat window on this server, each marked agreed when an agreement covers the reviewer. Installing records the rest."
+          },
+          "effect_agreement_scope": {
+            "type": "string",
+            "enum": [
+              "org",
+              "user"
+            ],
+            "description": "The scope installing records the agreements in: org for an organization admin, user for anyone else."
           }
         }
       },
@@ -1466,6 +1481,13 @@
               "type": "string"
             },
             "description": "The agent access this version asks for that wasn't approved for the installed version. Installing it needs approve_access."
+          },
+          "effects_to_agree": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AppAgentEffect"
+            },
+            "description": "The agents' effects of this version no agreement covers yet for the reviewer. Updating agrees to them."
           }
         }
       },
@@ -1891,7 +1913,8 @@
           },
           "can_update": {
             "type": "boolean",
-            "description": "Whether the caller may update it (the chat's creator)."
+            "deprecated": true,
+            "description": "Whether the caller holds guild.update. Read the guild's permissions instead; kept for one release."
           },
           "pending": {
             "anyOf": [
@@ -3756,6 +3779,13 @@
               }
             ],
             "description": "Why the guild's manager could not start; null unless the guild is in error."
+          },
+          "permissions": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The guild permissions the caller holds that this Forge accepts now: guild.open, guild.files.write, guild.boards.write, guild.relaunch, guild.retry, guild.stop, guild.agents.manage, guild.update, guild.members.manage, guild.delete. Ignore a name you don't know. Absent from a Forge without the permissions_v1 capability."
           }
         },
         "required": [
@@ -4033,7 +4063,7 @@
       "AppPreparationRequest": {
         "type": "object",
         "title": "AppPreparationRequest",
-        "description": "Who an install run prepares for, as the install endpoints' user_id and organization_id. The front end's effective identity (X-Forge-Effective-User, X-Forge-Effective-Org) takes precedence; without it the body, else Forge's local identity.",
+        "description": "Who an install run prepares for, as the install endpoints' user_id and organization_id. Both may name only the caller (403 otherwise): in local identity mode the local user and organization, else the user and organization the front end vouches for (X-Forge-Effective-User, X-Forge-Effective-Org). Omitted, they are the caller's.",
         "properties": {
           "user_id": {"type": "string"},
           "organization_id": {"type": "string"}
@@ -4121,12 +4151,386 @@
         "required": ["kind", "agents", "reason", "attempt", "max_attempts", "retry_in_s"],
         "type": "object"
       },
+      "LaunchEffect": {
+        "type": "object",
+        "title": "LaunchEffect",
+        "description": "The effect of an effect requirement: what an agent or a dependency implementation does outside the chat window, who declares it and who uses it.",
+        "required": [
+          "id",
+          "summary",
+          "declaration_sha256",
+          "source_kind",
+          "source_id",
+          "source_name",
+          "guild"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "The effect's kind: opens-window or browser-profile. Empty on an unknown_resolver row, whose source_id is the resolver class."
+          },
+          "summary": {
+            "type": "string",
+            "description": "The declaration's text, shown as the row's label."
+          },
+          "where": {
+            "type": "string",
+            "enum": [
+              "desktop",
+              "hosted"
+            ],
+            "description": "Where the declaration applies; absent for both."
+          },
+          "when": {
+            "type": "object",
+            "additionalProperties": true,
+            "description": "The property values that switch the effect on; absent for always."
+          },
+          "declaration_sha256": {
+            "type": "string",
+            "description": "The SHA-256 of the declaration's id, where and summary: what an agreement covers."
+          },
+          "source_kind": {
+            "type": "string",
+            "enum": [
+              "implementation",
+              "agent"
+            ]
+          },
+          "source_id": {
+            "type": "string",
+            "description": "The implementation id, or <app id>:<class> (platform:<class> for a platform class) for an agent's class."
+          },
+          "source_name": {
+            "type": "string",
+            "description": "The profile's or the agent's name, which the row names the cause by."
+          },
+          "profile_id": {
+            "type": "string",
+            "description": "The dependency profile that causes it, when one does."
+          },
+          "implementation_id": {
+            "type": "string"
+          },
+          "implementation_version": {
+            "type": "string",
+            "description": "The newest version, whose declaration is evaluated."
+          },
+          "agent_class": {
+            "type": "string"
+          },
+          "app_id": {
+            "type": "string"
+          },
+          "need_keys": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The dependency keys the profile is bound to: what Change profile rebinds."
+          },
+          "provided_type": {
+            "type": "string",
+            "description": "The type those keys need."
+          },
+          "guild": {
+            "type": "boolean",
+            "description": "A binding in the guild's dependency map, which every agent may use."
+          },
+          "agreement_id": {
+            "type": "string",
+            "description": "The agreement that covers it, on a configured row."
+          },
+          "agreement_scope": {
+            "type": "string",
+            "enum": [
+              "org",
+              "user"
+            ]
+          }
+        }
+      },
+      "EffectAgreementRequest": {
+        "type": "object",
+        "title": "EffectAgreementRequest",
+        "description": "An agreement to one effect of one source, as an effect requirement's allow_effect action sends it.",
+        "required": [
+          "scope",
+          "source_kind",
+          "source_id",
+          "effect_id",
+          "declaration_sha256"
+        ],
+        "properties": {
+          "scope": {
+            "type": "string",
+            "enum": [
+              "user",
+              "org"
+            ],
+            "description": "user covers the caller's own guilds; org, which needs an organization admin, every guild of the organization."
+          },
+          "source_kind": {
+            "type": "string",
+            "enum": [
+              "implementation",
+              "agent"
+            ]
+          },
+          "source_id": {
+            "type": "string"
+          },
+          "effect_id": {
+            "type": "string",
+            "enum": [
+              "opens-window",
+              "browser-profile"
+            ]
+          },
+          "declaration_sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "org_id": {
+            "type": "string",
+            "description": "The caller's organization, for older clients; another is refused with 403."
+          }
+        }
+      },
+      "EffectAgreement": {
+        "type": "object",
+        "title": "EffectAgreement",
+        "description": "An agreement to an effect, active until withdrawn.",
+        "required": [
+          "id",
+          "org_id",
+          "scope",
+          "user_id",
+          "source_kind",
+          "source_id",
+          "effect_id",
+          "declaration_sha256",
+          "agreed_by",
+          "agreed_at"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "org_id": {
+            "type": "string"
+          },
+          "scope": {
+            "type": "string",
+            "enum": [
+              "org",
+              "user"
+            ]
+          },
+          "user_id": {
+            "type": "string",
+            "description": "The user it covers, for scope user; empty for scope org."
+          },
+          "source_kind": {
+            "type": "string",
+            "enum": [
+              "implementation",
+              "agent"
+            ]
+          },
+          "source_id": {
+            "type": "string"
+          },
+          "effect_id": {
+            "type": "string"
+          },
+          "declaration_sha256": {
+            "type": "string"
+          },
+          "agreed_by": {
+            "type": "string"
+          },
+          "agreed_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "withdrawn_by": {
+            "type": "string"
+          },
+          "withdrawn_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "EffectAgreementsResponse": {
+        "type": "object",
+        "title": "EffectAgreementsResponse",
+        "description": "A source's active agreements: the organization's, the caller's own, and whether the caller may give or withdraw the organization's.",
+        "required": [
+          "organization",
+          "own",
+          "can_manage"
+        ],
+        "properties": {
+          "organization": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EffectAgreement"
+            }
+          },
+          "own": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EffectAgreement"
+            }
+          },
+          "can_manage": {
+            "type": "boolean",
+            "deprecated": true,
+            "description": "Whether the caller holds org.effects.manage. Read GET /api/me/permissions instead; kept for one release."
+          }
+        }
+      },
+      "PermissionRefused": {
+        "type": "object",
+        "title": "PermissionRefused",
+        "description": "A 403 for a permission the caller lacks. Fetch the caller's permissions again on it: a member may have been removed, or a role changed.",
+        "required": [
+          "detail",
+          "permission"
+        ],
+        "properties": {
+          "detail": {
+            "type": "string"
+          },
+          "permission": {
+            "type": "string",
+            "description": "The permission the route needs, such as guild.retry."
+          }
+        }
+      },
+      "PermissionsResponse": {
+        "type": "object",
+        "title": "PermissionsResponse",
+        "description": "The organization permissions the caller holds that this Forge accepts now.",
+        "required": [
+          "permissions"
+        ],
+        "properties": {
+          "permissions": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Today only org.effects.manage, held by an organization admin. Ignore a name you don't know."
+          }
+        }
+      },
+      "EffectRefusal": {
+        "type": "object",
+        "title": "EffectRefusal",
+        "description": "A launch refused for its agents' effects: those not agreed (effect_not_agreed, effect_unavailable_here, unknown_resolver), or a check that couldn't run (effect_check_failed).",
+        "required": [
+          "detail",
+          "reason",
+          "requirements"
+        ],
+        "properties": {
+          "detail": {
+            "type": "string",
+            "description": "Names each effect and its source."
+          },
+          "reason": {
+            "type": "string",
+            "enum": [
+              "effect_not_agreed",
+              "effect_unavailable_here",
+              "unknown_resolver",
+              "effect_check_failed"
+            ]
+          },
+          "requirements": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LaunchRequirement"
+            }
+          }
+        }
+      },
+      "AppAgentEffect": {
+        "type": "object",
+        "title": "AppAgentEffect",
+        "description": "One effect of an app's agents, as the install and update review shows it.",
+        "required": [
+          "id",
+          "summary",
+          "declaration_sha256",
+          "source_kind",
+          "source_id",
+          "class_name",
+          "agent_names",
+          "agreed"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "summary": {
+            "type": "string"
+          },
+          "where": {
+            "type": "string",
+            "enum": [
+              "desktop",
+              "hosted"
+            ]
+          },
+          "when": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "declaration_sha256": {
+            "type": "string"
+          },
+          "source_kind": {
+            "type": "string",
+            "enum": [
+              "agent"
+            ]
+          },
+          "source_id": {
+            "type": "string"
+          },
+          "class_name": {
+            "type": "string"
+          },
+          "agent_names": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "agreed": {
+            "type": "boolean",
+            "description": "An agreement covers the reviewer already."
+          },
+          "unavailable": {
+            "type": "boolean",
+            "description": "A desktop-only effect on hosted Forge: no agreement allows it."
+          }
+        }
+      },
       "LaunchRequirementAction": {
         "properties": {
           "href": {"type": "string"},
           "kind": {"type": "string"},
           "method": {"type": "string"},
-          "requires_client_credentials": {"type": "boolean"}
+          "requires_client_credentials": {"type": "boolean"},
+          "body": {
+            "$ref": "#/components/schemas/EffectAgreementRequest",
+            "description": "What the action sends: the agreement an allow_effect action records."
+          }
         },
         "required": ["kind", "method", "href"],
         "type": "object"
@@ -4154,7 +4558,7 @@
             ]
           },
           "id": {"type": "string"},
-          "kind": {"enum": ["secret", "oauth", "dependency"], "type": "string"},
+          "kind": {"enum": ["secret", "oauth", "dependency", "effect"], "type": "string"},
           "label": {"type": "string"},
           "missing_scopes": {"items": {"type": "string"}, "type": "array"},
           "optional": {"type": "boolean"},
@@ -4163,7 +4567,27 @@
             "items": {"$ref": "#/components/schemas/LaunchRequirementSource"},
             "type": "array"
           },
-          "status": {"enum": ["configured", "missing", "insufficient_scope", "provider_unavailable", "expired"], "type": "string"},
+          "status": {"enum": ["configured", "missing", "insufficient_scope", "provider_unavailable", "expired", "unavailable", "check_failed"], "type": "string"},
+          "actions": {
+            "description": "Every action that resolves the requirement, action first: an effect's allow_effect, then bind_dependency (Change profile) when a profile causes it on a new launch.",
+            "items": {
+              "$ref": "#/components/schemas/LaunchRequirementAction"
+            },
+            "type": "array"
+          },
+          "reason": {
+            "description": "Why an effect requirement isn't met.",
+            "enum": [
+              "effect_not_agreed",
+              "effect_unavailable_here",
+              "effect_check_failed",
+              "unknown_resolver"
+            ],
+            "type": "string"
+          },
+          "effect": {
+            "$ref": "#/components/schemas/LaunchEffect"
+          },
           "dependency": {
             "anyOf": [
               {
@@ -6214,7 +6638,8 @@
           "presets",
           "source",
           "built_in",
-          "added_at"
+          "added_at",
+          "effects"
         ],
         "properties": {
           "id": {
@@ -6284,6 +6709,50 @@
           "added_at": {
             "type": "string",
             "format": "date-time"
+          },
+          "effects": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DependencyImplementationEffect"
+            },
+            "description": "The implementation's effects as the launch evaluator reads them: its id's newest stored version's declaration, those whose where is this Forge's deployment (desktop or hosted) or absent, so every version of an id lists the same. Empty when it declares none here."
+          }
+        }
+      },
+      "DependencyImplementationEffect": {
+        "type": "object",
+        "title": "DependencyImplementationEffect",
+        "description": "One effect a dependency implementation declares for this deployment, with the hash an agreement to it names.",
+        "required": [
+          "id",
+          "summary",
+          "declaration_sha256"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "The effect's kind: opens-window or browser-profile."
+          },
+          "summary": {
+            "type": "string",
+            "description": "The declaration's text."
+          },
+          "where": {
+            "type": "string",
+            "enum": [
+              "desktop",
+              "hosted"
+            ],
+            "description": "Where the declaration applies; absent for both."
+          },
+          "when": {
+            "type": "object",
+            "additionalProperties": true,
+            "description": "The property values that switch the effect on; absent for always."
+          },
+          "declaration_sha256": {
+            "type": "string",
+            "description": "The SHA-256 of the declaration's id, where and summary: what an agreement covers (an effect agreement's declaration_sha256)."
           }
         }
       },
@@ -6357,7 +6826,7 @@
   "info": {
     "title": "Rustic AI API",
     "version": "0.0.9",
-    "description": "Dependency administration (the dependencies tag) is scoped to one organization: the one a front end vouches for in X-Forge-Effective-Org, and a request naming another is refused with 403. Outside local identity mode (FORGE_IDENTITY_MODE other than local), a request without the X-Forge-Effective-Org header a front end sets is refused with 403; in local identity mode, as Studio runs Forge, such a request is trusted with the organization it names. A host administrator, who may set global agent overrides and app overrides beyond an organization's approved access, exists only in local identity mode: a request without effective identity headers, or one for the local user and organization."
+    "description": "Dependency administration (the dependencies tag) is scoped to one organization: the one a front end vouches for in X-Forge-Effective-Org, and a request naming another is refused with 403. Outside local identity mode (FORGE_IDENTITY_MODE other than local), a request without the X-Forge-Effective-Org header a front end sets is refused with 403; in local identity mode, as Studio runs Forge, every request is the local organization's, whatever headers it carries, and a request naming another organization is refused with 403. A host administrator, who may set global agent overrides and app overrides beyond an organization's approved access, exists only in local identity mode: a request without effective identity headers, or one for the local user and organization. Every route takes the caller the same way: in local identity mode the local user and organization, whatever headers a request carries; otherwise the user and organization the front end vouches for in X-Forge-Effective-User and X-Forge-Effective-Org, and a request without them is refused with 403. A body or query may name only the caller; naming another user or organization is refused with 403. Every guild-scoped route (/api/guilds/{guild_id}/..., the guild's members, sockets, files, history, logs, SBOM, app and updates, spans, boards) answers 404 to anyone but the guild's creator and its members (/catalog/guilds/{guild_id}/users), and acting on a guild (relaunch, retry, stop, remove an agent, update the chat, add or remove members) is the creator's alone: a member gets 403. The creator is never removed (409)."
   },
   "openapi": "3.1.0",
   "paths": {
@@ -7771,6 +8240,7 @@
           "required": true
         },
         "responses": {
+          "403": {"description": "The caller lacks the permission this route needs; the body names it", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/PermissionRefused"}}}},
           "201": {
             "content": {
               "application/json": {
@@ -7885,6 +8355,7 @@
           "required": true
         },
         "responses": {
+          "403": {"description": "The caller lacks the permission this route needs; the body names it", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/PermissionRefused"}}}},
           "200": {
             "content": {
               "application/json": {
@@ -7945,6 +8416,7 @@
           }
         ],
         "responses": {
+          "403": {"description": "The caller lacks the permission this route needs; the body names it", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/PermissionRefused"}}}},
           "200": {
             "content": {
               "application/json": {
@@ -7999,11 +8471,18 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/HTTPValidationError"
+                    },
+                    {
+                      "$ref": "#/components/schemas/EffectRefusal"
+                    }
+                  ]
                 }
               }
             },
-            "description": "Validation Error"
+            "description": "Validation Error, or an agent with an effect the caller hasn't agreed to (EffectRefusal)"
           }
         },
         "summary": "Create Guild"
@@ -8013,15 +8492,17 @@
       "delete": {
         "operationId": "deleteGuild",
         "summary": "Permanently delete a quiescent guild",
+        "description": "Needs guild.delete: the guild's creator, in its organization. The caller deletes (the local user in local identity mode, else the one X-Forge-Effective-User vouches for); user_id and org_id, which older clients send, may name only the caller and the caller's organization.",
         "parameters": [
           {"in": "path", "name": "guild_id", "required": true, "schema": {"type": "string"}},
-          {"in": "query", "name": "user_id", "required": true, "schema": {"type": "string"}},
-          {"in": "query", "name": "org_id", "required": true, "schema": {"type": "string"}},
+          {"in": "query", "name": "user_id", "required": false, "schema": {"type": "string"}, "description": "Deprecated: the caller. May name only the caller."},
+          {"in": "query", "name": "org_id", "required": false, "schema": {"type": "string"}, "description": "Deprecated: the caller's organization. May name only it."},
           {"in": "query", "name": "force", "required": false, "schema": {"type": "boolean", "default": false}}
         ],
         "responses": {
           "204": {"description": "Guild deleted or already absent"},
-          "403": {"description": "Only the guild creator may delete it"},
+          "403": {"description": "Only the guild creator may delete it: a participant's request names guild.delete", "content": {"application/json": {"schema": {"type": "object", "additionalProperties": true}}}},
+          "404": {"description": "The caller can't open the guild"},
           "409": {"description": "Guild runtime is not quiescent"},
           "422": {"description": "Invalid request"},
           "501": {"description": "Hosted deletion requires authenticated identity"}
@@ -8174,6 +8655,7 @@
           "required": true
         },
         "responses": {
+          "403": {"description": "The caller lacks the permission this route needs; the body names it", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/PermissionRefused"}}}},
           "200": {
             "content": {
               "application/json": {
@@ -8245,6 +8727,7 @@
           }
         ],
         "responses": {
+          "403": {"description": "The caller lacks the permission this route needs; the body names it", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/PermissionRefused"}}}},
           "204": {
             "description": "Successful Response"
           },
@@ -8422,6 +8905,7 @@
           "required": true
         },
         "responses": {
+          "403": {"description": "The caller lacks the permission this route needs; the body names it", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/PermissionRefused"}}}},
           "200": {
             "content": {
               "application/json": {
@@ -8478,6 +8962,7 @@
           }
         ],
         "responses": {
+          "403": {"description": "The caller lacks the permission this route needs; the body names it", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/PermissionRefused"}}}},
           "204": {
             "description": "Successful Response"
           },
@@ -8592,6 +9077,7 @@
           }
         ],
         "responses": {
+          "403": {"description": "The caller lacks the permission this route needs; the body names it", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/PermissionRefused"}}}},
           "200": {
             "content": {
               "application/json": {
@@ -8654,6 +9140,7 @@
           "description": "Who asks, and optionally which agents (default: every failed agent and the requester's own proxy)"
         },
         "responses": {
+          "403": {"description": "The caller lacks the permission this route needs; the body names it", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/PermissionRefused"}}}},
           "202": {
             "content": {
               "application/json": {
@@ -8844,6 +9331,7 @@
           "description": "Who asks"
         },
         "responses": {
+          "403": {"description": "The caller lacks the permission this route needs; the body names it", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/PermissionRefused"}}}},
           "202": {
             "content": {
               "application/json": {
@@ -8940,6 +9428,7 @@
           "description": "Who asks"
         },
         "responses": {
+          "403": {"description": "The caller lacks the permission this route needs; the body names it", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/PermissionRefused"}}}},
           "202": {
             "content": {
               "application/json": {
@@ -9422,6 +9911,7 @@
           }
         ],
         "responses": {
+          "403": {"description": "The caller lacks the permission this route needs; the body names it", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/PermissionRefused"}}}},
           "204": {
             "description": "Cancelled"
           },
@@ -9492,6 +9982,7 @@
           }
         ],
         "responses": {
+          "403": {"description": "The caller lacks the permission this route needs; the body names it", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/PermissionRefused"}}}},
           "202": {
             "content": {
               "application/json": {
@@ -11083,6 +11574,7 @@
           }
         ],
         "responses": {
+          "403": {"description": "The caller lacks the permission this route needs; the body names it", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/PermissionRefused"}}}},
           "204": {
             "description": "Successful Response"
           },
@@ -11135,6 +11627,7 @@
           }
         ],
         "responses": {
+          "403": {"description": "The caller lacks the permission this route needs; the body names it", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/PermissionRefused"}}}},
           "204": {
             "description": "Successful Response"
           },
@@ -11272,6 +11765,7 @@
     "/catalog/organizations/{organization_id}/guilds/": {
       "get": {
         "operationId": "getGuildsForOrganization",
+        "description": "The organization's guilds the caller may open (guild.open): those they created or are a member of. The path may name only the caller's organization.",
         "parameters": [
           {
             "in": "path",
@@ -11313,6 +11807,7 @@
           }
         ],
         "responses": {
+          "403": {"description": "The path names another user or organization than the caller, or a request outside local identity mode carries no identity headers"},
           "200": {
             "content": {
               "application/json": {
@@ -11580,6 +12075,7 @@
     "/catalog/users/{user_id}/guilds/": {
       "get": {
         "operationId": "getGuildsForUser",
+        "description": "The caller's guilds. The path may name only the caller (the local user in local identity mode, else the one X-Forge-Effective-User vouches for), and org_id only the caller's organization.",
         "parameters": [
           {
             "in": "path",
@@ -11637,6 +12133,7 @@
           }
         ],
         "responses": {
+          "403": {"description": "The path names another user or organization than the caller, or a request outside local identity mode carries no identity headers"},
           "200": {
             "content": {
               "application/json": {
@@ -12241,7 +12738,7 @@
             "schema": {
               "type": "string"
             },
-            "description": "The organization. Defaults to Forge's local organization; a front end's X-Forge-Effective-Org wins, and naming another is refused."
+            "description": "The organization. It may name only the caller's (403 otherwise): Forge's local organization in local identity mode, else the front end's X-Forge-Effective-Org."
           },
           {
             "name": "app_id",
@@ -12295,7 +12792,7 @@
             "schema": {
               "type": "string"
             },
-            "description": "The organization. Defaults to Forge's local organization; a front end's X-Forge-Effective-Org wins, and naming another is refused."
+            "description": "The organization. It may name only the caller's (403 otherwise): Forge's local organization in local identity mode, else the front end's X-Forge-Effective-Org."
           }
         ],
         "requestBody": {
@@ -12357,7 +12854,7 @@
             "schema": {
               "type": "string"
             },
-            "description": "The organization. Defaults to Forge's local organization; a front end's X-Forge-Effective-Org wins, and naming another is refused."
+            "description": "The organization. It may name only the caller's (403 otherwise): Forge's local organization in local identity mode, else the front end's X-Forge-Effective-Org."
           },
           {
             "name": "app_id",
@@ -12407,11 +12904,218 @@
         }
       }
     },
+    "/api/me/permissions": {
+      "get": {
+        "operationId": "getMyPermissions",
+        "summary": "Get My Permissions",
+        "tags": [
+          "users"
+        ],
+        "description": "The organization permissions the caller holds that this Forge accepts now. Takes the identity rule: the caller and organization are the local ones in local identity mode, else those X-Forge-Effective-User and X-Forge-Effective-Org vouch for. The guild permissions are on GET /api/guilds/{guild_id}.",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PermissionsResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "403": {
+            "description": "Outside local identity mode, a request without the identity headers"
+          }
+        }
+      }
+    },
+    "/api/effect-agreements": {
+      "get": {
+        "operationId": "listEffectAgreements",
+        "summary": "List Effect Agreements",
+        "tags": [
+          "dependencies"
+        ],
+        "description": "A source's active agreements: the organization's, the caller's own, and can_manage. Takes the identity rule: the caller and organization are the local ones in local identity mode, else those X-Forge-Effective-User and X-Forge-Effective-Org vouch for.",
+        "parameters": [
+          {
+            "name": "source_kind",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "implementation",
+                "agent"
+              ]
+            }
+          },
+          {
+            "name": "source_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EffectAgreementsResponse"
+                }
+              }
+            },
+            "description": "The source's agreements"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "description": "The request names another user or organization, or, outside local identity mode, has no identity headers"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "description": "No source"
+          }
+        }
+      },
+      "post": {
+        "operationId": "recordEffectAgreement",
+        "summary": "Record Effect Agreement",
+        "tags": [
+          "dependencies"
+        ],
+        "description": "Records an agreement to an effect the source declares now. scope org needs an organization admin (the local user in local identity mode; otherwise X-Forge-Effective-Role: org_admin, honoured only with FORGE_TRUST_ROLE_HEADER=1). Recording an agreement that is already active returns it with 200; concurrent requests end with one row.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EffectAgreementRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EffectAgreement"
+                }
+              }
+            },
+            "description": "The agreement was already active"
+          },
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EffectAgreement"
+                }
+              }
+            },
+            "description": "Agreement recorded"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "description": "scope org without an organization admin, or the request names another user or organization"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "description": "Invalid request, or the source doesn't declare the effect with this declaration"
+          }
+        }
+      }
+    },
+    "/api/effect-agreements/{agreement_id}": {
+      "delete": {
+        "operationId": "withdrawEffectAgreement",
+        "summary": "Withdraw Effect Agreement",
+        "tags": [
+          "dependencies"
+        ],
+        "description": "Withdraws an agreement: an organization admin the organization's, any user their own. It applies at the next new launch; running agents continue.",
+        "parameters": [
+          {
+            "name": "agreement_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EffectAgreement"
+                }
+              }
+            },
+            "description": "The withdrawn agreement"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "description": "The organization's agreement, without an organization admin"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "description": "No active agreement of the caller's organization (or, for scope user, of the caller) with this id"
+          }
+        }
+      }
+    },
     "/catalog/dependency-bindings": {
       "get": {
         "operationId": "listDependencyBindings",
         "summary": "List Dependency Bindings",
-        "description": "The organization's bindings. Outside local identity mode (FORGE_IDENTITY_MODE other than local), a request without the X-Forge-Effective-Org header a front end sets is refused with 403; in local identity mode, as Studio runs Forge, such a request is trusted with the organization it names.",
+        "description": "The organization's bindings. Outside local identity mode (FORGE_IDENTITY_MODE other than local), a request without the X-Forge-Effective-Org header a front end sets is refused with 403; in local identity mode, as Studio runs Forge, every request is the local organization's, whatever headers it carries, and a request naming another organization is refused with 403.",
         "tags": [
           "dependencies"
         ],
@@ -13039,7 +13743,7 @@
       "get": {
         "operationId": "listDependencyImplementations",
         "summary": "List Dependency Implementations",
-        "description": "The built-in implementations and those the organization added. Outside local identity mode (FORGE_IDENTITY_MODE other than local), a request without the X-Forge-Effective-Org header a front end sets is refused with 403; in local identity mode, as Studio runs Forge, such a request is trusted with the organization it names.",
+        "description": "The built-in implementations and those the organization added. Outside local identity mode (FORGE_IDENTITY_MODE other than local), a request without the X-Forge-Effective-Org header a front end sets is refused with 403; in local identity mode, as Studio runs Forge, every request is the local organization's, whatever headers it carries, and a request naming another organization is refused with 403.",
         "tags": [
           "dependencies"
         ],

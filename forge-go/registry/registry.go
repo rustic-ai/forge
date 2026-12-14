@@ -53,6 +53,10 @@ type AgentRegistryEntry struct {
 	// Needs are the dependencies the class needs to start, with the type and
 	// every scope it uses each at. forge app pack writes them from the class.
 	Needs []Need `yaml:"needs,omitempty"`
+	// Effects are what the class does outside the chat window
+	// (effect-consent.md): read from its rustic_effects at pack. An override
+	// never changes them (EffectsFor).
+	Effects []Effect `yaml:"effects,omitempty"`
 
 	// SourceApp is the installed app that added this entry, or empty for the
 	// host registry file. It is not part of the YAML.
@@ -69,6 +73,18 @@ type AgentRegistryEntry struct {
 // RegistryConfig maps the root yaml structure
 type RegistryConfig struct {
 	Entries []AgentRegistryEntry `yaml:"entries"`
+}
+
+// hostConfig is the host registry file: the platform's entries and the
+// effects of known app-packaged classes (class_effects), which an app's
+// package can't carry.
+type hostConfig struct {
+	Entries []AgentRegistryEntry `yaml:"entries"`
+	// ClassEffects lists, by class, the effects of app-packaged classes whose
+	// installed packages predate rustic_effects (effect-consent.md, "Installed
+	// packages that predate rustic_effects"). An app's entry for the class
+	// that carries no effects gets these.
+	ClassEffects map[string][]Effect `yaml:"class_effects,omitempty"`
 }
 
 type injection struct {
@@ -94,12 +110,14 @@ type Registry struct {
 	versions map[string]map[string]AgentRegistryEntry
 	// global and apps hold Studio's overrides: for every app, and per
 	// organization and app (appOverrideKey).
-	global     map[string]AgentRegistryEntry
-	apps       map[string]map[string]AgentRegistryEntry
-	path       string
-	oauthMgr   *oauth.Manager
-	injections []injection
-	lastMiss   map[string]time.Time
+	global map[string]AgentRegistryEntry
+	apps   map[string]map[string]AgentRegistryEntry
+	// classEffects is the host file's class_effects.
+	classEffects map[string][]Effect
+	path         string
+	oauthMgr     *oauth.Manager
+	injections   []injection
+	lastMiss     map[string]time.Time
 	// files are the host and overrides files as last built from; a lookup
 	// rebuilds when either changed (checked at most once per
 	// staleCheckInterval), so an override saved by another process takes
@@ -214,7 +232,32 @@ func validateEntry(entry *AgentRegistryEntry, source string) error {
 			return fmt.Errorf("invalid registry entry %s in %s: %w", entry.ID, source, err)
 		}
 	}
+	if problems := ValidateEffects(entry.Effects); len(problems) > 0 {
+		return fmt.Errorf("invalid registry entry %s in %s: %s", entry.ID, source, strings.Join(problems, "; "))
+	}
 	return nil
+}
+
+// ParseHostFile strictly parses the host registry file: its entries, each
+// validated, and its class_effects.
+func ParseHostFile(data []byte, source string) ([]AgentRegistryEntry, map[string][]Effect, error) {
+	var config hostConfig
+	decoder := yaml.NewDecoder(bytes.NewReader(data))
+	decoder.KnownFields(true)
+	if err := decoder.Decode(&config); err != nil && err != io.EOF {
+		return nil, nil, fmt.Errorf("failed to parse registry YAML %s: %w", source, err)
+	}
+	for i := range config.Entries {
+		if err := validateEntry(&config.Entries[i], source); err != nil {
+			return nil, nil, err
+		}
+	}
+	for className, effects := range config.ClassEffects {
+		if problems := ValidateEffects(effects); len(problems) > 0 {
+			return nil, nil, fmt.Errorf("invalid class_effects for %s in %s: %s", className, source, strings.Join(problems, "; "))
+		}
+	}
+	return config.Entries, config.ClassEffects, nil
 }
 
 // OverridesEnv names the file holding Studio's agent overrides; the default
@@ -327,14 +370,15 @@ func Load(path string, oauthMgr *oauth.Manager) (*Registry, error) {
 }
 
 type builtRegistry struct {
-	host     map[string]AgentRegistryEntry
-	versions map[string]map[string]AgentRegistryEntry
-	global   map[string]AgentRegistryEntry
-	apps     map[string]map[string]AgentRegistryEntry
+	host         map[string]AgentRegistryEntry
+	versions     map[string]map[string]AgentRegistryEntry
+	global       map[string]AgentRegistryEntry
+	apps         map[string]map[string]AgentRegistryEntry
+	classEffects map[string][]Effect
 }
 
 func (r *Registry) set(b builtRegistry) {
-	r.host, r.versions, r.global, r.apps = b.host, b.versions, b.global, b.apps
+	r.host, r.versions, r.global, r.apps, r.classEffects = b.host, b.versions, b.global, b.apps, b.classEffects
 }
 
 // build reads the host file, the installed app layers and the overrides.
@@ -343,15 +387,16 @@ func (r *Registry) build() (builtRegistry, error) {
 	if err != nil {
 		return builtRegistry{}, fmt.Errorf("failed to read registry file %s: %w", r.path, err)
 	}
-	hostEntries, err := ParseEntries(data, r.path)
+	hostEntries, classEffects, err := ParseHostFile(data, r.path)
 	if err != nil {
 		return builtRegistry{}, err
 	}
 	b := builtRegistry{
-		host:     make(map[string]AgentRegistryEntry, len(hostEntries)),
-		versions: map[string]map[string]AgentRegistryEntry{},
-		global:   map[string]AgentRegistryEntry{},
-		apps:     map[string]map[string]AgentRegistryEntry{},
+		classEffects: classEffects,
+		host:         make(map[string]AgentRegistryEntry, len(hostEntries)),
+		versions:     map[string]map[string]AgentRegistryEntry{},
+		global:       map[string]AgentRegistryEntry{},
+		apps:         map[string]map[string]AgentRegistryEntry{},
 	}
 	if err := checkHostEntries(hostEntries, r.path); err != nil {
 		return builtRegistry{}, err

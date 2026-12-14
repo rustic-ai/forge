@@ -293,3 +293,52 @@ func TestResolverPackagesAreRefusedOnceNeedsAreRead(t *testing.T) {
 		t.Fatalf("problems after reading needs = %v %v", problems, err)
 	}
 }
+
+func TestWithIntrospectionCopiesRusticEffects(t *testing.T) {
+	pkg := introspectTestPackage(t, introspectRegistry,
+		map[string]interface{}{"name": "Reader", "class_name": "com.example.MemoryAgent"})
+	read := map[string]IntrospectedClass{"com.example.MemoryAgent": readClass(t, `{"entry": {}, "needs": {},
+		"effects": [
+			{"id": "opens-window", "where": "desktop", "when": {"headless": false}, "summary": "Opens a Chrome window on this computer."},
+			{"id": "browser-profile", "where": "desktop", "summary": "Keeps cookies here."},
+			{"id": "browser-profile", "where": "hosted", "summary": "Keeps cookies on the server."}
+		]}`)}
+	out, err := pkg.WithIntrospection(read, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries, err := out.RegistryEntries()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries[0].Effects) != 3 || entries[0].Effects[0].When["headless"] != false {
+		t.Fatalf("effects = %+v", entries[0].Effects)
+	}
+	// Using a field Forge 0.11.0 introduced raises the app's engines.forge.
+	if got := out.Manifest.Engines[EngineForge]; !strings.Contains(got, "0.11.0") {
+		t.Fatalf("engines.forge = %q", got)
+	}
+}
+
+func TestWithIntrospectionRefusesInvalidEffects(t *testing.T) {
+	pkg := introspectTestPackage(t, introspectRegistry,
+		map[string]interface{}{"name": "Reader", "class_name": "com.example.MemoryAgent"})
+	for body, want := range map[string]string{
+		`[{"id": "reads-files", "summary": "x"}]`:                                                "reads-files",
+		`[{"id": "browser-profile", "summary": "a"}, {"id": "browser-profile", "summary": "b"}]`: "more than once",
+		`[{"id": "opens-window"}]`:                                                               "summary is required",
+	} {
+		read := map[string]IntrospectedClass{"com.example.MemoryAgent": readClass(t, `{"entry": {}, "needs": {}, "effects": `+body+`}`)}
+		if _, err := pkg.WithIntrospection(read, nil, nil); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: %v", body, err)
+		}
+	}
+	// Hand-written effects that differ from the class's are refused.
+	differ := introspectTestPackage(t, introspectRegistry+"    effects:\n      - id: browser-profile\n        summary: Other.\n",
+		map[string]interface{}{"name": "Reader", "class_name": "com.example.MemoryAgent"})
+	read := map[string]IntrospectedClass{"com.example.MemoryAgent": readClass(t, `{"entry": {}, "needs": {},
+		"effects": [{"id": "browser-profile", "summary": "Keeps cookies here."}]}`)}
+	if _, err := differ.WithIntrospection(read, nil, nil); err == nil || !strings.Contains(err.Error(), "rustic_effects") {
+		t.Fatalf("differing effects: %v", err)
+	}
+}

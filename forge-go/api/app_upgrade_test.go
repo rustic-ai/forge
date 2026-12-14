@@ -376,8 +376,9 @@ func TestAppLaunchPinsGuildToItsVersion(t *testing.T) {
 	require.Equal(t, "Better answers", info.ReleaseNotes)
 	require.Nil(t, info.Pending)
 
-	other := decodeJSON[GuildAppResponse](t, env.call(t, http.MethodGet, "/api/guilds/pinned-guild/app?user_id=someone&org_id=org-1", nil))
-	require.False(t, other.CanUpdate)
+	// can_update is guild.update from the permissions table: in local identity
+	// mode every request is the local user's, who holds it for every chat.
+	// A participant's can_update is in permissions_test.go.
 
 	// Each version keeps its own catalog entry.
 	for version, name := range map[string]string{"0.1.0": "Agent 0.1.0", "0.2.0": "Agent 0.2.0"} {
@@ -923,4 +924,44 @@ func TestGuildUpgradeChecksTheCredentialsOfDefaultBindings(t *testing.T) {
 		}
 	}
 	require.True(t, found, "requirements = %+v", plan.Requirements)
+}
+
+func TestGuildUpgradeAddingAnEffectAsksForAgreement(t *testing.T) {
+	env := newUpgradeTestEnv(t)
+	v1 := env.install(t, buildUpgradeTestApp(t, "0.1.0", []string{"Assistant"}, "helper-1", ""))
+	model := env.launch(t, v1, "effect-guild")
+	// The new version needs search, which the organization's default binds
+	// to a browser search that keeps a profile.
+	deptest.Implementation(t, env.db, dependencies.Implementation{ID: testBrowserImpl, ClassName: testBrowserClass, ProvidedType: testSearchType,
+		DisplayName: "Browser search", PropertiesSchema: headlessSchema(true), Effects: testBrowserEffects})
+	deptest.Profile(t, env.db, "org-1", "browser", testBrowserImpl, nil, nil)
+	deptest.OrgDefault(t, env.db, "org-1", "search", testSearchType, "browser")
+	env.install(t, buildUpgradeTestAppNeeding(t, "0.2.0", []string{"Assistant"}, "helper-2", "", "[{key: search, type: "+testSearchType+", scopes: [agent]}]"))
+
+	plan := env.plan(t, model.ID)
+	require.Empty(t, plan.Errors)
+	require.False(t, plan.Ready)
+	var row *LaunchRequirement
+	for i := range plan.Requirements {
+		if plan.Requirements[i].Kind == requirementKindEffect {
+			row = &plan.Requirements[i]
+		}
+	}
+	require.NotNil(t, row, "requirements = %+v", plan.Requirements)
+	require.Equal(t, EffectNotAgreed, row.Reason)
+	require.NotNil(t, row.Action)
+	require.Equal(t, "allow_effect", row.Action.Kind, "the review offers Allow")
+
+	// Started without the agreement, the update is refused.
+	rr := env.call(t, http.MethodPost, "/api/guilds/"+model.ID+"/upgrade", StartUpgradeRequest{PlanID: plan.PlanID, Fingerprint: plan.Fingerprint, Apply: upgradeApplyNextRestart})
+	require.Equal(t, http.StatusPreconditionFailed, rr.Code, rr.Body.String())
+	require.Contains(t, rr.Body.String(), "keys, accounts or your agreement")
+
+	// Allowed, it starts.
+	_, _, err := env.db.RecordEffectAgreement(&store.DependencyEffectAgreement{OrgID: "org-1", Scope: store.EffectScopeUser, UserID: "user-1",
+		SourceKind: row.Effect.SourceKind, SourceID: row.Effect.SourceID, EffectID: row.Effect.ID, DeclarationSHA256: row.Effect.DeclarationSHA256, AgreedBy: "user-1"})
+	require.NoError(t, err)
+	plan = env.plan(t, model.ID)
+	require.True(t, plan.Ready, "%+v", plan.Requirements)
+	env.start(t, model.ID, plan, upgradeApplyNextRestart)
 }

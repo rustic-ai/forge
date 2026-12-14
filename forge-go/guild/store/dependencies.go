@@ -37,8 +37,16 @@ type DependencyImplementation struct {
 	Requirements RawJSON `gorm:"type:jsonb" json:"requirements,omitempty"`
 	Needs        RawJSON `gorm:"type:jsonb" json:"needs,omitempty"`
 	Presets      RawJSON `gorm:"type:jsonb" json:"presets,omitempty"`
-	Source       string  `json:"source"`
-	Signer       string  `json:"signer,omitempty"`
+	// Engines is the implementation's engines (engines.forge), when it has
+	// any: a Forge whose version it doesn't accept leaves the row out of its
+	// catalog.
+	Engines RawJSON `gorm:"type:jsonb" json:"engines,omitempty"`
+	// Effects are what the implementation's resolver does outside the chat
+	// window (effect-consent.md, "The declaration"). A version's stored
+	// effects never change: they are part of SameContent.
+	Effects RawJSON `gorm:"type:jsonb" json:"effects,omitempty"`
+	Source  string  `json:"source"`
+	Signer  string  `json:"signer,omitempty"`
 	// Publisher is who the store or Studio says published it.
 	Publisher string    `json:"publisher,omitempty"`
 	AddedAt   time.Time `json:"added_at"`
@@ -61,7 +69,8 @@ func (impl *DependencyImplementation) SameContent(other *DependencyImplementatio
 	}
 	for _, pair := range [][2]RawJSON{
 		{impl.PropertiesSchema, other.PropertiesSchema}, {impl.Requirements, other.Requirements},
-		{impl.Needs, other.Needs}, {impl.Presets, other.Presets},
+		{impl.Needs, other.Needs}, {impl.Presets, other.Presets}, {impl.Engines, other.Engines},
+		{impl.Effects, other.Effects},
 	} {
 		if !sameJSON(pair[0], pair[1]) {
 			return false

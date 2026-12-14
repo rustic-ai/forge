@@ -140,7 +140,7 @@ func (s *Server) startGuildUpgrade(r *http.Request, model *store.GuildModel, use
 	if len(plan.response.Errors) > 0 || plan.stored.Spec == nil {
 		return nil, upgradeErr(http.StatusUnprocessableEntity, "plan_not_ready", "the update can't be applied: %s", strings.Join(plan.response.Errors, " "))
 	}
-	// Check the plan's inputs again: the rows, and the keys and accounts.
+	// Check the plan's inputs again: the rows, and the keys, accounts and agreements.
 	record, _, err := resolveGuildApp(s.store, model)
 	if err != nil {
 		return nil, err
@@ -148,12 +148,12 @@ func (s *Server) startGuildUpgrade(r *http.Request, model *store.GuildModel, use
 	if record == nil || appRowsDigest(model, record) != plan.stored.RowsDigest {
 		return nil, upgradeErr(http.StatusConflict, "plan_changed", "the chat changed since the update was planned; review it again")
 	}
-	requirements, err := s.evaluateRequirements(plan.stored.requirementsSpec(), plan.stored.DependencyProfiles, model.OrganizationID)
+	requirements, err := s.evaluateRequirements(plan.stored.requirementsSpec(), plan.stored.DependencyProfiles, model.OrganizationID, storedEffectContext(model))
 	if err != nil {
 		return nil, err
 	}
 	if !requirements.Ready {
-		return nil, &upgradeError{status: http.StatusPreconditionFailed, code: "requirements_missing", detail: "the new version needs keys or accounts that aren't set"}
+		return nil, &upgradeError{status: http.StatusPreconditionFailed, code: "requirements_missing", detail: "the new version needs keys, accounts or your agreement that aren't set"}
 	}
 
 	// A waiting update is replaced by a new one.
@@ -376,12 +376,12 @@ func (s *Server) recheckUpgrade(ctx context.Context, upgrade *store.AppGuildUpgr
 	if record == nil || appRowsDigest(model, record) != plan.RowsDigest {
 		return "The chat changed since the update was planned."
 	}
-	requirements, err := s.evaluateRequirements(plan.requirementsSpec(), plan.DependencyProfiles, model.OrganizationID)
+	requirements, err := s.evaluateRequirements(plan.requirementsSpec(), plan.DependencyProfiles, model.OrganizationID, storedEffectContext(model))
 	if err != nil {
-		return "The new version's keys and accounts couldn't be checked: " + err.Error()
+		return "The new version's keys, accounts and agreements couldn't be checked: " + err.Error()
 	}
 	if !requirements.Ready {
-		return "The new version needs keys or accounts that aren't set any more."
+		return "The new version needs keys, accounts or your agreement that aren't set any more."
 	}
 	return ""
 }

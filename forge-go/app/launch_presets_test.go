@@ -57,29 +57,28 @@ func TestLaunchPresetTextLosesItsFinalNewline(t *testing.T) {
 
 func TestLaunchPresetsNeedAForgeThatServesThem(t *testing.T) {
 	cases := []struct{ author, want string }{
-		{"", ">=0.11.0"},
-		{">=0.5.0", ">=0.11.0"},
-		{">=0.5.0 <1.0.0", ">=0.11.0 <1.0.0"},
-		{">=0.12.0", ">=0.11.0 >=0.12.0"},
-		{"=0.9.0", ">=0.11.0"},
+		{"", ">=0.10.1"},
+		{">=0.5.0", ">=0.10.1"},
+		{">=0.5.0 <1.0.0", ">=0.10.1 <1.0.0"},
+		{">=0.12.0", ">=0.12.0"},
+		{"=0.9.0", ">=0.10.1"},
 	}
 	for _, tc := range cases {
 		manifest := presetManifest(preset("a"))
 		if tc.author != "" {
 			manifest.Engines = map[string]string{EngineForge: tc.author}
 		}
-		requireLaunchPresetsSupport(&manifest, "0.11.0")
+		if err := raiseForgeFloor(&manifest, nil); err != nil {
+			t.Fatal(err)
+		}
 		if got := manifest.Engines[EngineForge]; got != tc.want {
 			t.Errorf("author %q: engines.forge = %q, want %q", tc.author, got, tc.want)
 		}
 	}
-	manifest := presetManifest(preset("a"))
-	requireLaunchPresetsSupport(&manifest, "dev")
-	if len(manifest.Engines) != 0 {
-		t.Fatalf("a development build added %v", manifest.Engines)
+	manifest := Manifest{}
+	if err := raiseForgeFloor(&manifest, nil); err != nil {
+		t.Fatal(err)
 	}
-	manifest = Manifest{}
-	requireLaunchPresetsSupport(&manifest, "0.11.0")
 	if len(manifest.Engines) != 0 {
 		t.Fatalf("a package without presets got %v", manifest.Engines)
 	}

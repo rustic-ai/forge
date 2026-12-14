@@ -143,7 +143,7 @@ func TestPreflight_ModelsToAddLaterNeedTheirKeys(t *testing.T) {
 		}},
 	}
 
-	blocked, err := f.srv.evaluateRequirements(spec, nil, "org-1")
+	blocked, err := f.srv.evaluateRequirements(spec, nil, "org-1", effectContext{})
 	require.NoError(t, err)
 	assert.False(t, blocked.Ready)
 	require.Len(t, blocked.Requirements, 2)
@@ -160,13 +160,13 @@ func TestPreflight_ModelsToAddLaterNeedTheirKeys(t *testing.T) {
 	assert.NotContains(t, string(encoded), "agent_id", "no agent uses a model added later yet")
 
 	require.NoError(t, f.secrets.Save("org-1", "CLOUD_API_KEY", "k"))
-	ready, err := f.srv.evaluateRequirements(spec, nil, "org-1")
+	ready, err := f.srv.evaluateRequirements(spec, nil, "org-1", effectContext{})
 	require.NoError(t, err)
 	assert.True(t, ready.Ready)
 
 	require.True(t, f.secrets.Delete("org-1", "CLOUD_API_KEY"))
 	spec.Properties["dependency_selections"] = map[string]interface{}{"later_models": catalogOf("local")}
-	unticked, err := f.srv.evaluateRequirements(spec, nil, "org-1")
+	unticked, err := f.srv.evaluateRequirements(spec, nil, "org-1", effectContext{})
 	require.NoError(t, err)
 	assert.True(t, unticked.Ready, "a model that isn't offered needs no key")
 }

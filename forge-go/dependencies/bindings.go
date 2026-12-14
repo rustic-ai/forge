@@ -75,6 +75,16 @@ type Catalog struct {
 	Profiles map[string]*Profile
 	Problems map[string]string
 	Bindings []store.DependencyBinding
+	// Implementations holds every implementation version the organization
+	// sees that this Forge can read (its engines met), by implementationKey.
+	Implementations map[string]*Implementation
+	// Unreadable maps an implementation id with a stored row that can't be
+	// decoded to why. Effects fail closed on it (effect-consent.md, "An
+	// unreadable row fails closed").
+	Unreadable map[string]string
+	// classIDs maps a resolver class, normalized (NormalizeResolverClass),
+	// to the implementation ids that have it, readable or not.
+	classIDs map[string][]string
 }
 
 // LoadCatalog reads an organization's profiles, with their implementations,
@@ -84,11 +94,21 @@ func LoadCatalog(db store.DependencyStore, orgID string) (*Catalog, error) {
 	if err != nil {
 		return nil, err
 	}
-	impls, err := loadImplementations(db, orgID)
+	impls, unreadable, err := loadImplementations(db, orgID)
 	if err != nil {
 		return nil, err
 	}
-	catalog := &Catalog{OrgID: orgID, Profiles: map[string]*Profile{}, Problems: map[string]string{}}
+	catalog := &Catalog{
+		OrgID: orgID, Profiles: map[string]*Profile{}, Problems: map[string]string{},
+		Implementations: impls, Unreadable: map[string]string{}, classIDs: map[string][]string{},
+	}
+	for _, impl := range impls {
+		catalog.addClass(impl.ClassName, impl.ID)
+	}
+	for _, row := range unreadable {
+		catalog.Unreadable[row.id] = row.reason
+		catalog.addClass(row.className, row.id)
+	}
 	for i := range rows {
 		profile, err := profileWith(&rows[i], impls[implementationKey(rows[i].ImplementationID, rows[i].ImplementationVersion)])
 		if err != nil {
@@ -122,20 +142,34 @@ func LoadProfile(db store.DependencyStore, orgID, id string) (*Profile, error) {
 	return profileWith(row, impl)
 }
 
+// unreadableRow is a stored implementation row that can't be decoded.
+type unreadableRow struct {
+	id, className, reason string
+}
+
 // loadImplementations reads every implementation an organization sees, by
-// implementationKey. One that can't be decoded is left out.
-func loadImplementations(db store.DependencyStore, orgID string) (map[string]*Implementation, error) {
+// implementationKey. One that can't be decoded is left out and returned in
+// unreadable.
+func loadImplementations(db store.DependencyStore, orgID string) (map[string]*Implementation, []unreadableRow, error) {
 	rows, err := db.ListOrgDependencyImplementations(orgID, "")
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	out := make(map[string]*Implementation, len(rows))
+	var unreadable []unreadableRow
 	for i := range rows {
-		if impl, err := FromRecord(&rows[i]); err == nil {
+		impl, err := FromRecord(&rows[i])
+		if err != nil {
+			unreadable = append(unreadable, unreadableRow{id: rows[i].ID, className: rows[i].ClassName, reason: err.Error()})
+			continue
+		}
+		// A version whose engines this Forge doesn't meet is left out
+		// (compatibility-policy.md, catalog filtering).
+		if impl.ForgeAccepts() {
 			out[implementationKey(impl.ID, impl.Version)] = impl
 		}
 	}
-	return out, nil
+	return out, unreadable, nil
 }
 
 func implementationKey(id, version string) string { return id + "@" + version }

@@ -178,7 +178,7 @@ func replyUpgradeError(w http.ResponseWriter, err error) {
 // loadGuildForUpdate loads a guild and checks that the caller may update it:
 // like deleting it, only its creator in its organization may.
 func (s *Server) loadGuildForUpdate(guildID, userID, orgID string, mustBeCreator bool) (*store.GuildModel, error) {
-	if mustBeCreator && envString("FORGE_IDENTITY_MODE", "local") != "local" {
+	if mustBeCreator && !appUpgradesAvailable() {
 		return nil, upgradeErr(http.StatusNotImplemented, "hosted_auth_required", "chat updates require hosted token validation")
 	}
 	if strings.TrimSpace(userID) == "" || strings.TrimSpace(orgID) == "" {
@@ -477,7 +477,7 @@ func (s *Server) planGuildUpgrade(r *http.Request, model *store.GuildModel, user
 		resp.Warnings = append(resp.Warnings, "Agents whose software changes keep their memory; they must read what the old version stored.")
 	}
 
-	requirements, err := s.evaluateRequirements(launchSpec, launch.DependencyProfiles, model.OrganizationID)
+	requirements, err := s.evaluateRequirements(launchSpec, launch.DependencyProfiles, model.OrganizationID, storedEffectContext(model))
 	if err != nil {
 		return nil, err
 	}
