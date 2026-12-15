@@ -9,7 +9,7 @@ This page is a map of that surface — what each route family is for, who calls 
 | Prefix | Audience | Purpose |
 |---|---|---|
 | `/api/*`, `/catalog/*`, `/addons/*` | External clients, dashboards, automation | The public OpenAPI/contract surface — guild lifecycle, guild/agent files, agent registry, blueprint catalog, boards |
-| `/rustic/*` | Local Rustic UI | Compatibility surface — the whole contract surface re-mounted under `/rustic`, plus WebSocket bootstrap + proxy-compat gateway, model-fit, observability, OAuth, and file URLs rewritten for the UI |
+| `/rustic/*` | Local Rustic UI | Compatibility surface — the whole contract surface re-mounted under `/rustic`, plus WebSocket bootstrap + proxy-compat gateway, observability, OAuth, and file URLs rewritten for the UI |
 | `/manager/*` | Forge-python `GuildManagerAgent` | Metastore round-trips (guild/agent ensure, status, routing, heartbeat) used by the Python manager during bootstrap; optionally token-guarded |
 | `/nodes/*` | Worker nodes (`forge client`) | Registration, heartbeat, deregistration, listing — feeds the `NodeRegistry` and `Scheduler` |
 | `/ws/*` | External clients | Canonical WebSocket upgrade for usercomms/syscomms |
@@ -91,7 +91,7 @@ The `/rustic/*` prefix serves the local Rustic UI. The entire public contract su
 - `GET /rustic/guilds/{guild_id}/ws?user=<name>` — bootstraps a short-lived (30-minute) `wsBootstrapSession`, returning `{wsId}`.
 - `GET /rustic/ws/{ws_id}/usercomms` and `GET /rustic/ws/{ws_id}/syscomms` — proxy-compat WebSocket upgrades keyed to that session, using the proxy-compat handlers (renamed fields, rewritten file URLs, format-specific transforms).
 - `GET`/`POST /rustic/api/guilds/{guild}/files/...` — guild file routes whose response URLs are rewritten (via `gateway.ProxyRewriteGuildFileURL` / `ProxyBaseOrigin`) into `/rustic`-prefixed, origin-qualified links for the UI.
-- `GET /rustic/modelfit/*`, `GET /rustic/observe/...`, `GET /rustic/dependencies`, and the OAuth routes (see below) are all UI-only additions mounted under this prefix.
+- `GET /rustic/observe/...`, `GET /rustic/dependencies`, and the OAuth routes (see below) are all UI-only additions mounted under this prefix.
 
 ## Canonical WebSocket routes
 
@@ -127,11 +127,10 @@ Both kinds are guild-scoped: a socket opened against guild `g1` only ever sees m
 !!! note "Optional manager token"
     When `FORGE_MANAGER_API_TOKEN` is set, every `/manager/*` handler requires it — supplied as the `X-Forge-Manager-Token` header or as a `Bearer` token — and returns `401` otherwise. If the variable is unset, the routes are unauthenticated. The base URL the Python side uses is `FORGE_MANAGER_API_BASE_URL` (default derived from the bind address), configured via `--manager-api-base-url` and injected into each spawned agent's `AgentSpec.Properties.manager_api_base_url`.
 
-## Model-fit and OAuth surfaces
+## OAuth surface
 
-Two feature areas mount their own routes on this same server; each has a dedicated page:
+OAuth mounts its own routes on this same server:
 
-- **Model-fit** — `GET /rustic/modelfit/local-models` (ranked local model recommendations; query params `use_case`, `limit`, `runnable_only`) and `GET /rustic/modelfit/capabilities` (full `SystemProfile` hardware/runtime detection). See [Model fit](model-fit/).
 - **OAuth** — mounted under the `/rustic` prefix (and only when providers are configured): `GET /rustic/oauth/organizations/{org_id}/providers`, `POST .../providers/{provider_id}/authorize`, `GET .../providers/{provider_id}/callback`, `GET .../providers/{provider_id}/status`, `DELETE .../providers/{provider_id}`. See [Secrets and OAuth](secrets-oauth/).
 
 ## Health and readiness
@@ -154,12 +153,11 @@ curl -sS http://127.0.0.1:19091/readyz
 
 ## Where routes are registered
 
-All of these routes are wired onto a single Gin router in `api/server.go`'s `buildRouter`. The generated OpenAPI/contract routes are registered from `api/contract/gen.go` and dispatched through `api/contract_server.go`; the Rustic-compat additions come from `api/local_ui_api.go`, the manager metastore routes from `api/manager.go`, node registry handlers from `api/nodes.go`, and the model-fit, observability, and OAuth routes from `api/modelfit.go`, `api/observe.go`, and `api/oauth.go`. If you're adding a new route family, `buildRouter` is the layer to extend — each subsystem owns its handlers but they share this one HTTP entry point.
+All of these routes are wired onto a single Gin router in `api/server.go`'s `buildRouter`. The generated OpenAPI/contract routes are registered from `api/contract/gen.go` and dispatched through `api/contract_server.go`; the Rustic-compat additions come from `api/local_ui_api.go`, the manager metastore routes from `api/manager.go`, node registry handlers from `api/nodes.go`, and the observability and OAuth routes from `api/observe.go` and `api/oauth.go`. If you're adding a new route family, `buildRouter` is the layer to extend — each subsystem owns its handlers but they share this one HTTP entry point.
 
 ## Related pages
 
 - [Guilds](guilds/) — the lifecycle behind `/api/guilds*` and `/manager/guilds/ensure`
 - [Distributed scheduling](distributed-scheduling/) — what `/nodes/*` feeds into
 - [Real-time gateway](gateway-websockets/) — usercomms/syscomms wire formats, topics, and proxy shaping
-- [Model fit](model-fit/) — `/rustic/modelfit/*` in depth
 - [Secrets and OAuth](secrets-oauth/) — `/oauth/*` in depth

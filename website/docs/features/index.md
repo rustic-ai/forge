@@ -16,15 +16,13 @@ Forge is a control plane and runtime for running guilds — persisted, multi-age
 
 **Gateway** is the WebSocket edge: `usercomms` and `syscomms` handlers bridge browser/CLI clients to guild topics, wrapping inbound JSON into canonical `protocol.Message` envelopes and subscribing sockets to `user_notifications:<id>` or to `user_system_notification:<id>` / `guild_status_topic` / `infra_events_topic`. A proxy-compatible wire shape (`WireShapeProxyCompat`) serves the legacy local Rustic UI over the same handlers.
 
-**Model-fit** answers "which local LLM can this machine actually run": it profiles hardware (RAM, CPU, GPUs), probes the local `llama-server` binary for real runtime-usable accelerators, and scores curated catalog models by memory fit and quality, exposed over `GET /rustic/modelfit/local-models` and `GET /rustic/modelfit/capabilities`.
-
 **Secrets and OAuth** resolve agent credentials through a chained `secrets.SecretProvider` (env, dotenv, file, optionally OS keychain) and a PKCE-based `oauth.Manager` that runs Authorization Code flows and refreshes tokens, all reachable centrally from `helper/envvars.BuildAgentEnv` and injected into the agent process environment by label.
 
 **Telemetry** is OpenTelemetry-first: a global `MeterProvider` backs ~25 `forge_*` metrics scraped as Prometheus text at `/metrics`, and traces/metrics can additionally export to a bundled desktop sqlite-otel sidecar or an external OTLP/HTTP endpoint via `--otel-mode`.
 
 **Storage** spans the Forge-home path convention (`forgepath`), the GORM-backed metastore in `guild/store` (SQLite by default, Postgres for shared deployments), and the `filesystem` blob store (local disk, S3, or GCS via `gocloud.dev/blob`) that holds guild- and agent-scoped uploaded files.
 
-**The HTTP API** is the surface everything above is reachable through: guild CRUD and file routes under `/api/guilds/...`, node registration/heartbeat under `/nodes/...`, OAuth flows under `/oauth/organizations/...`, model-fit under `/rustic/modelfit/...`, and Rustic-compatible routes under `/rustic/*`.
+**The HTTP API** is the surface everything above is reachable through: guild CRUD and file routes under `/api/guilds/...`, node registration/heartbeat under `/nodes/...`, OAuth flows under `/oauth/organizations/...`, and Rustic-compatible routes under `/rustic/*`.
 
 ## How the capabilities compose: the launch pipeline
 
@@ -66,7 +64,6 @@ Forge splits cleanly along the `server`/`client` boundary (both of which can run
 | Supervision/recovery | Detects lost nodes, re-places their launches | Runs `ProcessSupervisor` (docker/bwrap), local crash backoff, fences when cut off, sweeps orphans at start |
 | Messaging | Hosts/points at the broker (embedded or external) | Publishes/subscribes through the same broker |
 | Gateway | WebSocket upgrade, topic subscription, HTTP routes | — |
-| Model-fit | Serves `/rustic/modelfit/*` | Runs the actual `llama-server` probe locally |
 | Secrets/OAuth | OAuth flows, token store, provider config | Receives resolved secrets as env vars at agent launch |
 | Telemetry | `/metrics`, trace/metric export config | Its own `--client-metrics-addr` `/metrics`, `/healthz`, `/readyz` |
 | Storage | Metastore (GORM), central file storage | — (reads files via the control plane's API) |
@@ -82,7 +79,6 @@ Forge splits cleanly along the `server`/`client` boundary (both of which can run
 - [Supervision & Recovery](../internals/supervisors/) — process supervisors, crash backoff, guarded `AgentStatusStore` writes and generations.
 - [Messaging](../internals/messaging-backends/) — the `Backend` interface, Redis vs NATS semantics, the ZMQ bridge to Python agents.
 - [Gateway](gateway-websockets/) — WebSocket routes, canonical vs proxy-compat wire shapes, topic subscriptions.
-- [Model Fit](model-fit/) — hardware detection, runtime capability probing, the local model catalog.
 - [Secrets & OAuth](secrets-oauth/) — the secret provider chain, PKCE flows, keychain-backed token storage.
 - [Telemetry](telemetry/) — OTel metrics/traces, Prometheus scraping, the desktop sqlite-otel sidecar.
 - [Storage](storage/) — Forge-home path resolution, the GORM metastore, the blob-backed file store.

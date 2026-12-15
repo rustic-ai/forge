@@ -22,7 +22,6 @@ nav:
       - Supervision & Recovery: features/supervision-recovery.md
       - Messaging Bus: features/messaging.md
       - Gateway & WebSockets: features/gateway-websockets.md
-      - Model Fit: features/model-fit.md
       - Secrets & OAuth: features/secrets-oauth.md
       - Telemetry & Observability: features/telemetry.md
       - Storage & Files: features/storage.md
@@ -41,7 +40,6 @@ nav:
       - Rustic UI with External Forge: guides/rustic-ui-external-forge.md
       - Securing Secrets & OAuth: guides/securing-secrets.md
       - Observability: guides/observability.md
-      - Model Fit for Local LLMs: guides/model-fit.md
   - Use Cases:
       - Local Desktop Runtime: use-cases/local-desktop.md
       - Distributed Cluster: use-cases/distributed-cluster.md

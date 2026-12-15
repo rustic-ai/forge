@@ -133,19 +133,13 @@ Terms are grouped by area. Within each group they're alphabetical.
 **filesystem scope / GUILD_GLOBAL**
 : The `filesystem` package's blob store (`gocloud.dev/blob`-backed, supporting local disk, S3, GCS) scopes every stored file to a `Scope{Protocol, BucketURL, ObjectPath, LocalRoot}`, where `ObjectPath = path.Join(orgID, guildID, agentID)`. When a file belongs to the guild as a whole rather than a specific agent, `agentID` is replaced with the sentinel constant `filesystem.GuildGlobalScope = "GUILD_GLOBAL"`. Files live under `--data-dir` (default `<forge-home>/data`) + `workspaces/`, exported as `FORGE_FILESYSTEM_GLOBAL_ROOT`.
 
-## Security & model-fit
+## Security
 
 **SecretProvider**
 : The single-method interface (`secrets.SecretProvider`, `Resolve(ctx, key string) (string, error)`) implemented by every secret backend: `EnvSecretProvider`, `DotEnvSecretProvider` (`~/.forge/secrets/.env`), `FileSecretProvider` (`~/.forge/secrets/<key>`), and the OS-keychain-backed `keychain.SecretProvider`. `secrets.DefaultProvider()` chains them per `FORGE_SECRET_PROVIDERS` (default `"env,dotenv,file"`); the chain returns the first success or `secrets.ErrSecretNotFound`.
 
 **OAuth StoreKey**
 : The convention that ties the OAuth token store, the keychain provider, and secret resolution together: `oauth.StoreKey(orgID, providerID) = "oauth:" + orgID + "|" + providerID`. An `OAuthNeed` on a registry entry resolves via this key through the secret chain; if the chain includes the `keychain` provider, it delegates to `oauth.Manager.GetAccessToken` for a live, auto-refreshed access token rather than a static secret.
-
-**SystemProfile**
-: The model-fit subsystem's (`modelfit` package) merged view of the host machine: RAM, CPU cores, GPU count/VRAM, selected `Backend`, `RuntimeUsableAcceleration`, `Confidence`, and `ReasonCodes`. It combines static hardware detection (`HardwareProfile`) with a live probe of the local `llama-server` binary (`RuntimeCapabilityProfile`) — distinguishing "a GPU exists" from "the runtime can actually offload to it." Exposed via `GET /rustic/modelfit/capabilities`.
-
-**FitLevel / FitResult**
-: `FitLevel` is one of `perfect` / `good` / `marginal` / `too_tight`, decided purely by memory-utilization percentage (`classify()`: ≤70% perfect, ≤85% good, ≤100% marginal, else too_tight). `FitResult` is the deterministic evaluation of one curated local model against one `SystemProfile` — `fit_level`, `runnable`, `estimated_memory_bytes`, `utilization_pct`, `score`, `selected_backend`, `confidence`, `explanations`. Ranked recommendations are served from `GET /rustic/modelfit/local-models` (query params `use_case`, `limit`, `runnable_only`).
 
 ## See also
 

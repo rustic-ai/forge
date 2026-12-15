@@ -7,10 +7,6 @@ import (
 )
 
 const (
-	LocalModelCatalogFile        = "local-model-catalog.yaml"
-	LocalModelCatalogEnv         = "FORGE_LOCAL_MODEL_CATALOG"
-	DefaultLocalModelCatalogPath = "conf/" + LocalModelCatalogFile
-
 	OAuthProvidersConfigFile        = "oauth-providers.yaml"
 	OAuthProvidersConfigEnv         = "FORGE_OAUTH_PROVIDERS_CONFIG"
 	DefaultOAuthProvidersConfigPath = "conf/" + OAuthProvidersConfigFile
@@ -18,13 +14,6 @@ const (
 	KeychainServiceEnv     = "FORGE_KEYCHAIN_SERVICE"
 	DefaultKeychainService = "forge"
 )
-
-func LocalModelCatalogPath() string {
-	if p := os.Getenv(LocalModelCatalogEnv); p != "" {
-		return p
-	}
-	return DefaultLocalModelCatalogPath
-}
 
 // KeychainService returns the service name used for OS keychain storage.
 // Resolution order: FORGE_KEYCHAIN_SERVICE env var → "forge".

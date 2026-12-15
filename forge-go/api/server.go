@@ -21,7 +21,6 @@ import (
 	"github.com/rustic-ai/forge/forge-go/launchevents"
 	"github.com/rustic-ai/forge/forge-go/logstore"
 	"github.com/rustic-ai/forge/forge-go/messaging"
-	"github.com/rustic-ai/forge/forge-go/modelfit"
 	"github.com/rustic-ai/forge/forge-go/oauth"
 	"github.com/rustic-ai/forge/forge-go/protocol"
 	"github.com/rustic-ai/forge/forge-go/registry"
@@ -49,7 +48,6 @@ type Server struct {
 	fileStore          *filesystem.LocalFileStore
 	localUI            *localUIState
 	observeService     *observeService
-	modelFit           *modelFitService
 	oauthManager       *oauth.Manager
 	oauthTokens        *oauth.CachedTokenStore
 	oauthClients       *oauth.CachedClientCredentialsStore
@@ -248,17 +246,6 @@ func (s *Server) WithObservability(mode, sqliteDBPath string) *Server {
 	return s
 }
 
-func (s *Server) WithModelFit(catalogPath string, profiler modelfit.Profiler) *Server {
-	if profiler == nil {
-		profiler = modelfit.DefaultProfiler{}
-	}
-	if strings.TrimSpace(catalogPath) == "" {
-		catalogPath = forgepath.LocalModelCatalogPath()
-	}
-	s.modelFit = newModelFitService(catalogPath, profiler)
-	return s
-}
-
 func (s *Server) Start(ctx context.Context) error {
 	if err := s.ValidateConfiguration(); err != nil {
 		return err
@@ -351,8 +338,6 @@ func (s *Server) buildRouter() *gin.Engine {
 	}
 	if enableUI {
 		s.registerRusticUIRoutes(router, gemGen)
-		router.GET("/rustic/modelfit/local-models", wrapHTTP(s.handleListLocalModelFits()))
-		router.GET("/rustic/modelfit/capabilities", wrapHTTP(s.handleGetModelFitCapabilities()))
 		router.GET("/rustic/observe/guilds/:guild_id/messages/:msg_id/spans", wrapHTTPWithPathValues(s.guildRoute(PermissionGuildOpen, "guild_id", s.handleObserveMessageSpans()), "guild_id", "msg_id"))
 		router.GET("/rustic/catalog/blueprints/:blueprint_id/dependencies", wrapHTTPWithPathValues(handleGetBlueprintDependencies(s.store), "blueprint_id"))
 		router.GET("/rustic/dependencies", wrapHTTP(handleListConfiguredDependencies(s.store, s.dependencyOrgID)))

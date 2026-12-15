@@ -530,7 +530,6 @@ func StartServer(ctx context.Context, cfg *ServerConfig) error {
 		WithDataDir(fsRoot).
 		WithMaxFileUploadBytes(maxFileUploadBytes).
 		WithObservability(cfg.TelemetryMode, cfg.TelemetrySQLiteDBPath).
-		WithModelFit("", nil).
 		WithLaunchPreparationControl(controlPlane).
 		WithLeadership(serverLeadership{elector: leading, db: db}).
 		WithLeaderDecisions(reconciler).

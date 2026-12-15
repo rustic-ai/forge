@@ -46,7 +46,6 @@ Beyond the home directory itself, `forgepath` exposes helpers for the default lo
 | Function | Default value |
 |---|---|
 | `DependencyConfigPath()` | `conf/agent-dependencies.yaml` (relative to CWD, overridable via `FORGE_DEPENDENCY_CONFIG`) |
-| `LocalModelCatalogPath()` | `conf/local-model-catalog.yaml` (overridable via `FORGE_LOCAL_MODEL_CATALOG`) |
 | `OAuthProvidersConfigPath()` | `conf/oauth-providers.yaml` (overridable via `FORGE_OAUTH_PROVIDERS_CONFIG`) |
 | `KeychainService()` | `forge` (overridable via `FORGE_KEYCHAIN_SERVICE`) |
 
@@ -71,10 +70,6 @@ An endpoint inside a dependency profile is used by the spawned agent process.
 It must be reachable from the agent worker's network namespace; `localhost`
 does not automatically refer to the Forge control plane. See
 [Rustic UI with External Forge](../guides/rustic-ui-external-forge.md).
-
-### `local-model-catalog.yaml`
-
-Describes locally runnable model entries used by the model-fit/local-model subsystem (which local LLM binaries and weights are available, and what hardware they need). Loaded from `FORGE_LOCAL_MODEL_CATALOG` (default `conf/local-model-catalog.yaml`).
 
 ### `oauth-providers.yaml`
 
@@ -183,14 +178,6 @@ See [Messaging](../concepts/messaging-protocol/) for how these map onto Redis/NA
 | `FORGE_QUOTA_MODE` | — | Quota enforcement mode. |
 
 Full detail on the secret chain, OAuth PKCE flow, and keychain bridging is in [Secrets & OAuth](../features/secrets-oauth/).
-
-### Model-fit / local models
-
-| Variable | Default | Purpose |
-|---|---|---|
-| `FORGE_LOCAL_MODEL_CATALOG` | `conf/local-model-catalog.yaml` | Path to the local model catalog YAML. |
-| `FORGE_MODELFIT_LLAMA_BINARY` | — | Path to a `llama.cpp`-compatible binary used for local model-fit runtime detection. |
-| `FORGE_MODELFIT_RUNTIME_CACHE` | — | Cache directory for model-fit runtime capability detection results. |
 
 ### Identity, quota & manager
 

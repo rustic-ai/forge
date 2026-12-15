@@ -500,31 +500,6 @@ Guild, file, and node routes are part of a larger contract-first surface generat
 !!! note "The `/rustic` re-mount"
     When the UI API is enabled, this **entire** contract surface is registered a second time under a `/rustic` base URL (e.g. `/rustic/api/guilds`, `/rustic/catalog/blueprints/`). Guild file listing/upload and historical-message routes additionally rewrite response URLs into `/rustic`-prefixed, origin-qualified links for the local UI. In local identity/quota mode the public surface also serves stub routes under `/api/users`, `/api/organizations`, `/api/roles`, and `/api/quotas`.
 
-## Model-fit routes
-
-The model-fit service profiles host hardware and probes the local `llama-server` runtime to rank Forge's curated local model catalog for a given machine, so the Rustic launch UI can preselect an `llm` dependency binding.
-
-| Method | Path | Purpose |
-|---|---|---|
-| GET | `/rustic/modelfit/local-models` | ranked `FitResult` list |
-| GET | `/rustic/modelfit/capabilities` | full `SystemProfile` (hardware + runtime detection) |
-
-`GET /rustic/modelfit/local-models` accepts:
-
-- `use_case` — filter by a catalog `use_case_tag` (e.g. `chat`, `coding`)
-- `limit` — integer cap on results; a non-integer value returns `400 invalid limit`
-- `runnable_only` — truthy values `1`/`true`/`yes`/`y`/`on` restrict to models whose `fit_level != too_tight`
-
-```bash
-curl 'http://localhost:PORT/rustic/modelfit/local-models?use_case=coding&runnable_only=true&limit=3'
-```
-
-Each `FitResult` includes `dependency_key`, `display_name`, `model_name`, `fit_level` (`perfect`/`good`/`marginal`/`too_tight`), `runnable`, `score`, `utilization_pct`, `available_memory_bytes`, `estimated_tokens_per_second`, `use_case_tags`, and ordered `explanations` strings.
-
-`GET /rustic/modelfit/capabilities` returns the merged `SystemProfile`: total/available RAM, CPU info, GPU devices, `SelectedBackend`, `RuntimeUsableAcceleration`, `Confidence` (`unknown` < `heuristic` < `strong` < `probe`), and machine-readable `ReasonCodes` such as `nvidia_present_but_runtime_cpu_only` or `runtime_binary_missing`.
-
-Model-fit only **informs** — it never mutates an `AgentSpec`. Nothing here writes to the guild store.
-
 ## OAuth routes
 
 OAuth routes drive the Authorization Code + PKCE flow the `oauth.Manager` runs on behalf of an organization, and back the `oauth:orgID|providerID` keys that `helper/envvars.BuildAgentEnv` resolves into agent env vars at launch. They mount under the `/rustic` prefix, and only when the UI API is enabled and at least one provider is configured.
