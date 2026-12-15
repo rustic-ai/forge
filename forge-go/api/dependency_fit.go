@@ -317,10 +317,16 @@ func (s *Server) newlyUnbound(before, after *dependencies.Catalog, appID string,
 			slog.Warn("binding check skipped an installed app", "app", install.Install.AppID, "version", install.Install.Version, "error", err)
 			continue
 		}
+		// A plan that fails to resolve before the change (a cycle) leaves
+		// both maps empty: that app was broken already.
 		unboundBefore := map[string]bool{}
+		boundBefore := map[string]bool{}
 		if plan, err := dependencies.Resolve(before, input); err == nil {
 			for _, need := range plan.Unbound {
-				unboundBefore[need.Need.Key+"\x00"+need.Need.Type] = true
+				unboundBefore[needKey(need.Need)] = true
+			}
+			for _, need := range plan.Bound {
+				boundBefore[needKey(need.Need)] = true
 			}
 		}
 		plan, err := dependencies.Resolve(after, input)
@@ -328,10 +334,22 @@ func (s *Server) newlyUnbound(before, after *dependencies.Catalog, appID string,
 			problems = append(problems, fmt.Sprintf("%s: %v", label, err))
 			continue
 		}
+		// The needs each profile serves after the change, to tell a need a
+		// newly bound key brings in from one a rebinding breaks.
+		served := map[string][]string{}
+		for _, need := range plan.Bound {
+			served[need.ProfileID] = append(served[need.ProfileID], needKey(need.Need))
+		}
 		for _, need := range plan.Unbound {
 			// A need left with no fitting version is the fit check's to
 			// refuse, with its text.
-			if need.NoFittingVersion != nil || (keep != nil && !keep(need)) || unboundBefore[need.Need.Key+"\x00"+need.Need.Type] {
+			if need.NoFittingVersion != nil || (keep != nil && !keep(need)) || unboundBefore[needKey(need.Need)] {
+				continue
+			}
+			// A need only resolvers this change brings in have is new, not
+			// newly unbound: binding a router whose resolver needs a model
+			// asks for the model next, and breaks nothing that worked.
+			if introducedBy(need, served, boundBefore) {
 				continue
 			}
 			problem := fmt.Sprintf("%s: %s (%s), needed by %s, has no binding", label, need.Need.Key, need.Need.Type, strings.Join(need.AgentNames, ", "))
@@ -342,6 +360,33 @@ func (s *Server) newlyUnbound(before, after *dependencies.Catalog, appID string,
 		}
 	}
 	return problems, nil
+}
+
+// introducedBy reports whether a need comes only from the resolvers of
+// profiles bound under keys no binding served before the change: a first
+// binding of a key, not a rebinding of one that worked, whose new resolver
+// needs what the old one didn't. An agent's own need has no Via.
+func introducedBy(need dependencies.UnboundNeed, served map[string][]string, boundBefore map[string]bool) bool {
+	if len(need.Via) == 0 {
+		return false
+	}
+	for _, profileID := range need.Via {
+		keys := served[profileID]
+		if len(keys) == 0 {
+			return false
+		}
+		for _, key := range keys {
+			if boundBefore[key] {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// needKey identifies a need by key and type.
+func needKey(need registry.Need) string {
+	return need.Key + "\x00" + need.Type
 }
 
 // blueprintAgents reads the agents of the blueprint an organization launches

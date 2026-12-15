@@ -335,3 +335,57 @@ func TestImplementationUpdateActivatesOAuthBeforeSaving(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "1.0.0", row.ImplementationVersion, "a version the provider catalog refuses was stored")
 }
+
+// A resolver's own need is asked for once its profile is bound: binding a
+// router whose resolver needs a model isn't refused for the model it needs
+// next, while one that breaks a need already served still is.
+func TestBindingSaveAllowsTheNeedsOfAResolverItBringsIn(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "agent-overrides.yaml")
+	require.NoError(t, registry.WriteOverrides(path, registry.Overrides{Global: []registry.AgentRegistryEntry{{
+		ID: "Sorter", ClassName: "test.Sorter", Runtime: registry.RuntimeUVX, Package: "test-sorter",
+		Needs: []registry.Need{{Key: "router", Type: "test.Router", Scopes: []string{"agent"}}},
+	}}}))
+	t.Setenv(registry.OverridesEnv, path)
+	db := newFixtureStore(t)
+	deptest.Implementation(t, db, dependencies.Implementation{ID: "com.example.router", ClassName: "router.Resolver", ProvidedType: "test.Router",
+		Needs: []dependencies.ImplementationNeed{{Key: "router_llm", Type: "test.LLM"}}})
+	deptest.Implementation(t, db, dependencies.Implementation{ID: "com.example.llm", ClassName: "llm.Resolver", ProvidedType: "test.LLM"})
+	deptest.Profile(t, db, testOrgID, "router", "com.example.router", nil, nil)
+	deptest.Profile(t, db, testOrgID, "llm", "com.example.llm", nil, nil)
+	bp, err := db.CreateBlueprint(&store.Blueprint{Name: "Sorted", Exposure: store.ExposurePublic, AuthorID: "u", Spec: store.JSONB{
+		"agents": []interface{}{map[string]interface{}{"id": "s", "name": "Request Sorter", "class_name": "test.Sorter"}},
+	}})
+	require.NoError(t, err)
+	require.NoError(t, db.CreateAppInstall(&store.AppInstall{AppID: "com.example.sorted", Version: "1.0.0", OrgID: testOrgID, BlueprintID: bp.ID}))
+	s := NewServer(db, nil, nil, nil, nil, ":0")
+	q := "?organization_id=" + testOrgID
+	bind := func(key, providedType, profileID string) *httptest.ResponseRecorder {
+		return callHandler(t, s.handleSaveDependencyBinding(), http.MethodPut, "/catalog/dependency-bindings"+q,
+			DependencyBindingRequest{Level: "app", AppID: "com.example.sorted", Key: key, ProvidedType: providedType, ProfileID: profileID}, nil)
+	}
+
+	// The router binds, though nothing binds its model yet; the model is the
+	// app's next unbound need.
+	rr := bind("router", "test.Router", "router")
+	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+	rr = bind("router_llm", "test.LLM", "llm")
+	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+
+	// Moving the bound key to another router whose model nothing binds
+	// would break an app that worked: refused.
+	deptest.Implementation(t, db, dependencies.Implementation{ID: "com.example.other-router", ClassName: "other.Resolver", ProvidedType: "test.Router",
+		Needs: []dependencies.ImplementationNeed{{Key: "other_llm", Type: "test.LLM"}}})
+	deptest.Profile(t, db, testOrgID, "other-router", "com.example.other-router", nil, nil)
+	rr = bind("router", "test.Router", "other-router")
+	require.Equal(t, http.StatusConflict, rr.Code, rr.Body.String())
+	require.Contains(t, rr.Body.String(), "other_llm (test.LLM)")
+
+	// A router already serving the app that moves to a version needing a
+	// key nothing binds would break it: still refused.
+	deptest.Implementation(t, db, dependencies.Implementation{ID: "com.example.router", Version: "2.0.0", ClassName: "router.Resolver",
+		ProvidedType: "test.Router", Needs: []dependencies.ImplementationNeed{{Key: "router_llm", Type: "test.LLM"}, {Key: "router_cache", Type: "test.Cache"}}})
+	rr = callHandler(t, s.handleUpdateProfileImplementation(), http.MethodPut, "/catalog/dependency-profiles/router/implementation"+q,
+		UpdateProfileImplementationRequest{Version: "2.0.0"}, map[string]string{"profile_id": "router"})
+	require.Equal(t, http.StatusConflict, rr.Code, rr.Body.String())
+	require.Contains(t, rr.Body.String(), "router_cache (test.Cache)")
+}
