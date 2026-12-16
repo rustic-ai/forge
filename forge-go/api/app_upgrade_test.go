@@ -989,3 +989,29 @@ func TestGuildUpgradeKeepsWhoseDefaultsTheChatReads(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "", after.Properties[guild.DependencyDefaultsOfProperty])
 }
+
+// An updated service stays a service, with when it started: other chats find
+// it by them.
+func TestGuildUpgradeKeepsAServiceAService(t *testing.T) {
+	env := newUpgradeTestEnv(t)
+	shortUpgradeTimings(env)
+	v1 := env.install(t, buildUpgradeTestApp(t, "0.1.0", []string{"Assistant"}, "helper-1", ""))
+	model := env.launch(t, v1, "service-guild")
+	env.clearStatuses(t, model.ID)
+	require.NoError(t, env.db.UpdateGuildStatus(model.ID, store.GuildStatusStopped))
+	stored, err := env.db.GetGuild(model.ID)
+	require.NoError(t, err)
+	stored.Properties[serviceProperty] = true
+	stored.Properties[serviceStartedAtProperty] = "2026-12-16T01:00:00Z"
+	require.NoError(t, env.db.UpdateGuild(stored))
+	env.install(t, buildUpgradeTestApp(t, "0.2.0", []string{"Assistant"}, "helper-2", ""))
+
+	plan := env.plan(t, model.ID)
+	require.True(t, plan.Ready, plan.Errors)
+	id := env.start(t, model.ID, plan, upgradeApplyNextRestart)
+	env.waitStatus(t, id, store.UpgradeDone)
+	after, err := env.db.GetGuild(model.ID)
+	require.NoError(t, err)
+	require.Equal(t, true, after.Properties[serviceProperty])
+	require.Equal(t, "2026-12-16T01:00:00Z", after.Properties[serviceStartedAtProperty])
+}
