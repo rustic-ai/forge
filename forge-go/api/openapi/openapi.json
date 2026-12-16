@@ -2653,7 +2653,9 @@
             ],
             "description": "Whether the guild's manager is up or starting. A guild whose status is running but that is not live (after a restart of Forge) starts again when it is relaunched, as opening its chat does. Null when Forge cannot tell.",
             "title": "Is Live"
-          }
+          },
+          "service": {"type": "boolean", "description": "The guild was launched as a service."},
+          "app_id": {"anyOf": [{"type": "string"}, {"type": "null"}], "description": "The id of the app the guild was launched from, if any."}
         },
         "required": [
           "created_by",
@@ -2861,6 +2863,7 @@
       },
       "BlueprintDetailsResponse": {
         "properties": {
+          "can_serve": {"type": "boolean", "description": "The blueprint can be launched as a service: it has a gateway that takes requests from other guilds."},
           "author_id": {
             "title": "Author Id",
             "type": "string"
@@ -3993,6 +3996,7 @@
       "LaunchPreflightRequest": {
         "description": "Request to evaluate the exact blueprint launch plan before launch.",
         "properties": {
+          "as_service": {"type": "boolean", "description": "Launch the app as a service: listed apart from chats, and usable by other apps' chats. Only for a blueprint that can serve."},
           "configuration": {
             "additionalProperties": true,
             "default": {},
@@ -4023,6 +4027,7 @@
       "LaunchGuildFromBlueprintRequest": {
         "description": "Request to launch a guild from a blueprint.",
         "properties": {
+          "as_service": {"type": "boolean", "description": "Launch the app as a service: listed apart from chats, and usable by other apps' chats. Only for a blueprint that can serve."},
           "configuration": {
             "additionalProperties": true,
             "default": {},
@@ -4112,6 +4117,7 @@
       "LaunchPreparationRequest": {
         "description": "Exact blueprint launch intent to prepare before launch.",
         "properties": {
+          "as_service": {"type": "boolean", "description": "Launch the app as a service: listed apart from chats, and usable by other apps' chats. Only for a blueprint that can serve."},
           "configuration": {"additionalProperties": true, "default": {}, "type": "object"},
           "description": {"anyOf": [{"type": "string"}, {"type": "null"}]},
           "fingerprint": {"type": "string"},

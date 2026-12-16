@@ -76,6 +76,9 @@ func materializeBlueprintLaunchWith(
 		for key, value := range req.Configuration {
 			merged[key] = value
 		}
+		if err := fillServiceFields(s, schema, merged, req.OrgID, req.UserID); err != nil {
+			return nil, err
+		}
 		if err := validateAgainstSchema(schema, merged); err != nil {
 			return nil, fmt.Errorf("configuration and/or schema invalid: %w", err)
 		}
@@ -111,6 +114,15 @@ func materializeBlueprintLaunchWith(
 			guildSpec.Properties = map[string]interface{}{}
 		}
 		guildSpec.Properties[guild.ConfigurationRenderedProperty] = true
+	}
+	if req.AsService {
+		if !blueprintCanServe(blueprint.Spec) {
+			return nil, fmt.Errorf("this app can't be launched as a service")
+		}
+		if guildSpec.Properties == nil {
+			guildSpec.Properties = map[string]interface{}{}
+		}
+		guildSpec.Properties[serviceProperty] = true
 	}
 	if req.GuildID != nil {
 		guildSpec.ID = *req.GuildID

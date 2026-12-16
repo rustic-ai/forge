@@ -61,6 +61,9 @@ type BlueprintDetailsResponse struct {
 	// AppID is the installed app the blueprint came from, whose own
 	// defaults a launch's "Use this next time" saves.
 	AppID string `json:"app_id,omitempty"`
+	// CanServe says the blueprint can be launched as a service: it has a
+	// gateway that takes requests from other guilds.
+	CanServe bool `json:"can_serve,omitempty"`
 }
 
 type BlueprintCategoryResponse struct {
@@ -122,6 +125,9 @@ type LaunchGuildFromBlueprintRequest struct {
 	// requirements step, each for every need of a key and type, by someone
 	// who may not set a default. Send the same ones at launch.
 	DependencyChoices []guild.DependencyChoice `json:"dependency_choices,omitempty"`
+	// AsService launches the app as a service, listed apart from chats,
+	// which other apps' chats can use. Only an app that can serve may.
+	AsService bool `json:"as_service,omitempty"`
 }
 
 type AgentEntryResponse struct {

@@ -1381,6 +1381,12 @@ func handleLaunchGuildFromBlueprint(server *Server) http.HandlerFunc {
 			return
 		}
 		server.consumeLaunchPreparation(preparation)
+		if req.AsService {
+			server.markServiceStarted(model)
+		}
+		if schema, ok := blueprint.Spec["configuration_schema"].(map[string]interface{}); ok {
+			server.ensureServices(r.Context(), schema, launch.Spec.Configuration, req.OrgID, req.UserID)
+		}
 
 		ReplyJSON(w, http.StatusCreated, map[string]string{"id": model.ID})
 	}
@@ -1472,6 +1478,11 @@ func buildGuildListWithBlueprints(ctx context.Context, s store.Store, statusStor
 			"last_error":        nullableJSONValue(g.LastError),
 			"user_agent_status": nil,
 			"is_live":           nil,
+			"service":           isServiceGuild(g.Properties),
+			"app_id":            nil,
+		}
+		if appID := guildAppID(g.Properties); appID != "" {
+			entry["app_id"] = appID
 		}
 		if statusStore != nil {
 			if state, err := guildManagerState(ctx, statusStore, &g); err == nil {

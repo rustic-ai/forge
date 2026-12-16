@@ -65,6 +65,19 @@ func TestLaunchFormChecksPassAValidForm(t *testing.T) {
 	requireProblem(t, LaunchFormProblems(checkManifest(trial), checkSpec(t, nil)), "")
 }
 
+func TestLaunchFormChecksLetAServiceFieldIntoRoutes(t *testing.T) {
+	spec := checkSpec(t, func(s map[string]interface{}) {
+		props(s)["actor_1"].(map[string]interface{})["x-rustic-service"] = map[string]interface{}{"app": "ai.example.scholar"}
+		s["routes"].(map[string]interface{})["steps"].([]interface{})[0].(map[string]interface{})["transformer"] =
+			map[string]interface{}{"handler": `"{{actor_1}}"`}
+	})
+	for _, problem := range LaunchFormProblems(checkManifest(), spec) {
+		if strings.Contains(problem, "actor_1") {
+			t.Fatalf("a service field holds a guild id Forge sets, so routes may use it: %s", problem)
+		}
+	}
+}
+
 func TestLaunchFormChecks(t *testing.T) {
 	cases := map[string]struct {
 		edit    func(map[string]interface{})
@@ -81,6 +94,9 @@ func TestLaunchFormChecks(t *testing.T) {
 			s["routes"].(map[string]interface{})["steps"].([]interface{})[0].(map[string]interface{})["transformer"] =
 				map[string]interface{}{"handler": `"{{actor_1}}"`}
 		}, want: "used in a route's JSONata but is free text"},
+		"service field without its app": {edit: func(s map[string]interface{}) {
+			props(s)["actor_1"].(map[string]interface{})["x-rustic-service"] = map[string]interface{}{}
+		}, want: "x-rustic-service needs the id of the app"},
 		"placeholder in route_times": {edit: func(s map[string]interface{}) {
 			s["routes"].(map[string]interface{})["steps"].([]interface{})[0].(map[string]interface{})["route_times"] = "{{rounds}}"
 		}, want: "route_times has a placeholder"},

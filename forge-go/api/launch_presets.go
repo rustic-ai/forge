@@ -32,6 +32,7 @@ func blueprintDetails(srv *Server, bp *store.Blueprint, orgID, userID string) Bl
 		details.LaunchPresets = manifest.Blueprint.LaunchPresets
 	}
 	details.LaunchLayout = blueprintLaunchLayout(bp)
+	details.CanServe = blueprintCanServe(bp.Spec)
 	if install != nil {
 		details.AppID = install.AppID
 	}
@@ -50,6 +51,9 @@ func blueprintDetails(srv *Server, bp *store.Blueprint, orgID, userID string) Bl
 				}
 			}
 			details.Spec = withDefaultProfiles(details.Spec, catalog, appID, appPreferred(s, install), srv.formResolution(bp, install, catalog))
+		}
+		if userID != "" {
+			details.Spec = withServiceChoices(s, details.Spec, orgID, userID)
 		}
 	}
 	return details

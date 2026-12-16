@@ -2252,6 +2252,8 @@ type BaseAgentProps = map[string]interface{}
 
 // BasicGuildInfo defines model for BasicGuildInfo.
 type BasicGuildInfo struct {
+	// AppId The id of the app the guild was launched from, if any.
+	AppId       *string `json:"app_id,omitempty"`
 	BlueprintId *string `json:"blueprint_id,omitempty"`
 	CreatedBy   string  `json:"created_by"`
 	Icon        *string `json:"icon,omitempty"`
@@ -2263,7 +2265,10 @@ type BasicGuildInfo struct {
 	// LastError Why the guild's manager could not start; null unless the guild is in error.
 	LastError *AgentLaunchFailure `json:"last_error,omitempty"`
 	Name      string              `json:"name"`
-	Status    string              `json:"status"`
+
+	// Service The guild was launched as a service.
+	Service *bool  `json:"service,omitempty"`
+	Status  string `json:"status"`
 
 	// UserAgentStatus The status of the caller's own user proxy agent in the guild (listing a user's guilds only); null when it has none.
 	UserAgentStatus *string `json:"user_agent_status,omitempty"`
@@ -2308,8 +2313,11 @@ type BlueprintCreate struct {
 // BlueprintDetailsResponse defines model for BlueprintDetailsResponse.
 type BlueprintDetailsResponse struct {
 	// AppId The installed app the blueprint came from.
-	AppId        *string           `json:"app_id,omitempty"`
-	AuthorId     string            `json:"author_id"`
+	AppId    *string `json:"app_id,omitempty"`
+	AuthorId string  `json:"author_id"`
+
+	// CanServe The blueprint can be launched as a service: it has a gateway that takes requests from other guilds.
+	CanServe     *bool             `json:"can_serve,omitempty"`
 	CategoryId   *string           `json:"category_id"`
 	CategoryName *string           `json:"category_name"`
 	Commands     []string          `json:"commands"`
@@ -3146,6 +3154,8 @@ type LaunchEffectWhere string
 
 // LaunchGuildFromBlueprintRequest Request to launch a guild from a blueprint.
 type LaunchGuildFromBlueprintRequest struct {
+	// AsService Launch the app as a service: listed apart from chats, and usable by other apps' chats. Only for a blueprint that can serve.
+	AsService     *bool                   `json:"as_service,omitempty"`
 	Configuration *map[string]interface{} `json:"configuration,omitempty"`
 
 	// DependencyChoices The profiles chosen for this launch in its requirements step, as the preflight was sent them.
@@ -3208,6 +3218,8 @@ type LaunchOAuthActionRequest struct {
 
 // LaunchPreflightRequest Request to evaluate the exact blueprint launch plan before launch.
 type LaunchPreflightRequest struct {
+	// AsService Launch the app as a service: listed apart from chats, and usable by other apps' chats. Only for a blueprint that can serve.
+	AsService     *bool                   `json:"as_service,omitempty"`
 	Configuration *map[string]interface{} `json:"configuration,omitempty"`
 
 	// DependencyChoices Profiles chosen for this launch in its requirements step, each for every need of a key and type, by someone who may not set a default. Send the same ones at launch.
@@ -3250,6 +3262,8 @@ type LaunchPreparationError struct {
 
 // LaunchPreparationRequest Exact blueprint launch intent to prepare before launch.
 type LaunchPreparationRequest struct {
+	// AsService Launch the app as a service: listed apart from chats, and usable by other apps' chats. Only for a blueprint that can serve.
+	AsService     *bool                   `json:"as_service,omitempty"`
 	Configuration *map[string]interface{} `json:"configuration,omitempty"`
 	Description   *string                 `json:"description,omitempty"`
 	Fingerprint   string                  `json:"fingerprint"`

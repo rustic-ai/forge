@@ -116,6 +116,23 @@ func (s *Server) HandleRelaunchGuild(w http.ResponseWriter, r *http.Request) {
 		ReplyError(w, http.StatusNotFound, "Guild not found")
 		return
 	}
+	// A stopped service starts again; a stopped chat is final.
+	if guildModel.Status == store.GuildStatusStopped && isServiceGuild(guildModel.Properties) {
+		if blocked := s.blockedRequirements(guildModel, nil); blocked != nil {
+			s.replyBlockedLaunch(w, blocked, s.callerID(r, guildModel.CreatedBy), guildModel.OrganizationID)
+			return
+		}
+		if s.controlPusher == nil {
+			ReplyError(w, http.StatusServiceUnavailable, "guilds can't be started here")
+			return
+		}
+		if err := s.relaunchService(r.Context(), guildModel); err != nil {
+			ReplyError(w, http.StatusInternalServerError, "failed to start the service")
+			return
+		}
+		ReplyJSON(w, http.StatusOK, map[string]interface{}{"is_relaunching": true})
+		return
+	}
 	if guildModel.Status == "stopped" || guildModel.Status == "stopping" {
 		ReplyError(w, http.StatusBadRequest, "Guild is already stopped")
 		return

@@ -944,6 +944,14 @@ export interface BasicGuildInfo {
      * Whether the guild\'s manager is up or starting. A guild whose status is running but that is not live (after a restart of Forge) starts again when it is relaunched, as opening its chat does. Null when Forge cannot tell.
      */
     'is_live'?: boolean | null;
+    /**
+     * The guild was launched as a service.
+     */
+    'service'?: boolean;
+    /**
+     * The id of the app the guild was launched from, if any.
+     */
+    'app_id'?: string | null;
 }
 export interface BlueprintAgentsIconReqRes {
     'agent_icons': Array<AgentNameWithIcon>;
@@ -976,6 +984,10 @@ export interface BlueprintCreate {
 
 
 export interface BlueprintDetailsResponse {
+    /**
+     * The blueprint can be launched as a service: it has a gateway that takes requests from other guilds.
+     */
+    'can_serve'?: boolean;
     'author_id': string;
     'category_id': string | null;
     'category_name': string | null;
@@ -1969,6 +1981,10 @@ export type LaunchEffectAgreementScopeEnum = typeof LaunchEffectAgreementScopeEn
  * Request to launch a guild from a blueprint.
  */
 export interface LaunchGuildFromBlueprintRequest {
+    /**
+     * Launch the app as a service: listed apart from chats, and usable by other apps\' chats. Only for a blueprint that can serve.
+     */
+    'as_service'?: boolean;
     'configuration'?: { [key: string]: any; };
     'description'?: string | null;
     'fingerprint': string;
@@ -2024,6 +2040,10 @@ export interface LaunchOAuthActionRequest {
  * Request to evaluate the exact blueprint launch plan before launch.
  */
 export interface LaunchPreflightRequest {
+    /**
+     * Launch the app as a service: listed apart from chats, and usable by other apps\' chats. Only for a blueprint that can serve.
+     */
+    'as_service'?: boolean;
     'configuration'?: { [key: string]: any; };
     'description'?: string | null;
     'guild_id': string;
@@ -2075,6 +2095,10 @@ export interface LaunchPreparationError {
  * Exact blueprint launch intent to prepare before launch.
  */
 export interface LaunchPreparationRequest {
+    /**
+     * Launch the app as a service: listed apart from chats, and usable by other apps\' chats. Only for a blueprint that can serve.
+     */
+    'as_service'?: boolean;
     'configuration'?: { [key: string]: any; };
     'description'?: string | null;
     'fingerprint': string | null;

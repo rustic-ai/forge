@@ -45,6 +45,15 @@ func LaunchFormProblems(manifest Manifest, spec map[string]interface{}) []string
 		if display.Agent != "" && !agentIDs[display.Agent] {
 			problems = append(problems, fmt.Sprintf("launch field %s: x-rustic-field.agent names %s, which is not an agent id in the blueprint", field, display.Agent))
 		}
+		if raw, ok := property["x-rustic-service"]; ok {
+			annotation, _ := raw.(map[string]interface{})
+			if appID, _ := annotation["app"].(string); strings.TrimSpace(appID) == "" {
+				problems = append(problems, fmt.Sprintf("launch field %s: x-rustic-service needs the id of the app whose services it offers, as app", field))
+			}
+			if kind, _ := property["type"].(string); kind != "string" {
+				problems = append(problems, fmt.Sprintf("launch field %s: x-rustic-service fields hold a guild id, so their type is string", field))
+			}
+		}
 		if display.DifferentFrom != "" {
 			if _, ok := properties[display.DifferentFrom]; !ok {
 				problems = append(problems, fmt.Sprintf("launch field %s: different_from names %s, which is not a launch field", field, display.DifferentFrom))
@@ -75,7 +84,10 @@ func LaunchFormProblems(manifest Manifest, spec map[string]interface{}) []string
 		if !isDependency && fieldPattern(field).MatchString(routeLogic) {
 			kind := propertyType(property)
 			_, hasEnum := property["enum"]
-			if kind != "number" && kind != "integer" && kind != "boolean" && !hasEnum {
+			// A service field holds a guild id Forge sets at launch: one of
+			// the person's services, the one it starts, or empty.
+			_, isService := property["x-rustic-service"]
+			if kind != "number" && kind != "integer" && kind != "boolean" && !hasEnum && !isService {
 				problems = append(problems, fmt.Sprintf("launch field %s is used in a route's JSONata but is free text; only numbers, booleans and enums can go there", field))
 			}
 		}
