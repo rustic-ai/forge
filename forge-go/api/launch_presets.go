@@ -74,11 +74,6 @@ const (
 	// binds to different profiles: it has no single default
 	// (agent-and-personal-defaults.md, "Forge's answer").
 	defaultDiffersKey = "default_differs"
-	// agentDefaultsKey is set false on a field one of whose target agents
-	// has no explicit id in the blueprint, or whose need the chat shares: no
-	// agent default serves it, so a choice there can't be remembered as one
-	// (agent-and-personal-defaults.md, "Agent defaults (everyone's)").
-	agentDefaultsKey = "agent_defaults"
 )
 
 // withDefaultProfiles returns a copy of the spec in which every dependency
@@ -89,7 +84,6 @@ const (
 // agents' need to, when they agree. Without one (no installed app, or needs
 // that can't be read), the default is the need's alone (DefaultFor).
 func withDefaultProfiles(spec store.JSONB, catalog *dependencies.Catalog, appID string, preferred map[string]string, plan *dependencies.Resolution) store.JSONB {
-	explicit := blueprintAgentIDs(spec)
 	schema, _ := spec["configuration_schema"].(map[string]interface{})
 	properties, _ := schema["properties"].(map[string]interface{})
 	if len(properties) == 0 {
@@ -97,7 +91,6 @@ func withDefaultProfiles(spec store.JSONB, catalog *dependencies.Catalog, appID 
 	}
 	defaults := map[string]*dependencies.Profile{}
 	differs := map[string]bool{}
-	noAgentDefaults := map[string]bool{}
 	sources := map[string]map[string]interface{}{}
 	orders := map[string][]interface{}{}
 	for field, raw := range properties {
@@ -118,15 +111,6 @@ func withDefaultProfiles(spec store.JSONB, catalog *dependencies.Catalog, appID 
 			}
 		}
 		orders[field] = order
-		for _, agentID := range annotation.Target.Agents() {
-			if !explicit[agentID] {
-				noAgentDefaults[field] = true
-			}
-		}
-		// A need the chat shares takes no agent default either.
-		if plan != nil && sharedForAgents(plan, annotation.Target.Agents(), need.Key) {
-			noAgentDefaults[field] = true
-		}
 		var profile *dependencies.Profile
 		var level, match string
 		if plan != nil {
@@ -146,7 +130,7 @@ func withDefaultProfiles(spec store.JSONB, catalog *dependencies.Catalog, appID 
 		defaults[field] = profile
 		sources[field] = map[string]interface{}{"level": level, "match": match}
 	}
-	if len(defaults) == 0 && len(orders) == 0 && len(differs) == 0 && len(noAgentDefaults) == 0 {
+	if len(defaults) == 0 && len(orders) == 0 && len(differs) == 0 {
 		return spec
 	}
 	var copied store.JSONB
@@ -165,10 +149,6 @@ func withDefaultProfiles(spec store.JSONB, catalog *dependencies.Catalog, appID 
 			property := copiedProperties[field].(map[string]interface{})
 			property[dependencyAnnotationKey].(map[string]interface{})[defaultDiffersKey] = true
 		}
-	}
-	for field := range noAgentDefaults {
-		property := copiedProperties[field].(map[string]interface{})
-		property[dependencyAnnotationKey].(map[string]interface{})[agentDefaultsKey] = false
 	}
 	for field, profile := range defaults {
 		property := copiedProperties[field].(map[string]interface{})
@@ -338,42 +318,4 @@ func differentFromProblems(schema, values map[string]interface{}) error {
 	}
 	sort.Strings(problems)
 	return fmt.Errorf("%s", strings.Join(problems, "; "))
-}
-
-// blueprintAgentIDs are the agent ids a blueprint spec states explicitly.
-func blueprintAgentIDs(spec store.JSONB) map[string]bool {
-	out := map[string]bool{}
-	agents, _ := spec["agents"].([]interface{})
-	for _, raw := range agents {
-		agent, _ := raw.(map[string]interface{})
-		if id, _ := agent["id"].(string); strings.TrimSpace(id) != "" {
-			out[strings.TrimSpace(id)] = true
-		}
-	}
-	return out
-}
-
-// sharedForAgents says whether a plan resolves the key as a need the chat
-// shares for any of the agents.
-func sharedForAgents(plan *dependencies.Resolution, agentIDs []string, key string) bool {
-	targets := map[string]bool{}
-	for _, id := range agentIDs {
-		targets[id] = true
-	}
-	for _, bound := range plan.Bound {
-		if targets[bound.AgentID] && bound.Need.Key == key && bound.Via == "" && bound.Need.Shared() {
-			return true
-		}
-	}
-	for _, unbound := range plan.Unbound {
-		if unbound.Need.Key != key || len(unbound.Via) > 0 || !unbound.Need.Shared() {
-			continue
-		}
-		for _, id := range unbound.AgentIDs {
-			if targets[id] {
-				return true
-			}
-		}
-	}
-	return false
 }

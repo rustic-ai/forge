@@ -10,7 +10,6 @@ import (
 	"github.com/rustic-ai/forge/forge-go/dependencies"
 	"github.com/rustic-ai/forge/forge-go/guild"
 	"github.com/rustic-ai/forge/forge-go/guild/store"
-	"github.com/rustic-ai/forge/forge-go/registry"
 )
 
 // buildPresetTestApp builds a version of the upgrade test app whose launch
@@ -238,41 +237,7 @@ func TestWithDefaultProfilesNamesEachDependencyFieldsDefault(t *testing.T) {
 	require.Equal(t, []interface{}{"org-llm"}, annotation("model")[choiceOrderKey])
 	require.NotContains(t, annotation("search"), defaultProfileKey, "nothing binds search")
 
-	require.Equal(t, false, annotation("model")[agentDefaultsKey], "a1 has no explicit id in the blueprint, so no agent default can name it")
-
 	stored := spec["configuration_schema"].(map[string]interface{})["properties"].(map[string]interface{})
 	require.NotContains(t, stored["model"].(map[string]interface{})[dependencyAnnotationKey], defaultProfileKey, "the stored spec is not changed")
 
-	spec["agents"] = []interface{}{map[string]interface{}{"id": "a1", "name": "Analyst"}}
-	got = withDefaultProfiles(spec, catalog, "com.example.a", nil, nil)
-	properties = got["configuration_schema"].(map[string]interface{})["properties"].(map[string]interface{})
-	require.NotContains(t, annotation("model"), agentDefaultsKey, "a1's id is explicit")
-}
-
-func TestAFieldWhoseNeedTheChatSharesTakesNoAgentDefault(t *testing.T) {
-	spec := store.JSONB{
-		"agents": []interface{}{map[string]interface{}{"id": "a1"}, map[string]interface{}{"id": "a2"}},
-		"configuration_schema": map[string]interface{}{"type": "object", "properties": map[string]interface{}{
-			"shared": map[string]interface{}{"type": "string", dependencyAnnotationKey: map[string]interface{}{
-				"selection": "single", "required_type": "t.KV",
-				"target": map[string]interface{}{"kind": "agent_dependency", "agent_id": "a1", "dependency_key": "kv"},
-			}},
-			"own": map[string]interface{}{"type": "string", dependencyAnnotationKey: map[string]interface{}{
-				"selection": "single", "required_type": "t.LLM",
-				"target": map[string]interface{}{"kind": "agent_dependency", "agent_id": "a2", "dependency_key": "llm"},
-			}},
-		}},
-	}
-	catalog := &dependencies.Catalog{OrgID: "org", Profiles: map[string]*dependencies.Profile{}}
-	plan := &dependencies.Resolution{Unbound: []dependencies.UnboundNeed{
-		{Need: registry.Need{Key: "kv", Type: "t.KV", Scopes: []string{registry.ScopeGuild}}, AgentIDs: []string{"a1"}},
-		{Need: registry.Need{Key: "llm", Type: "t.LLM", Scopes: []string{"agent"}}, AgentIDs: []string{"a2"}},
-	}}
-	got := withDefaultProfiles(spec, catalog, "com.example.a", nil, plan)
-	properties := got["configuration_schema"].(map[string]interface{})["properties"].(map[string]interface{})
-	annotation := func(field string) map[string]interface{} {
-		return properties[field].(map[string]interface{})[dependencyAnnotationKey].(map[string]interface{})
-	}
-	require.Equal(t, false, annotation("shared")[agentDefaultsKey], "Forge refuses an agent default for a need the chat shares")
-	require.NotContains(t, annotation("own"), agentDefaultsKey)
 }
