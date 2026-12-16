@@ -40,6 +40,9 @@ func (s *Server) prepareAddedAgent(guildModel *store.GuildModel, agent *protocol
 	if err := plan.Error(); err != nil {
 		return nil, http.StatusUnprocessableEntity, err
 	}
+	if err := dependencies.StoreVirtualProfiles(s.store, guildModel.OrganizationID, plan); err != nil {
+		return nil, http.StatusInternalServerError, err
+	}
 	plan.ApplyToAgent(agent, guildSpec.DependencyMap)
 	dependencies.AddAgentResolverPackages(agent, plan.PackagesByAgent()[agent.ID])
 	bound := plan.ProfilesByAgent()[agent.ID]

@@ -44,6 +44,11 @@ func (s *Server) HandleCreateGuild(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req.UserID, req.OrganizationID = userID, orgID
+	if req.Spec != nil {
+		// A spec sent whole reads its sender's own defaults, never those of
+		// someone it names.
+		guild.SetDependencyDefaultsOf(req.Spec, userID)
+	}
 	if req.Spec == nil || req.OrganizationID == "" || req.UserID == "" {
 		ReplyError(w, http.StatusUnprocessableEntity, "spec, organization_id, and user_id are required")
 		return

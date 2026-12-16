@@ -61,6 +61,11 @@ func BuildGuildModels(spec *protocol.GuildSpec, db store.Store, orgID, createdBy
 	// Settle the guild ID first: defaults and the stored rows are named after it.
 	spec.ID = resolveGuildID(spec)
 	applyDefaults(spec)
+	// A launch that names no person (one Forge's API didn't make, as forge
+	// run's) reads everyone's defaults only, and its stored chat says so.
+	if _, ok := spec.Properties[DependencyDefaultsOfProperty]; !ok {
+		SetDependencyDefaultsOf(spec, "")
+	}
 
 	// Bind every agent's needs (launch, then app, then the organization's
 	// default) and keep the resolved bindings in the stored spec.
@@ -326,6 +331,22 @@ func guildManagerExtraDeps(spec *protocol.GuildSpec) []string {
 // AppRecordKey is the guild property that records the installed app version
 // a guild runs and the agents and routes that version created.
 const AppRecordKey = "forge_app"
+
+// AppAgentIDsKey is the guild property that maps an agent's id in the chat
+// to the id its app version names it by, for each agent whose id an app
+// update kept from an earlier version. Agent defaults name the app's id
+// (agent-and-personal-defaults.md, "Agent defaults"), so the chat's needs
+// are resolved with it.
+const AppAgentIDsKey = "forge_app_agent_ids"
+
+// appAgentIDs reads a spec's AppAgentIDsKey.
+func appAgentIDs(spec *protocol.GuildSpec) map[string]string {
+	var ids map[string]string
+	if !readProperty(spec, AppAgentIDsKey, &ids) {
+		return nil
+	}
+	return ids
+}
 
 // AppRefForAgent returns the installed app version a guild's app record
 // pins an agent to, or nil when the agent isn't one of the app's.

@@ -417,27 +417,31 @@ func TestResolvedNeedsReadKeysFromProperties(t *testing.T) {
 	}
 }
 
-func TestDefaultProfileIsTheAppBindingThenTheOrgDefault(t *testing.T) {
+func TestDefaultForFollowsTheResolutionSteps(t *testing.T) {
 	catalog := testCatalog([]*Profile{
 		testProfile("org-llm", "com.example.org", "t.LLM", ""),
 		testProfile("app-llm", "com.example.app", "t.LLM", ""),
-	}, orgBinding("llm", "t.LLM", "org-llm"), appBinding("com.example.a", "llm", "t.LLM", "app-llm"))
+		testProfile("any-llm", "com.example.any", "t.LLM", ""),
+	}, orgBinding("llm", "t.LLM", "org-llm"), appBinding("com.example.a", "llm", "t.LLM", "app-llm"),
+		store.DependencyBinding{OrgID: "org", Level: LevelOrg, Type: "t.LLM", ProfileID: "any-llm"})
 	need := registry.Need{Key: "llm", Type: "t.LLM"}
-
-	if got := catalog.DefaultProfile("com.example.a", need); got != "app-llm" {
+	id := func(appID string, need registry.Need) string {
+		profile, level, match := catalog.DefaultFor(appID, need)
+		if profile == nil {
+			return ""
+		}
+		return level + ":" + match + ":" + profile.ID
+	}
+	if got := id("com.example.a", need); got != "app:key:app-llm" {
 		t.Fatalf("app with a binding: %q", got)
 	}
-	if got := catalog.DefaultProfile("com.example.b", need); got != "org-llm" {
+	if got := id("com.example.b", need); got != "org:key:org-llm" {
 		t.Fatalf("app without one: %q", got)
 	}
-	if got := catalog.DefaultProfile("", need); got != "org-llm" {
-		t.Fatalf("no app: %q", got)
+	if got := id("com.example.b", registry.Need{Key: "router_llm", Type: "t.LLM"}); got != "org:type:any-llm" {
+		t.Fatalf("another key of the type: %q", got)
 	}
-	// A binding that doesn't fit (another type) gives no default.
-	if got := catalog.DefaultProfile("com.example.b", registry.Need{Key: "llm", Type: "t.Other"}); got != "" {
+	if got := id("com.example.b", registry.Need{Key: "llm", Type: "t.Other"}); got != "" {
 		t.Fatalf("type mismatch: %q", got)
-	}
-	if got := catalog.DefaultProfile("com.example.b", registry.Need{Key: "search", Type: "t.LLM"}); got != "" {
-		t.Fatalf("unbound key: %q", got)
 	}
 }

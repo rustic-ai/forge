@@ -2,9 +2,11 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -170,7 +172,7 @@ func TestCreateAndLaunchBlueprint(t *testing.T) {
 		t.Fatalf("blueprint id = %v, want bp-1", bp["id"])
 	}
 
-	guildID, err := r.launchFromBlueprint("bp-1", "N")
+	guildID, err := r.launchFromBlueprint("bp-1", "g-1", "N")
 	if err != nil {
 		t.Fatalf("launchFromBlueprint: %v", err)
 	}
@@ -198,7 +200,7 @@ func TestLaunchGuild(t *testing.T) {
 	// returns immediately.
 	seedStatus(t, mr, statusKey("guild-1", "guild-1#manager_agent"), `{"state":"running","pid":1}`)
 
-	// EchoAgent needs nothing, so the run binds nothing.
+	// The preflight (answered by the same handler) finds nothing unbound.
 	r.config.AgentRegistry = "../conf/forge-agent-registry.yaml"
 	spec := &protocol.GuildSpec{Name: "Echo", Agents: []protocol.AgentSpec{{Name: "EchoAgent", ClassName: "rustic_ai.core.agents.testutils.echo_agent.EchoAgent"}}}
 	guildID, err := r.LaunchGuild(spec)
@@ -207,6 +209,25 @@ func TestLaunchGuild(t *testing.T) {
 	}
 	if guildID != "guild-1" {
 		t.Errorf("guild id = %q, want guild-1", guildID)
+	}
+}
+
+func TestCheckRunNeedsRefusesANeedWithoutADefault(t *testing.T) {
+	var asked map[string]interface{}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/catalog/blueprints/bp-1/guilds/preflight", func(w http.ResponseWriter, req *http.Request) {
+		_ = json.NewDecoder(req.Body).Decode(&asked)
+		_, _ = w.Write([]byte(`{"status":"blocked","profiles":["chroma"],"requirements":[
+			{"kind":"dependency","label":"llm (t.LLM)","status":"missing","dependency":{"key":"llm","provided_type":"t.LLM",
+			 "choices":[{"display_name":"Gemma"},{"display_name":"Claude"}]}}]}`))
+	})
+	r := newHTTPRuntime(t, mux)
+	_, err := r.checkRunNeeds("bp-1", "g-1", "N")
+	if err == nil || !strings.Contains(err.Error(), "llm (t.LLM) has no default; it could use Gemma, Claude") {
+		t.Fatalf("checkRunNeeds = %v", err)
+	}
+	if asked["guild_id"] != "g-1" || asked["guild_name"] != "N" {
+		t.Fatalf("preflight request %v", asked)
 	}
 }
 

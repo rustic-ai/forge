@@ -23,13 +23,16 @@ type Leadership interface {
 
 // leaderRoutes are the endpoints that decide a placement, hold a reservation, or use what only the
 // leader holds in memory: launch preflights and their secret and OAuth actions, launch
-// preparations (an app's install run included) and the launch that consumes one, OAuth flows, app upgrade runs, Relaunch and Retry.
+// preparations (an app's install run included) and the launch that consumes one, OAuth flows, app upgrade plans and runs, Relaunch and Retry.
 var leaderRoutes = []struct {
 	method string
 	path   *regexp.Regexp
 }{
 	{http.MethodPost, regexp.MustCompile(`^/api/guilds/[^/]+/relaunch$`)},
 	{http.MethodPost, regexp.MustCompile(`^/api/guilds/[^/]+/retry$`)},
+	// An update's plan is held in the memory of the node that made it, for the
+	// start to use; making it also stores the system-default profiles it binds.
+	{http.MethodPost, regexp.MustCompile(`^/api/guilds/[^/]+/upgrade/plan$`)},
 	{http.MethodPost, regexp.MustCompile(`^/api/guilds/[^/]+/upgrade$`)},
 	{http.MethodPost, regexp.MustCompile(`^/api/guilds/[^/]+/upgrades/[^/]+/apply$`)},
 	{http.MethodDelete, regexp.MustCompile(`^/api/guilds/[^/]+/upgrades/[^/]+$`)},

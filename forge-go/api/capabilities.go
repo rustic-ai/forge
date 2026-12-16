@@ -32,6 +32,11 @@ const (
 	// as agentActivity on the proxy-compat socket
 	// (launch-verdicts-and-agent-status.md, "How the manager publishes it").
 	AgentActivityV1Capability = "agent_activity_v1"
+	// DependencyDefaultsV1Capability: org.dependencies.manage guards the
+	// organization's defaults and profiles, a person keeps their own
+	// defaults (/api/me/dependency-defaults), and bindings may be agent
+	// defaults (dependency-defaults.md, agent-and-personal-defaults.md).
+	DependencyDefaultsV1Capability = "dependency_defaults_v1"
 )
 
 var rusticV1Capabilities = []string{
@@ -42,6 +47,7 @@ var rusticV1Capabilities = []string{
 	EffectAgreementsV1Capability,
 	PermissionsV1Capability,
 	AgentActivityV1Capability,
+	DependencyDefaultsV1Capability,
 }
 
 type RusticCapabilitiesResponse struct {

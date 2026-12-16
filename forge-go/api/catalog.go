@@ -30,7 +30,7 @@ func registerCatalogRoutes(mux *http.ServeMux, s store.Store, pusher protocol.Co
 	authority := &Server{store: s, controlPusher: pusher, launchPreflights: newLaunchPreflightCache()}
 	mux.HandleFunc("POST /catalog/blueprints", handleCreateBlueprint(s))
 	mux.HandleFunc("GET /catalog/blueprints", handleListBlueprints(s))
-	mux.HandleFunc("GET /catalog/blueprints/{id}", handleGetBlueprint(s, requestBindingOrg))
+	mux.HandleFunc("GET /catalog/blueprints/{id}", handleGetBlueprint(authority, requestBindingOrg))
 	mux.HandleFunc("GET /catalog/blueprints/{blueprint_id}/dependencies", handleGetBlueprintDependencies(s))
 	mux.HandleFunc("GET /catalog/dependencies", handleListConfiguredDependencies(s, requestOrgID))
 	mux.HandleFunc("GET /catalog/users/{user_id}/blueprints/accessible", handleGetAccessibleBlueprints(s))
@@ -38,7 +38,7 @@ func registerCatalogRoutes(mux *http.ServeMux, s store.Store, pusher protocol.Co
 	mux.HandleFunc("GET /catalog/users/{user_id}/blueprints/owned", handleGetUserOwnedBlueprints(s))
 	mux.HandleFunc("GET /catalog/organizations/{org_id}/blueprints/shared", handleGetSharedBlueprintsByOrganization(s))
 	mux.HandleFunc("GET /catalog/blueprints/{id}/organizations/shared", handleGetSharedOrganizationsByBlueprint(s))
-	mux.HandleFunc("GET /catalog/guilds/{guild_id}/blueprints", handleGetBlueprintForGuild(s, requestBindingOrg))
+	mux.HandleFunc("GET /catalog/guilds/{guild_id}/blueprints", handleGetBlueprintForGuild(authority, requestBindingOrg))
 
 	mux.HandleFunc("POST /catalog/categories", handleCreateCategory(s))
 	mux.HandleFunc("GET /catalog/categories", handleListCategories(s))
@@ -282,7 +282,8 @@ func validateAgainstSchema(schema map[string]interface{}, data map[string]interf
 
 // orgOf names the organization a request acts for, whose dependency
 // bindings decide each dependency field's default profile; "" leaves them out.
-func handleGetBlueprint(s store.Store, orgOf func(*http.Request) string) http.HandlerFunc {
+func handleGetBlueprint(srv *Server, orgOf func(*http.Request) string) http.HandlerFunc {
+	s := srv.store
 	return func(w http.ResponseWriter, r *http.Request) {
 		id := r.PathValue("id")
 		if id == "" {
@@ -300,7 +301,7 @@ func handleGetBlueprint(s store.Store, orgOf func(*http.Request) string) http.Ha
 			return
 		}
 
-		ReplyJSON(w, http.StatusOK, blueprintDetails(s, bp, orgOf(r)))
+		ReplyJSON(w, http.StatusOK, blueprintDetails(srv, bp, orgOf(r), srv.callerID(r, "")))
 	}
 }
 
@@ -427,7 +428,8 @@ func handleGetSharedOrganizationsByBlueprint(s store.Store) http.HandlerFunc {
 	}
 }
 
-func handleGetBlueprintForGuild(s store.Store, orgOf func(*http.Request) string) http.HandlerFunc {
+func handleGetBlueprintForGuild(srv *Server, orgOf func(*http.Request) string) http.HandlerFunc {
+	s := srv.store
 	return func(w http.ResponseWriter, r *http.Request) {
 		guildID := r.PathValue("guild_id")
 		bp, err := s.GetBlueprintForGuild(guildID)
@@ -439,7 +441,7 @@ func handleGetBlueprintForGuild(s store.Store, orgOf func(*http.Request) string)
 			ReplyError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
-		ReplyJSON(w, http.StatusOK, blueprintDetails(s, bp, orgOf(r)))
+		ReplyJSON(w, http.StatusOK, blueprintDetails(srv, bp, orgOf(r), srv.callerID(r, "")))
 	}
 }
 

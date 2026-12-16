@@ -19,6 +19,10 @@ const (
 	LevelLaunch = "launch"
 	LevelApp    = store.BindingLevelApp
 	LevelOrg    = store.BindingLevelOrg
+	// LevelChoice is a profile chosen for one launch in its requirements
+	// step, for every need of a key and type (Input.Choices), by someone
+	// who may not set a default (dependency-defaults.md, "Launch").
+	LevelChoice = "choice"
 )
 
 // Profile is an organization's profile with its implementation: what a need
@@ -38,6 +42,9 @@ type Profile struct {
 	Properties            map[string]interface{}          `json:"properties"`
 	Requirements          protocol.CredentialRequirements `json:"requirements"`
 	Needs                 []ImplementationNeed            `json:"needs"`
+	// Virtual is a system default's profile not yet stored: a launch that
+	// uses it stores it (StoreVirtualProfiles).
+	Virtual bool `json:"virtual,omitempty"`
 }
 
 // Spec is the dependency spec a need bound to the profile gets.
@@ -76,6 +83,10 @@ type Catalog struct {
 	Profiles map[string]*Profile
 	Problems map[string]string
 	Bindings []store.DependencyBinding
+	// Personal holds the launching person's own defaults (WithPersonal);
+	// LoadCatalog leaves it empty, so the integrity check, the admin
+	// answers and anyone else's launch never read them.
+	Personal []store.DependencyPersonalDefault
 	// Implementations holds every implementation version the organization
 	// sees that this Forge can read (its engines met), by implementationKey.
 	Implementations map[string]*Implementation
@@ -89,6 +100,15 @@ type Catalog struct {
 	// versions is what a profile is chosen from at another version of its
 	// implementation (implementation-version-per-launch.md).
 	versions catalogVersions
+	// System maps a provided type to its system default
+	// (dependency-defaults.md, "System defaults").
+	System map[string]*SystemDefault
+	// Virtual holds the profiles system defaults give that aren't stored
+	// yet, by id, and virtualRows the rows a launch stores for them.
+	Virtual     map[string]*Profile
+	virtualRows map[string]*store.DependencyProfile
+	// builtin holds the ids of built-in implementations.
+	builtin map[string]bool
 }
 
 // LoadCatalog reads an organization's profiles, with their implementations,
@@ -98,7 +118,7 @@ func LoadCatalog(db store.DependencyStore, orgID string) (*Catalog, error) {
 	if err != nil {
 		return nil, err
 	}
-	impls, unreadable, skipped, addedAt, err := loadImplementations(db, orgID)
+	impls, unreadable, skipped, addedAt, builtin, err := loadImplementations(db, orgID)
 	if err != nil {
 		return nil, err
 	}
@@ -110,6 +130,7 @@ func LoadCatalog(db store.DependencyStore, orgID string) (*Catalog, error) {
 		OrgID: orgID, Profiles: map[string]*Profile{}, Problems: map[string]string{},
 		Implementations: impls, Unreadable: map[string]string{}, classIDs: map[string][]string{},
 		versions: newCatalogVersions(skipped, addedAt, checks),
+		builtin:  builtin,
 	}
 	for _, impl := range impls {
 		catalog.addClass(impl.ClassName, impl.ID)
@@ -130,6 +151,7 @@ func LoadCatalog(db store.DependencyStore, orgID string) (*Catalog, error) {
 	if catalog.Bindings, err = db.ListDependencyBindings(orgID); err != nil {
 		return nil, err
 	}
+	catalog.computeSystemDefaults()
 	return catalog, nil
 }
 
@@ -161,12 +183,13 @@ type unreadableRow struct {
 // implementationKey. One that can't be decoded is left out and returned in
 // unreadable. skipped lists, per id, the stored versions left out (unreadable,
 // or engines this Forge doesn't meet), and addedAt says when each readable
-// version was stored.
-func loadImplementations(db store.DependencyStore, orgID string) (map[string]*Implementation, []unreadableRow, map[string][]string, map[string]time.Time, error) {
+// version is stored. builtin holds the ids of built-in implementations.
+func loadImplementations(db store.DependencyStore, orgID string) (map[string]*Implementation, []unreadableRow, map[string][]string, map[string]time.Time, map[string]bool, error) {
 	rows, err := db.ListOrgDependencyImplementations(orgID, "")
 	if err != nil {
-		return nil, nil, nil, nil, err
+		return nil, nil, nil, nil, nil, err
 	}
+	builtin := map[string]bool{}
 	out := make(map[string]*Implementation, len(rows))
 	var unreadable []unreadableRow
 	skipped := map[string][]string{}
@@ -183,11 +206,14 @@ func loadImplementations(db store.DependencyStore, orgID string) (map[string]*Im
 		if impl.ForgeAccepts() {
 			out[implementationKey(impl.ID, impl.Version)] = impl
 			addedAt[implementationKey(impl.ID, impl.Version)] = rows[i].AddedAt
+			if rows[i].Source == SourceBuiltin {
+				builtin[impl.ID] = true
+			}
 		} else {
 			skipped[impl.ID] = append(skipped[impl.ID], impl.Version)
 		}
 	}
-	return out, unreadable, skipped, addedAt, nil
+	return out, unreadable, skipped, addedAt, builtin, nil
 }
 
 func implementationKey(id, version string) string { return id + "@" + version }
@@ -309,8 +335,8 @@ func MergeRequirements(parts ...protocol.CredentialRequirements) (protocol.Crede
 func (c *Catalog) bindingFor(level, appID string, need registry.Need) (profileID, problem string) {
 	var untyped string
 	var typed []store.DependencyBinding
-	for _, binding := range c.Bindings {
-		if binding.Level != level || binding.Key != need.Key || (level == LevelApp && binding.AppID != appID) {
+	for _, binding := range c.bindingsAt(level, appID) {
+		if binding.AgentID != "" || binding.Key != need.Key {
 			continue
 		}
 		switch {
@@ -341,8 +367,8 @@ func (c *Catalog) bindingFor(level, appID string, need registry.Need) (profileID
 // doesn't exist or can't be used, provides another type, or lacks one of
 // the need's capabilities.
 func (c *Catalog) fit(profileID string, need registry.Need) (*Profile, string) {
-	profile, ok := c.Profiles[profileID]
-	if !ok {
+	profile := c.Lookup(profileID)
+	if profile == nil {
 		if problem, known := c.Problems[profileID]; known {
 			return nil, problem
 		}
@@ -360,9 +386,13 @@ func (c *Catalog) fit(profileID string, need registry.Need) (*Profile, string) {
 
 // AgentInput is one agent whose needs are resolved.
 type AgentInput struct {
-	ID        string
-	Name      string
-	ClassName string
+	ID string
+	// DefaultsID is the id the app's agent defaults name the agent by, when
+	// it isn't ID: an app update that keeps an agent's id from a version
+	// that named it otherwise (guild.AppAgentIDsKey).
+	DefaultsID string
+	Name       string
+	ClassName  string
 	// Needs are the class's and the agent's plugins' needs.
 	Needs []registry.Need
 	// Explicit holds the keys already bound in the agent's dependency_map:
@@ -378,7 +408,36 @@ type AgentInput struct {
 	// it is bound to must fit; nil for an agent without a lock, which gets
 	// each profile's saved version.
 	Lock *LockPins
+	// Limits holds, by key, what a launch field left unchanged allows the
+	// agent's need: a default it doesn't allow is passed over.
+	Limits map[string]FieldLimit
 }
+
+// FieldLimit is what a launch field allows the need it targets: the
+// profiles it lists and the capabilities it asks for. Left unchanged, the
+// field follows the defaults, but only those it allows
+// (dependency-defaults.md, "Launch").
+type FieldLimit struct {
+	Field        string   `json:"field"`
+	Profiles     []string `json:"profiles,omitempty"`
+	Capabilities []string `json:"capabilities,omitempty"`
+}
+
+// Problem says why the field doesn't allow the profile, or "".
+func (l FieldLimit) Problem(profile *Profile) string {
+	if len(l.Profiles) > 0 && !containsFold(l.Profiles, profile.ID) {
+		return fmt.Sprintf("launch field %q allows only %s", l.Field, strings.Join(l.Profiles, ", "))
+	}
+	for _, capability := range l.Capabilities {
+		if !containsFold(profile.Capabilities, capability) {
+			return fmt.Sprintf("launch field %q asks for capability %s", l.Field, capability)
+		}
+	}
+	return ""
+}
+
+// ChoiceKey is the key of Input.Choices for a need's key and type.
+func ChoiceKey(key, providedType string) string { return key + "\x00" + providedType }
 
 // Input is what a guild's needs are resolved against.
 type Input struct {
@@ -388,6 +447,11 @@ type Input struct {
 	GuildExplicit map[string]protocol.DependencySpec
 	// Preferred maps a need key to the implementation the app prefers.
 	Preferred map[string]string
+	// Choices maps a need's key and type (ChoiceKey) to the profile chosen
+	// for this launch in its requirements step. It serves every need of the
+	// key and type, agents', resolvers' and shared ones alike, before any
+	// default.
+	Choices map[string]string
 }
 
 // BoundNeed is a need and the profile it resolved to.
@@ -410,6 +474,12 @@ type BoundNeed struct {
 	// Via names the profile whose resolver injects this need, for a
 	// resolver's own need.
 	Via string
+	// Match says how a need not chosen at launch found its profile: a key
+	// default, a type default or the system default.
+	Match string
+	// Virtual is set when the profile is a system default's not yet
+	// stored: the launch stores it.
+	Virtual bool
 }
 
 // NoFittingVersion says why a need is unbound when its binding's profile
@@ -444,12 +514,46 @@ type UnboundNeed struct {
 	// NoFittingVersion is set when a binding's profile is passed over
 	// because none of its stored versions fits an agent's lock.
 	NoFittingVersion *NoFittingVersion
+	// Limits are the launch fields left unchanged that target the need: a
+	// choice for it must be one they allow.
+	Limits []FieldLimit `json:"-"`
+}
+
+// AllowedChoices narrows a need's choices to those its launch fields allow:
+// with the fields' capabilities asked of every choice (Choices takes them
+// with the need's), a field listing profiles keeps only those profiles and
+// the presets set up under those ids.
+func AllowedChoices(choices []Choice, limits []FieldLimit) []Choice {
+	out := choices[:0:0]
+	for _, choice := range choices {
+		allowed := true
+		for _, limit := range limits {
+			if len(limit.Profiles) == 0 {
+				continue
+			}
+			id := choice.ProfileID
+			if choice.Kind == ChoicePreset {
+				id = choice.Preset
+			}
+			if id == "" || !containsFold(limit.Profiles, id) {
+				allowed = false
+				break
+			}
+		}
+		if allowed {
+			out = append(out, choice)
+		}
+	}
+	return out
 }
 
 // Resolution is how a guild's needs are bound.
 type Resolution struct {
 	Bound   []BoundNeed
 	Unbound []UnboundNeed
+	// VirtualRows holds, by id, the rows of the virtual profiles Bound
+	// names: a launch stores them (StoreVirtualProfiles).
+	VirtualRows map[string]*store.DependencyProfile `json:"-"`
 }
 
 // maxSharedRounds bounds how often Resolve goes over the agents again when it
@@ -471,16 +575,21 @@ const maxSharedRounds = 4
 func Resolve(catalog *Catalog, in Input) (*Resolution, error) {
 	locks := map[string]*LockPins{}
 	groups := map[string][]string{}
+	sharedCaps := map[string][]string{}
 	for _, agent := range in.Agents {
 		locks[agent.ID] = agent.Lock
 		for _, need := range agent.Needs {
-			if need.Shared() && !containsString(groups[need.Key], agent.ID) {
-				groups[need.Key] = append(groups[need.Key], agent.ID)
+			if need.Shared() {
+				sharedCaps[need.Key] = joinScopes(sharedCaps[need.Key], need.Capabilities)
+				if !containsString(groups[need.Key], agent.ID) {
+					groups[need.Key] = append(groups[need.Key], agent.ID)
+				}
 			}
 		}
 	}
 	for round := 1; ; round++ {
-		r := &resolver{catalog: catalog, in: in, res: &Resolution{}, unbound: map[string]*UnboundNeed{}, shared: map[string][]*LockPins{}}
+		r := &resolver{catalog: catalog, in: in, res: &Resolution{}, unbound: map[string]*UnboundNeed{}, shared: map[string][]*LockPins{},
+			sharedCaps: sharedCaps, perKeyUse: map[string]string{}}
 		if in.App != nil {
 			r.appID = in.App.ID
 		}
@@ -489,6 +598,7 @@ func Resolve(catalog *Catalog, in Input) (*Resolution, error) {
 				r.shared[key] = append(r.shared[key], locks[id])
 			}
 		}
+		r.reservePerKey()
 		for _, agent := range in.Agents {
 			for _, need := range agent.Needs {
 				if err := r.walk(agent, need, "", nil); err != nil {
@@ -529,6 +639,57 @@ type resolver struct {
 	// shared holds, per key of a guild-scoped need, the locks of every agent
 	// that shares it.
 	shared map[string][]*LockPins
+	// sharedCaps holds, per key of a guild-scoped need, the capabilities
+	// every agent sharing it asks for: the need is resolved against them
+	// all, so one key never splits into per-agent profiles.
+	sharedCaps map[string][]string
+	// perKeyUse maps an agent and a profile of a per-key implementation to
+	// the key it serves.
+	perKeyUse map[string]string
+}
+
+// reservePerKey records, before any need is walked, the profiles of
+// per-key implementations that launch choices and key defaults give an
+// agent's needs: those name their key, so a type or system default walked
+// earlier must not take the profile for another key of the agent. Without
+// it, which key kept its store depended on the order of the needs.
+func (r *resolver) reservePerKey() {
+	for _, agent := range r.in.Agents {
+		for _, need := range agent.Needs {
+			for _, profileID := range r.namedProfiles(agent, need) {
+				profile, problem := r.catalog.fit(profileID, need)
+				if problem != "" || profile == nil {
+					continue
+				}
+				if r.catalog.perKey(profile) {
+					use := agent.ID + "\x00" + profile.ID
+					if _, taken := r.perKeyUse[use]; !taken {
+						r.perKeyUse[use] = need.Key
+					}
+				}
+				break
+			}
+		}
+	}
+}
+
+// namedProfiles are the profiles that name a need's key, in the order the
+// need tries them: its launch choice, a choice for this launch, agent
+// defaults, then key defaults.
+func (r *resolver) namedProfiles(agent AgentInput, need registry.Need) []string {
+	if profileID, ok := agent.LaunchProfiles[need.Key]; ok {
+		return []string{profileID}
+	}
+	var out []string
+	for _, step := range defaultSteps {
+		if step.match != MatchKey && step.match != MatchAgent {
+			continue
+		}
+		if profileID, problem := r.stepProfile(step.level, step.match, agent, need); problem == "" && profileID != "" {
+			out = append(out, profileID)
+		}
+	}
+	return out
 }
 
 // walk binds one need. via is the profile whose resolver needs it; chain
@@ -545,27 +706,98 @@ func (r *resolver) walk(agent AgentInput, need registry.Need, via string, chain 
 	if spec, ok := r.in.GuildExplicit[need.Key]; ok && (spec.ProvidedType == "" || need.Type == "" || spec.ProvidedType == need.Type) {
 		return nil
 	}
-	profile, level, reasons, noFit, err := r.boundVersion(agent, need, chain)
+	if need.Shared() {
+		need.Capabilities = joinScopes(need.Capabilities, r.sharedCaps[need.Key])
+	}
+	profile, level, match, reasons, noFit, err := r.boundVersion(agent, need, via, chain)
 	if err != nil {
 		return err
 	}
 	if profile != nil {
-		return r.bind(agent, need, profile, level, via, chain)
+		return r.bind(agent, need, profile, level, match, via, chain)
 	}
 	r.markUnbound(agent, need, via, reasons, noFit)
 	return nil
 }
 
-// boundVersion is boundProfile with a version chosen for the agent: the app's
-// binding, else the organization's default, the first whose profile has a
-// version that fits. reasons say why the bindings passed over don't fit, and
-// noFit is set when one was passed over for its versions.
-func (r *resolver) boundVersion(agent AgentInput, need registry.Need, chain []string) (profile *Profile, level string, reasons []string, noFit *NoFittingVersion, err error) {
-	for _, level := range []string{LevelApp, LevelOrg} {
-		if level == LevelApp && r.appID == "" {
-			continue
+// defaultSteps are the defaults a need not chosen at launch is resolved
+// against, in order (agent-and-personal-defaults.md, "Which default
+// applies"): a choice for this launch, then agent defaults, key defaults and
+// type defaults, at each the person's own for the app first, the app's before
+// the organization's, then the type's system default.
+var defaultSteps = []struct{ level, match string }{
+	{LevelChoice, MatchKey},
+	{LevelPersonal, MatchAgent}, {LevelApp, MatchAgent},
+	{LevelPersonal, MatchKey}, {LevelApp, MatchKey}, {LevelOrg, MatchKey},
+	{LevelPersonal, MatchType}, {LevelApp, MatchType}, {LevelOrg, MatchType},
+	{LevelSystem, MatchSystem},
+}
+
+// stepProfile is the profile one step gives a need, or why it gives none.
+func (r *resolver) stepProfile(level, match string, agent AgentInput, need registry.Need) (profileID, problem string) {
+	if (level == LevelApp || level == LevelPersonal) && r.appID == "" {
+		return "", ""
+	}
+	switch {
+	case level == LevelChoice:
+		return r.in.Choices[ChoiceKey(need.Key, need.Type)], ""
+	case match == MatchAgent:
+		profileID = r.catalog.agentBindingFor(level, r.appID, agent.defaultsID(), need)
+	case match == MatchKey:
+		return r.catalog.bindingFor(level, r.appID, need)
+	case match == MatchType:
+		return r.catalog.typeBindingFor(level, r.appID, need), ""
+	case match == MatchSystem:
+		if def := r.catalog.System[need.Type]; def != nil && need.Type != "" {
+			return def.ProfileID, def.Problem
 		}
-		profileID, problem := r.catalog.bindingFor(level, r.appID, need)
+		return "", ""
+	}
+	// An agent's default can't split a need agents share: one binding
+	// serves them all.
+	if match == MatchAgent && profileID != "" && need.Shared() {
+		return "", fmt.Sprintf("%q is shared by the app's agents, so one agent's default can't set it", need.Key)
+	}
+	return profileID, ""
+}
+
+// defaultsID is the id agent defaults name the agent by.
+func (a AgentInput) defaultsID() string {
+	if a.DefaultsID != "" {
+		return a.DefaultsID
+	}
+	return a.ID
+}
+
+// stepLabel names a step in the reasons a need is unbound.
+func stepLabel(level, match string) string {
+	if level == LevelChoice {
+		return "choice for this launch"
+	}
+	if level == LevelPersonal {
+		return "your " + match + " default"
+	}
+	switch match {
+	case MatchAgent:
+		return "agent default"
+	case MatchType:
+		return level + " type default"
+	case MatchSystem:
+		return "system default"
+	}
+	return level + " binding"
+}
+
+// boundVersion is the first default whose profile has a version that fits
+// the need for the agent. reasons say why the defaults passed over don't fit,
+// and noFit is set when one was passed over for its versions.
+func (r *resolver) boundVersion(agent AgentInput, need registry.Need, via string, chain []string) (profile *Profile, level, match string, reasons []string, noFit *NoFittingVersion, err error) {
+	// A launch field left unchanged limits its agent's own need, not a
+	// resolver's need of the same key.
+	limit, limited := agent.Limits[need.Key]
+	limited = limited && via == ""
+	for _, step := range defaultSteps {
+		profileID, problem := r.stepProfile(step.level, step.match, agent, need)
 		if problem == "" && profileID == "" {
 			continue
 		}
@@ -574,53 +806,77 @@ func (r *resolver) boundVersion(agent AgentInput, need registry.Need, chain []st
 		if problem == "" {
 			chosen, problem, missing, err = r.choose(profileID, agent, need, chain)
 			if err != nil {
-				return nil, "", nil, nil, err
+				return nil, "", "", nil, nil, err
 			}
 		}
+		if problem == "" && limited {
+			problem = limit.Problem(chosen)
+		}
+		if problem == "" && step.match != MatchKey && step.match != MatchAgent {
+			problem = r.perKeyProblem(agent, need, chosen)
+		}
 		if problem != "" {
-			reasons = append(reasons, level+" binding: "+problem)
+			reasons = append(reasons, stepLabel(step.level, step.match)+": "+problem)
 			if noFit == nil {
 				noFit = missing
 			}
 			continue
 		}
-		return chosen, level, reasons, nil, nil
+		return chosen, step.level, step.match, reasons, nil, nil
 	}
-	return nil, "", reasons, noFit, nil
+	return nil, "", "", reasons, noFit, nil
 }
 
-// boundProfile is the profile the app's binding of the need gives it, else
-// the organization's default: the first that exists and fits. reasons say
-// why the bindings passed over don't fit.
-func (c *Catalog) boundProfile(appID string, need registry.Need) (profile *Profile, level string, reasons []string) {
-	for _, level := range []string{LevelApp, LevelOrg} {
-		if level == LevelApp && appID == "" {
-			continue
-		}
-		profileID, problem := c.bindingFor(level, appID, need)
-		if problem == "" && profileID == "" {
-			continue
-		}
-		if problem == "" {
-			profile, problem = c.fit(profileID, need)
-		}
-		if problem != "" {
-			reasons = append(reasons, level+" binding: "+problem)
-			continue
-		}
-		return profile, level, reasons
+// perKeyProblem says why a type or system default can't serve the need: its
+// profile's implementation keeps storage by agent, not by key, and another
+// key of the agent already uses the profile.
+func (r *resolver) perKeyProblem(agent AgentInput, need registry.Need, profile *Profile) string {
+	if !r.catalog.perKey(profile) {
+		return ""
 	}
-	return nil, "", reasons
-}
-
-// DefaultProfile is the profile an agent's need takes when nothing chosen
-// at launch binds it: the app's binding, else the organization's default,
-// when it fits. It is empty when neither does.
-func (c *Catalog) DefaultProfile(appID string, need registry.Need) string {
-	if profile, _, _ := c.boundProfile(appID, need); profile != nil {
-		return profile.ID
+	if key, ok := r.perKeyUse[agent.ID+"\x00"+profile.ID]; ok && key != need.Key {
+		return fmt.Sprintf("profile %q already serves %q of agent %q, and %s keeps one store per agent, so a second key would share it", profile.ID, key, agent.Name, profile.ImplementationID)
 	}
 	return ""
+}
+
+// bind records a need's profile, from a launch choice (match empty) or a
+// default, and walks the needs of its resolver. A per-key profile is
+// recorded against the key it serves, and a system default's profile not
+// yet stored is one the launch stores, however it was chosen.
+func (r *resolver) bind(agent AgentInput, need registry.Need, profile *Profile, level, match, via string, chain []string) error {
+	if r.catalog.perKey(profile) {
+		if _, ok := r.perKeyUse[agent.ID+"\x00"+profile.ID]; !ok {
+			r.perKeyUse[agent.ID+"\x00"+profile.ID] = need.Key
+		}
+	}
+	if profile.Virtual {
+		if r.res.VirtualRows == nil {
+			r.res.VirtualRows = map[string]*store.DependencyProfile{}
+		}
+		r.res.VirtualRows[profile.ID] = r.catalog.VirtualRow(profile.ID)
+	}
+	r.res.Bound = append(r.res.Bound, BoundNeed{
+		AgentID: agent.ID, Need: need, Level: level, ProfileID: profile.ID, ImplementationVersion: profile.ImplementationVersion,
+		Spec: profile.BoundSpec(), Package: profile.Package, Via: via, Match: match, Virtual: profile.Virtual,
+	})
+	return r.walkResolverNeeds(agent, need, profile, chain)
+}
+
+// DefaultFor is what a need gets when nothing is chosen for it at launch, by
+// the steps Resolve takes: the profile, its level and how it matched, empty
+// when the need is unbound. No agent's lock is applied: a launch resolves
+// again, with them (a launch field's default, which shows this, isn't sent
+// unless changed).
+func (c *Catalog) DefaultFor(appID string, need registry.Need) (profile *Profile, level, match string) {
+	r := &resolver{catalog: c, appID: appID, res: &Resolution{}, unbound: map[string]*UnboundNeed{},
+		shared: map[string][]*LockPins{}, sharedCaps: map[string][]string{}, perKeyUse: map[string]string{}}
+	agent := AgentInput{ID: "", Name: "", Explicit: map[string]protocol.DependencySpec{}, LaunchProfiles: map[string]string{}}
+	chosen, level, match, _, _, err := r.boundVersion(agent, need, "", nil)
+	if err != nil || chosen == nil {
+		return nil, "", ""
+	}
+	return chosen, level, match
 }
 
 // bindLaunch binds a need to the profile chosen for it at launch. Only an
@@ -634,7 +890,7 @@ func (r *resolver) bindLaunch(agent AgentInput, need registry.Need, profileID st
 	if recorded := agent.LaunchVersions[need.Key]; recorded != "" {
 		if profile := r.catalog.ProfileAt(profileID, recorded); profile != nil {
 			if _, problem := r.catalog.fit(profileID, need); problem == "" {
-				return r.bind(agent, need, profile, LevelLaunch, "", chain)
+				return r.bind(agent, need, profile, LevelLaunch, "", "", chain)
 			}
 		}
 	}
@@ -645,16 +901,7 @@ func (r *resolver) bindLaunch(agent AgentInput, need registry.Need, profileID st
 	if problem != "" {
 		return SpecErrorf("need %q of agent %q can't use the profile chosen at launch: %s", need.Key, agent.Name, problem)
 	}
-	return r.bind(agent, need, profile, LevelLaunch, "", chain)
-}
-
-// bind records a need's profile and walks the needs of its resolver.
-func (r *resolver) bind(agent AgentInput, need registry.Need, profile *Profile, level, via string, chain []string) error {
-	r.res.Bound = append(r.res.Bound, BoundNeed{
-		AgentID: agent.ID, Need: need, Level: level, ProfileID: profile.ID, ImplementationVersion: profile.ImplementationVersion,
-		Spec: profile.BoundSpec(), Package: profile.Package, Via: via,
-	})
-	return r.walkResolverNeeds(agent, need, profile, chain)
+	return r.bind(agent, need, profile, LevelLaunch, "", "", chain)
 }
 
 // walkResolverNeeds walks the needs of a bound profile's resolver, for the
@@ -735,7 +982,7 @@ func (r *resolver) markUnbound(agent AgentInput, need registry.Need, via string,
 	entry.Need.Capabilities = joinScopes(entry.Need.Capabilities, need.Capabilities)
 	if via != "" && !containsString(entry.Via, via) {
 		name := via
-		if profile, ok := r.catalog.Profiles[via]; ok && profile.DisplayName != "" {
+		if profile := r.catalog.Lookup(via); profile != nil && profile.DisplayName != "" {
 			name = profile.DisplayName
 		}
 		entry.Via = append(entry.Via, via)
@@ -753,6 +1000,9 @@ func (r *resolver) markUnbound(agent AgentInput, need registry.Need, via string,
 	if !containsString(entry.AgentIDs, agent.ID) {
 		entry.AgentIDs = append(entry.AgentIDs, agent.ID)
 		entry.AgentNames = append(entry.AgentNames, agent.Name)
+	}
+	if limit, ok := agent.Limits[need.Key]; ok && via == "" {
+		entry.Limits = append(entry.Limits, limit)
 	}
 }
 

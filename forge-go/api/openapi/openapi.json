@@ -2995,6 +2995,10 @@
           "version": {
             "title": "Version",
             "type": "string"
+          },
+          "app_id": {
+            "type": "string",
+            "description": "The installed app the blueprint came from."
           }
         },
         "required": [
@@ -3966,6 +3970,26 @@
           "fields": {"type": "array", "items": {"type": "string"}}
         }
       },
+      "LaunchDependencyChoice": {
+        "description": "A profile chosen for one launch, for every need of a key and type.",
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "provided_type": {
+            "type": "string"
+          },
+          "profile_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "provided_type",
+          "profile_id"
+        ],
+        "type": "object"
+      },
       "LaunchPreflightRequest": {
         "description": "Request to evaluate the exact blueprint launch plan before launch.",
         "properties": {
@@ -3982,6 +4006,14 @@
           "guild_id": {"type": "string", "title": "Guild Id"},
           "guild_name": {"type": "string", "title": "Guild Name"},
           "launch_preset": {"type": "string", "title": "Launch Preset", "description": "The id of the preset the chat starts from. Send the same id at launch."},
+          "dependency_choices": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LaunchDependencyChoice"
+            },
+            "title": "Dependency Choices",
+            "description": "Profiles chosen for this launch in its requirements step, each for every need of a key and type, by someone who may not set a default. Send the same ones at launch."
+          },
           "org_id": {"type": "string", "title": "Org Id"},
           "user_id": {"type": "string", "title": "User Id"}
         },
@@ -4031,6 +4063,14 @@
             "description": "The id of the preset the chat starts from, recorded on the guild's app record.",
             "title": "Launch Preset",
             "type": "string"
+          },
+          "dependency_choices": {
+            "description": "The profiles chosen for this launch in its requirements step, as the preflight was sent them.",
+            "items": {
+              "$ref": "#/components/schemas/LaunchDependencyChoice"
+            },
+            "title": "Dependency Choices",
+            "type": "array"
           },
           "org_id": {
             "title": "Org Id",
@@ -6215,6 +6255,56 @@
           "no_fitting_version": {
             "$ref": "#/components/schemas/LaunchNoFittingVersion",
             "description": "Present when the need is unbound because its profile has no stored version that fits the agent's lock."
+          },
+          "choices": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DependencyChoice"
+            },
+            "description": "What the need can be bound to, in the order to offer them: the app's preferred implementation, the organization's profiles that are ready, those missing credentials, then presets and implementations not set up yet, each by name. Implementations an app store offers aren't among them."
+          }
+        }
+      },
+      "DependencyChoice": {
+        "type": "object",
+        "title": "DependencyChoice",
+        "required": [
+          "kind",
+          "implementation_id",
+          "display_name"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "profile",
+              "preset",
+              "implementation"
+            ]
+          },
+          "profile_id": {
+            "type": "string"
+          },
+          "implementation_id": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string",
+            "description": "The implementation version a preset or implementation is set up at: the newest stored."
+          },
+          "preset": {
+            "type": "string",
+            "description": "The preset's profile id."
+          },
+          "display_name": {
+            "type": "string"
+          },
+          "preferred": {
+            "type": "boolean"
+          },
+          "ready": {
+            "type": "boolean",
+            "description": "A profile whose credentials are all configured."
           }
         }
       },
@@ -6352,8 +6442,21 @@
           "app_id": {
             "type": "string"
           },
+          "match": {
+            "type": "string",
+            "enum": [
+              "key",
+              "type",
+              "agent"
+            ]
+          },
+          "agent_id": {
+            "type": "string",
+            "description": "The app's agent an agent default is for, by its blueprint id."
+          },
           "key": {
-            "type": "string"
+            "type": "string",
+            "description": "The need key; empty for a type default."
           },
           "provided_type": {
             "type": "string"
@@ -6367,12 +6470,194 @@
           }
         }
       },
+      "DependencyDefaults": {
+        "type": "object",
+        "required": [
+          "system",
+          "unbound",
+          "apps",
+          "unused_agent_defaults"
+        ],
+        "properties": {
+          "system": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SystemDependencyDefault"
+            },
+            "description": "The system defaults, by type."
+          },
+          "unbound": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Needs of the organization's installed apps that nothing binds, each with its app, agents and reasons."
+          },
+          "apps": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AppNeedsResolution"
+            },
+            "description": "Each installed app version's needs, its resolvers' included, with what each resolves to when a launch chooses nothing."
+          },
+          "unused_agent_defaults": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UnusedAgentDefault"
+            },
+            "description": "Agent defaults no installed app version uses, each with why."
+          }
+        }
+      },
+      "AppNeedsResolution": {
+        "type": "object",
+        "required": [
+          "app_id",
+          "version",
+          "needs"
+        ],
+        "properties": {
+          "app_id": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          },
+          "needs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/NeedResolution"
+            }
+          }
+        }
+      },
+      "NeedResolution": {
+        "type": "object",
+        "required": [
+          "key",
+          "provided_type",
+          "agent_names",
+          "via",
+          "agent_ids",
+          "agent_default_ids"
+        ],
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "provided_type": {
+            "type": "string"
+          },
+          "agent_names": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "agent_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The row's agents, as agent_names names them. A need whose agents resolve differently has a row per agent."
+          },
+          "shared": {
+            "type": "boolean",
+            "description": "The agents share the need: no agent default sets it."
+          },
+          "agent_default_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The row's agents an agent default can be set for: named by an explicit id, for a need they don't share."
+          },
+          "via": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The profiles whose resolvers need it."
+          },
+          "profile_id": {
+            "type": "string",
+            "description": "The profile it gets; empty when nothing binds it."
+          },
+          "profile_name": {
+            "type": "string"
+          },
+          "level": {
+            "type": "string",
+            "enum": [
+              "app",
+              "org",
+              "system"
+            ]
+          },
+          "match": {
+            "type": "string",
+            "enum": [
+              "agent",
+              "key",
+              "type",
+              "system"
+            ]
+          },
+          "reasons": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Why bindings were passed over."
+          }
+        }
+      },
+      "SystemDependencyDefault": {
+        "type": "object",
+        "required": [
+          "provided_type",
+          "source"
+        ],
+        "properties": {
+          "provided_type": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "config",
+              "implementation"
+            ],
+            "description": "Forge's configuration (dependency-defaults.yaml), or an implementation's preset marked default."
+          },
+          "profile_id": {
+            "type": "string",
+            "description": "The profile the default binds; empty when it doesn't apply."
+          },
+          "profile_name": {
+            "type": "string"
+          },
+          "implementation_id": {
+            "type": "string"
+          },
+          "preset": {
+            "type": "string"
+          },
+          "stored": {
+            "type": "boolean",
+            "description": "Whether the profile is stored; a profile not yet stored is created by the first launch that uses it."
+          },
+          "problem": {
+            "type": "string",
+            "description": "Why the default doesn't apply."
+          }
+        }
+      },
       "DependencyBindingRequest": {
         "type": "object",
         "title": "DependencyBindingRequest",
         "required": [
           "level",
-          "key",
           "profile_id"
         ],
         "properties": {
@@ -6386,8 +6671,22 @@
           "app_id": {
             "type": "string"
           },
+          "match": {
+            "type": "string",
+            "enum": [
+              "key",
+              "type",
+              "agent"
+            ],
+            "description": "key (the default): a key default, for needs of this key. type: a type default, naming no key, for every need of provided_type. agent: an agent default, for one agent's need of an app, naming agent_id, key and provided_type (level app)."
+          },
+          "agent_id": {
+            "type": "string",
+            "description": "The app's agent an agent default is for, by its blueprint id."
+          },
           "key": {
-            "type": "string"
+            "type": "string",
+            "description": "The need key; empty for a type default."
           },
           "provided_type": {
             "type": "string"
@@ -6731,6 +7030,10 @@
           "effects"
         ],
         "properties": {
+          "per_key": {
+            "type": "boolean",
+            "description": "The objects the resolver makes keep their storage by dependency key: a type or system default serves one key of an agent."
+          },
           "id": {
             "type": "string"
           },
@@ -6907,6 +7210,137 @@
           "optional": {
             "type": "boolean",
             "description": "Injected when bound and skipped when not: the resolver works without it."
+          }
+        }
+      },
+      "DeleteDependencyProfileResponse": {
+        "type": "object",
+        "title": "DeleteDependencyProfileResponse",
+        "required": [
+          "personal_defaults_removed"
+        ],
+        "properties": {
+          "personal_defaults_removed": {
+            "type": "integer",
+            "description": "How many people's own defaults named the profile and were removed with it."
+          }
+        }
+      },
+      "PersonalDependencyDefaultRequest": {
+        "type": "object",
+        "title": "PersonalDependencyDefaultRequest",
+        "required": [
+          "app_id",
+          "match",
+          "profile_id"
+        ],
+        "properties": {
+          "app_id": {
+            "type": "string"
+          },
+          "match": {
+            "type": "string",
+            "enum": [
+              "agent",
+              "key",
+              "type"
+            ],
+            "description": "agent: one agent's need, naming agent_id, key and provided_type. key: the app's needs of key. type: the app's needs of provided_type, naming no key."
+          },
+          "agent_id": {
+            "type": "string"
+          },
+          "key": {
+            "type": "string"
+          },
+          "provided_type": {
+            "type": "string"
+          },
+          "profile_id": {
+            "type": "string"
+          }
+        }
+      },
+      "PersonalDependencyDefault": {
+        "type": "object",
+        "title": "PersonalDependencyDefault",
+        "required": [
+          "app_id",
+          "match",
+          "profile_id",
+          "updated_at"
+        ],
+        "properties": {
+          "app_id": {
+            "type": "string"
+          },
+          "match": {
+            "type": "string",
+            "enum": [
+              "agent",
+              "key",
+              "type"
+            ]
+          },
+          "agent_id": {
+            "type": "string"
+          },
+          "agent_name": {
+            "type": "string",
+            "description": "The agent's name, as the app's blueprint gives it, for an agent's default."
+          },
+          "key": {
+            "type": "string"
+          },
+          "provided_type": {
+            "type": "string"
+          },
+          "profile_id": {
+            "type": "string"
+          },
+          "profile_name": {
+            "type": "string",
+            "description": "The profile's display name, when it can be used."
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "UnusedAgentDefault": {
+        "type": "object",
+        "title": "UnusedAgentDefault",
+        "required": [
+          "app_id",
+          "agent_id",
+          "key",
+          "provided_type",
+          "profile_id",
+          "reason"
+        ],
+        "properties": {
+          "app_id": {
+            "type": "string"
+          },
+          "agent_id": {
+            "type": "string"
+          },
+          "agent_name": {
+            "type": "string",
+            "description": "The agent's name, when an installed version of the app has it."
+          },
+          "key": {
+            "type": "string"
+          },
+          "provided_type": {
+            "type": "string"
+          },
+          "profile_id": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
           }
         }
       }
@@ -7814,7 +8248,7 @@
                 }
               }
             },
-            "description": "Request from another site"
+            "description": "Request from another site, or, without the org.dependencies.manage permission, removing the organization's last version of an app that defaults or overrides name"
           },
           "500": {
             "content": {
@@ -13200,6 +13634,50 @@
         }
       }
     },
+    "/catalog/dependency-defaults": {
+      "get": {
+        "operationId": "listDependencyDefaults",
+        "summary": "List Dependency Defaults",
+        "description": "The system defaults by type, read-only: what a need of each type gets when no binding covers it, and where that comes from (Forge's configuration or an implementation's default preset). Also the needs of the organization's installed apps that nothing binds. Identity rules are those of listDependencyBindings.",
+        "tags": [
+          "dependencies"
+        ],
+        "parameters": [
+          {
+            "name": "organization_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The organization. Defaults to Forge's local organization."
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DependencyDefaults"
+                }
+              }
+            },
+            "description": "The system defaults and the needs left unbound"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "description": "The request names another organization than X-Forge-Effective-Org, or, outside local identity mode, has no X-Forge-Effective-Org"
+          }
+        }
+      }
+    },
     "/catalog/dependency-bindings": {
       "get": {
         "operationId": "listDependencyBindings",
@@ -13226,6 +13704,15 @@
               "type": "string"
             },
             "description": "Only this app's bindings."
+          },
+          {
+            "name": "agent_defaults",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            },
+            "description": "Include agent defaults (match agent). Left out, the list has only key and type defaults, as before agent defaults."
           }
         ],
         "responses": {
@@ -13383,13 +13870,36 @@
             "description": "The app, for an app binding."
           },
           {
-            "name": "key",
+            "name": "match",
             "in": "query",
-            "required": true,
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "key",
+                "type",
+                "agent"
+              ]
+            },
+            "description": "key (the default), type, or agent (with agent_id)."
+          },
+          {
+            "name": "agent_id",
+            "in": "query",
+            "required": false,
             "schema": {
               "type": "string"
             },
-            "description": "The need key."
+            "description": "The agent of an agent default (match agent)."
+          },
+          {
+            "name": "key",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The need key; omitted for a type default."
           },
           {
             "name": "provided_type",
@@ -13404,6 +13914,12 @@
         "responses": {
           "204": {
             "description": "Binding deleted"
+          },
+          "409": {
+            "description": "Removing it would leave a need of an installed app without a binding; the body says which"
+          },
+          "422": {
+            "description": "The match, level, agent, key or type don't name a default; the body says why"
           },
           "404": {
             "content": {
@@ -13425,7 +13941,7 @@
                 }
               }
             },
-            "description": "Request from another site"
+            "description": "Request from another site, or the caller lacks the org.dependencies.manage permission"
           }
         }
       }
@@ -13529,7 +14045,7 @@
                 }
               }
             },
-            "description": "Request from another site"
+            "description": "Request from another site, or the caller lacks the org.dependencies.manage permission"
           }
         }
       }
@@ -13651,7 +14167,7 @@
                 }
               }
             },
-            "description": "The change would leave a binding with another type, would leave a need of an installed app newly unbound (its capabilities or its resolver's needs changed), or its packages don't fit an installed app's locked agents"
+            "description": "The change would leave a binding with another type, would leave a need of an installed app newly unbound (its capabilities or its resolver's needs changed), its packages don't fit an installed app's locked agents, or a new profile's id was taken meanwhile with other settings"
           },
           "504": {
             "content": {
@@ -13683,7 +14199,7 @@
                 }
               }
             },
-            "description": "Request from another site"
+            "description": "Request from another site, or, without the org.dependencies.manage permission, a change to a stored profile or a new profile at an id a system default gives or names"
           }
         }
       },
@@ -13723,8 +14239,15 @@
           }
         ],
         "responses": {
-          "204": {
-            "description": "Profile deleted, its bindings moved or deleted"
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeleteDependencyProfileResponse"
+                }
+              }
+            },
+            "description": "Deleted, with its bindings removed or moved to rebind_to; the people's own defaults that named it are removed, and counted."
           },
           "422": {
             "content": {
@@ -13777,7 +14300,7 @@
                 }
               }
             },
-            "description": "Request from another site"
+            "description": "Request from another site, or the caller lacks the org.dependencies.manage permission"
           }
         }
       }
@@ -13975,7 +14498,166 @@
                 }
               }
             },
-            "description": "Request from another site"
+            "description": "Request from another site, or the implementation would change a type's system default and the caller lacks the org.dependencies.manage permission"
+          }
+        }
+      }
+    },
+    "/api/me/dependency-defaults": {
+      "get": {
+        "operationId": "listMyDependencyDefaults",
+        "summary": "List My Dependency Defaults",
+        "tags": [
+          "dependencies"
+        ],
+        "description": "The caller's own defaults in the organization, for its apps (agent-and-personal-defaults.md). Takes the identity rule: the caller and organization are the local ones in local identity mode, else those X-Forge-Effective-User and X-Forge-Effective-Org vouch for. A person reads and writes only their own defaults; membership is all it needs.",
+        "parameters": [
+          {
+            "name": "organization_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/PersonalDependencyDefault"
+                  }
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "403": {
+            "description": "Outside local identity mode, a request without the identity headers"
+          }
+        }
+      },
+      "put": {
+        "operationId": "saveMyDependencyDefault",
+        "summary": "Save My Dependency Default",
+        "tags": [
+          "dependencies"
+        ],
+        "description": "Saves the caller's own default for an installed app, replacing one for the same need. Used only for the caller's launches, read before everyone's at each match. Takes the identity rule: the caller and organization are the local ones in local identity mode, else those X-Forge-Effective-User and X-Forge-Effective-Org vouch for. A person reads and writes only their own defaults; membership is all it needs.",
+        "parameters": [
+          {
+            "name": "organization_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PersonalDependencyDefaultRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PersonalDependencyDefault"
+                }
+              }
+            },
+            "description": "Saved"
+          },
+          "409": {
+            "description": "The profile was deleted meanwhile"
+          },
+          "422": {
+            "description": "The app isn't installed, the profile can't be used or provides another type, or the agent default is refused"
+          },
+          "403": {
+            "description": "Outside local identity mode, a request without the identity headers"
+          }
+        }
+      },
+      "delete": {
+        "operationId": "deleteMyDependencyDefault",
+        "summary": "Delete My Dependency Default",
+        "tags": [
+          "dependencies"
+        ],
+        "description": "Removes one of the caller's own defaults. Takes the identity rule: the caller and organization are the local ones in local identity mode, else those X-Forge-Effective-User and X-Forge-Effective-Org vouch for. A person reads and writes only their own defaults; membership is all it needs.",
+        "parameters": [
+          {
+            "name": "organization_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "app_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "match",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "agent_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "key",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "provided_type",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Removed"
+          },
+          "404": {
+            "description": "No such default"
+          },
+          "422": {
+            "description": "The match names the wrong fields"
+          },
+          "403": {
+            "description": "Outside local identity mode, a request without the identity headers"
           }
         }
       }

@@ -240,7 +240,7 @@ func effectRequirement(effect guild.GuildEffect, agreements []store.DependencyEf
 		described.NeedKeys = append([]string(nil), profileKeys[effect.ProfileID]...)
 		sort.Strings(described.NeedKeys)
 		if catalog != nil {
-			if profile := catalog.Profiles[effect.ProfileID]; profile != nil {
+			if profile := catalog.Lookup(effect.ProfileID); profile != nil {
 				described.ProvidedType = profile.ProvidedType
 			}
 		}

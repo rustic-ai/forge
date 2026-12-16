@@ -442,6 +442,11 @@ func (s *Server) planGuildUpgrade(r *http.Request, model *store.GuildModel, user
 			delete(spec.Properties, key)
 		}
 	}
+	// The chat keeps whose defaults it reads: an update changes its app, not
+	// its owner (a chat recorded with no person stays so).
+	if owner, ok := model.Properties[guild.DependencyDefaultsOfProperty].(string); ok {
+		guild.SetDependencyDefaultsOf(spec, owner)
+	}
 	launchSpec, err := copyGuildSpec(spec)
 	if err != nil {
 		return nil, err

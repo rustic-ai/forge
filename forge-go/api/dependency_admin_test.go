@@ -102,7 +102,7 @@ func TestDependencyProfilesAndBindingsAPI(t *testing.T) {
 
 	// Deleting a bound profile without rebind_to deletes its bindings.
 	rr = callHandler(t, s.handleDeleteDependencyProfile(), http.MethodDelete, "/catalog/dependency-profiles/search"+q, nil, map[string]string{"profile_id": "search"})
-	require.Equal(t, http.StatusNoContent, rr.Code, rr.Body.String())
+	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
 	remaining, err := db.ListDependencyBindings(testOrgID)
 	require.NoError(t, err)
 	require.Empty(t, remaining)
@@ -494,4 +494,37 @@ func TestProfileLeavingTheResolverKeyPropertyUnsetUsesTheSchemaDefault(t *testin
 	needs, err := catalog.Profiles["store"].ResolvedNeeds()
 	require.NoError(t, err)
 	require.Equal(t, []dependencies.ImplementationNeed{{Key: "helper", Type: "t.Helper"}}, needs)
+}
+
+func TestAChoiceForThisLaunchMeetsAnUnboundNeed(t *testing.T) {
+	useNeedsRegistry(t)
+	db := newFixtureStore(t)
+	s := NewServer(db, nil, nil, nil, nil, ":0")
+	deptest.Implementation(t, db, dependencies.Implementation{ID: "com.example.search", ClassName: "search.Resolver", ProvidedType: testSearchType})
+	deptest.Profile(t, db, testOrgID, "search", "com.example.search", nil, nil)
+	spec := &protocol.GuildSpec{ID: "g", Name: "G", Agents: []protocol.AgentSpec{
+		{ID: "g#a", Name: "A", ClassName: testSearcherClass},
+		{ID: "g#b", Name: "B", ClassName: testSearcherClass},
+	}}
+	blocked, err := s.evaluateRequirements(spec, nil, testOrgID, effectContext{})
+	require.NoError(t, err)
+	require.False(t, blocked.Ready)
+
+	// Someone who may not set a default chooses the profile for this launch:
+	// it serves the need both agents share, and nothing is saved.
+	choices := []guild.DependencyChoice{{Key: "search", ProvidedType: testSearchType, ProfileID: "search"}}
+	require.NoError(t, setDependencyChoices(spec, choices, newProfileSource(db, testOrgID)))
+	ready, err := s.evaluateRequirements(spec, nil, testOrgID, effectContext{})
+	require.NoError(t, err)
+	require.True(t, ready.Ready, "%+v", ready.Requirements)
+	require.Equal(t, []string{"search"}, ready.Profiles)
+	bindings, err := db.ListDependencyBindings(testOrgID)
+	require.NoError(t, err)
+	require.Empty(t, bindings)
+	require.NotEqual(t, blocked.Fingerprint, ready.Fingerprint)
+
+	// A choice of a profile that doesn't exist or provides another type is
+	// refused.
+	require.Error(t, setDependencyChoices(spec, []guild.DependencyChoice{{Key: "search", ProvidedType: testSearchType, ProfileID: "nope"}}, newProfileSource(db, testOrgID)))
+	require.Error(t, setDependencyChoices(spec, []guild.DependencyChoice{{Key: "search", ProvidedType: "other.Type", ProfileID: "search"}}, newProfileSource(db, testOrgID)))
 }

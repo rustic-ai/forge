@@ -166,3 +166,18 @@ func TestAddedAgentWithAnotherImplementationGetsItsOwnEnvironment(t *testing.T) 
 	require.NotEqual(t, key(gpt), key(local), "a model of another implementation gets its own environment")
 	require.Equal(t, gpt.ForgeLock.File, local.ForgeLock.File, "both use the class's lock")
 }
+
+// A chat the guild manager creates records its creator as whose own
+// defaults it reads, whatever the spec it was sent says.
+func TestAnEnsuredGuildReadsItsCreatorsDefaults(t *testing.T) {
+	ts, db := newManagerTestServer(t)
+	spec := &protocol.GuildSpec{ID: "g-ensured", Name: "G", Description: "d",
+		Properties: map[string]interface{}{guild.DependencyDefaultsOfProperty: "someone-else"}}
+	resp := jsonRequest(t, http.MethodPost, ts.URL+"/manager/guilds/ensure",
+		EnsureGuildRequest{GuildSpec: spec, OrganizationID: testOrgID, CreatedBy: "user-1"}, nil)
+	_ = resp.Body.Close()
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	model, err := db.GetGuild("g-ensured")
+	require.NoError(t, err)
+	require.Equal(t, "user-1", model.Properties[guild.DependencyDefaultsOfProperty])
+}

@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -99,7 +100,14 @@ func (s *Server) checkPendingVersions(ctx context.Context, orgID string) {
 // checkVersion runs the checks for a new version of a profile's
 // implementation and records the result.
 func (s *Server) checkVersion(ctx context.Context, orgID, profileID, ver string) {
-	defer s.dependencyWrites.lock(orgID)()
+	// The checks run without the lock, which only the record takes: one
+	// that finds the settings changed since it read them skips the record,
+	// and the next round checks again (dependency-defaults.md, "Integrity").
+	version, err := s.store.DependencyWriteVersion(orgID)
+	if err != nil {
+		slog.Error("version check couldn't read the organization's dependency settings", "org", orgID, "profile", profileID, "error", err)
+		return
+	}
 	catalog, err := dependencies.LoadCatalog(s.store, orgID)
 	if err != nil {
 		slog.Warn("version check could not read dependency profiles", "org_id", orgID, "error", err)
@@ -114,7 +122,21 @@ func (s *Server) checkVersion(ctx context.Context, orgID, profileID, ver string)
 	}
 	record := func(state, problem string) {
 		check.State, check.Problem, check.CheckedAt = state, problem, time.Now().UTC()
-		if err := s.store.SaveDependencyVersionCheck(check); err != nil {
+		commit, err := s.dependencyWrites.lock(s.store, orgID, version)
+		if errors.Is(err, store.ErrDependencyWriteConflict) {
+			slog.Info("version check not recorded: the organization's dependency settings changed meanwhile; the next round checks again",
+				"org_id", orgID, "profile", profileID, "implementation_version", ver)
+			return
+		}
+		if err != nil {
+			slog.Error("version check couldn't lock the organization's dependency settings", "org", orgID, "profile", profileID, "error", err)
+			return
+		}
+		err = s.store.SaveDependencyVersionCheck(check)
+		if commitErr := commit(); err == nil {
+			err = commitErr
+		}
+		if err != nil {
 			slog.Warn("version check could not be recorded", "org_id", orgID, "profile", profileID, "implementation_version", ver, "error", err)
 			return
 		}

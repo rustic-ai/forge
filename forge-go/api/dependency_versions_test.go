@@ -421,4 +421,7 @@ func TestHostedFitCheckRunsOnAFollower(t *testing.T) {
 	require.False(t, isLeaderRoute(httptest.NewRequest(http.MethodPut, "/catalog/dependency-profiles/search/implementation", nil)))
 	require.True(t, isLeaderRoute(httptest.NewRequest(http.MethodPost, "/catalog/blueprints/bp/guilds", nil)))
 	require.True(t, isLeaderRoute(httptest.NewRequest(http.MethodPost, "/catalog/blueprints/bp/guilds/preflight", nil)))
+	// The start reads the plan from the memory of the node that made it.
+	require.True(t, isLeaderRoute(httptest.NewRequest(http.MethodPost, "/api/guilds/g/upgrade/plan", nil)))
+	require.True(t, isLeaderRoute(httptest.NewRequest(http.MethodPost, "/rustic/api/guilds/g/upgrade/plan", nil)))
 }

@@ -58,6 +58,10 @@ const (
 	// PermissionOrgEffectsManage agrees to an effect for the organization, or
 	// withdraws the organization's agreement.
 	PermissionOrgEffectsManage Permission = "org.effects.manage"
+	// PermissionOrgDependenciesManage sets the defaults the organization's
+	// needs resolve to: its key and type defaults, for every app or one
+	// (dependency-defaults.md, "Who writes defaults").
+	PermissionOrgDependenciesManage Permission = "org.dependencies.manage"
 )
 
 // Role is who the caller is to a guild or the organization
@@ -97,6 +101,7 @@ var rolePermissions = map[Role][]Permission{
 	},
 	RoleOrgAdmin: {
 		PermissionOrgEffectsManage,
+		PermissionOrgDependenciesManage,
 	},
 }
 

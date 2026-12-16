@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/cbroglie/mustache"
 	"github.com/rustic-ai/forge/forge-go/dependencies"
 	"github.com/rustic-ai/forge/forge-go/guild"
 	"github.com/rustic-ai/forge/forge-go/guild/store"
@@ -295,7 +296,8 @@ func (s *Server) resolverNeedProblems(before, after *dependencies.Catalog, profi
 // when not empty) under before and after, and says which needs keep is
 // given are left unbound under after that weren't under before. A
 // resolution that fails outright (a cycle) under after is a problem too. An
-// install whose needs can't be read is skipped: launch reports it.
+// install whose needs can't be read is skipped: launch reports it. A nil
+// before reports every need after leaves unbound.
 func (s *Server) newlyUnbound(before, after *dependencies.Catalog, appID string, keep func(dependencies.UnboundNeed) bool) ([]string, error) {
 	installs, err := s.store.ListOrgAppInstalls(after.OrgID, appID)
 	if err != nil {
@@ -321,7 +323,9 @@ func (s *Server) newlyUnbound(before, after *dependencies.Catalog, appID string,
 		// both maps empty: that app was broken already.
 		unboundBefore := map[string]bool{}
 		boundBefore := map[string]bool{}
-		if plan, err := dependencies.Resolve(before, input); err == nil {
+		if before == nil {
+			// Nothing to compare: every unbound need counts.
+		} else if plan, err := dependencies.Resolve(before, input); err == nil {
 			for _, need := range plan.Unbound {
 				unboundBefore[needKey(need.Need)] = true
 			}
@@ -450,6 +454,7 @@ func (s *Server) installSpecs(installs []store.OrgAppInstall) (map[string]*proto
 // agentsOfBlueprint reads a blueprint spec's agents for blueprintAgents.
 func agentsOfBlueprint(bpSpec store.JSONB, appRef protocol.AppRef) *protocol.GuildSpec {
 	spec := &protocol.GuildSpec{DependencyMap: dependencyMapOf(bpSpec["dependency_map"])}
+	configuration, _ := bpSpec["configuration"].(map[string]interface{})
 	rawAgents, _ := bpSpec["agents"].([]interface{})
 	for index, raw := range rawAgents {
 		agent, _ := raw.(map[string]interface{})
@@ -459,6 +464,7 @@ func agentsOfBlueprint(bpSpec store.JSONB, appRef protocol.AppRef) *protocol.Gui
 		if id == "" {
 			id = fmt.Sprintf("agent-%d", index)
 		}
+		name = blueprintAgentName(name, id, configuration)
 		app := appRef
 		spec.Agents = append(spec.Agents, protocol.AgentSpec{
 			ID: id, Name: name, ClassName: className, ForgeApp: &app,
@@ -467,6 +473,21 @@ func agentsOfBlueprint(bpSpec store.JSONB, appRef protocol.AppRef) *protocol.Gui
 		})
 	}
 	return spec
+}
+
+// blueprintAgentName is the name an agent is shown by where no launch named
+// it: a name the blueprint fills in at launch ({{member_name}}) takes the
+// blueprint's own value for it, as a launch that changes nothing would. One
+// it can't fill is shown by the agent's id.
+func blueprintAgentName(name, id string, configuration map[string]interface{}) string {
+	if !strings.Contains(name, "{{") {
+		return name
+	}
+	rendered, err := mustache.RenderRaw(name, true, configuration)
+	if err != nil || strings.TrimSpace(rendered) == "" || strings.Contains(rendered, "{{") {
+		return id
+	}
+	return rendered
 }
 
 // copyAgentsSpec copies what agentsOfBlueprint fills in, so a caller can't

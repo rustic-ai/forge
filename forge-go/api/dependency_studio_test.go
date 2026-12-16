@@ -1,6 +1,8 @@
 package api
 
 import (
+	"bytes"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -92,13 +94,14 @@ func TestDeleteDependencyProfileRebindsAtomically(t *testing.T) {
 	require.Equal(t, beforeBindings, afterBindings)
 
 	// The store refuses a profile a chat uses inside its transaction too.
-	require.ErrorIs(t, db.DeleteDependencyProfileRebinding(testOrgID, "used", ""), store.ErrProfileInUse)
+	_, err := db.DeleteDependencyProfileRebinding(testOrgID, "used", "")
+	require.ErrorIs(t, err, store.ErrProfileInUse)
 	afterProfiles, afterBindings = profileState(t, db)
 	require.Equal(t, beforeProfiles, afterProfiles)
 	require.Equal(t, beforeBindings, afterBindings)
 
 	// Rebinding moves every binding of the profile, then deletes it.
-	require.Equal(t, http.StatusNoContent, del("old", "new"))
+	require.Equal(t, http.StatusOK, del("old", "new"))
 	profiles, bindings := profileState(t, db)
 	require.Equal(t, []string{"new", "used", "wrong"}, profiles)
 	require.Len(t, bindings, 3)
@@ -388,4 +391,181 @@ func TestBindingSaveAllowsTheNeedsOfAResolverItBringsIn(t *testing.T) {
 		UpdateProfileImplementationRequest{Version: "2.0.0"}, map[string]string{"profile_id": "router"})
 	require.Equal(t, http.StatusConflict, rr.Code, rr.Body.String())
 	require.Contains(t, rr.Body.String(), "router_cache (test.Cache)")
+}
+
+func TestTypeDefaultsThroughTheBindingsAPI(t *testing.T) {
+	db, s := toolUserApp(t)
+	q := "?organization_id=" + testOrgID
+	put := func(req DependencyBindingRequest) *httptest.ResponseRecorder {
+		return callHandler(t, s.handleSaveDependencyBinding(), http.MethodPut, "/catalog/dependency-bindings"+q, req, nil)
+	}
+	del := func(query string) *httptest.ResponseRecorder {
+		return callHandler(t, s.handleDeleteDependencyBinding(), http.MethodDelete, "/catalog/dependency-bindings"+q+query, nil, nil)
+	}
+	// A type default names no key but a type; a key default names its key.
+	require.Equal(t, http.StatusUnprocessableEntity, put(DependencyBindingRequest{Level: "org", Match: "type", Key: "llm", ProvidedType: "test.LLM", ProfileID: "llm"}).Code)
+	require.Equal(t, http.StatusUnprocessableEntity, put(DependencyBindingRequest{Level: "org", Match: "type", ProfileID: "llm"}).Code)
+	require.Equal(t, http.StatusUnprocessableEntity, put(DependencyBindingRequest{Level: "org", Match: "key", ProvidedType: "test.LLM", ProfileID: "llm"}).Code)
+	rr := put(DependencyBindingRequest{Level: "org", Match: "type", ProvidedType: "test.LLM", ProfileID: "llm"})
+	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+	saved := decodeJSON[DependencyBindingResponse](t, rr)
+	require.Equal(t, "type", saved.Match)
+
+	// With the type default in place, the key default can go: the need still
+	// resolves.
+	rr = del("&level=org&key=llm&provided_type=test.LLM")
+	require.Equal(t, http.StatusNoContent, rr.Code, rr.Body.String())
+	// The type default can't: nothing else would bind the app's need.
+	rr = del("&level=org&match=type&provided_type=test.LLM")
+	require.Equal(t, http.StatusConflict, rr.Code, rr.Body.String())
+	require.Contains(t, rr.Body.String(), "leaves needs without a binding")
+	bindings, err := db.ListDependencyBindings(testOrgID)
+	require.NoError(t, err)
+	require.Len(t, bindings, 1)
+	require.Empty(t, bindings[0].Key)
+
+	// Nor can the profile it names be removed.
+	rr = callHandler(t, s.handleDeleteDependencyProfile(), http.MethodDelete, "/catalog/dependency-profiles/llm"+q, nil, map[string]string{"profile_id": "llm"})
+	require.Equal(t, http.StatusConflict, rr.Code, rr.Body.String())
+	require.Contains(t, rr.Body.String(), "leaves needs without a binding")
+}
+
+func TestDependencyDefaultsWriteNeedsTheManagePermission(t *testing.T) {
+	_, s := toolUserApp(t)
+	t.Setenv("FORGE_IDENTITY_MODE", "header")
+	member := func(method, target string, body interface{}) *httptest.ResponseRecorder {
+		var reader *bytes.Reader
+		data, _ := json.Marshal(body)
+		reader = bytes.NewReader(data)
+		req := httptest.NewRequest(method, target, reader)
+		req.Header.Set(effectiveUserHeader, "user-1")
+		req.Header.Set(effectiveOrgHeader, testOrgID)
+		rr := httptest.NewRecorder()
+		switch method {
+		case http.MethodPut:
+			s.handleSaveDependencyBinding()(rr, req)
+		default:
+			s.handleDeleteDependencyBinding()(rr, req)
+		}
+		return rr
+	}
+	rr := member(http.MethodPut, "/catalog/dependency-bindings", DependencyBindingRequest{Level: "org", Match: "type", ProvidedType: "test.LLM", ProfileID: "llm"})
+	require.Equal(t, http.StatusForbidden, rr.Code, rr.Body.String())
+	require.Contains(t, rr.Body.String(), string(PermissionOrgDependenciesManage))
+	rr = member(http.MethodDelete, "/catalog/dependency-bindings?level=org&key=llm&provided_type=test.LLM", nil)
+	require.Equal(t, http.StatusForbidden, rr.Code, rr.Body.String())
+}
+
+func TestChangingOrRemovingAProfileNeedsTheManagePermission(t *testing.T) {
+	db, s := toolUserApp(t)
+	t.Setenv("FORGE_IDENTITY_MODE", "header")
+	as := func(handler http.HandlerFunc, method, target string, body interface{}, path map[string]string) *httptest.ResponseRecorder {
+		data, _ := json.Marshal(body)
+		req := httptest.NewRequest(method, target, bytes.NewReader(data))
+		for key, value := range path {
+			req.SetPathValue(key, value)
+		}
+		req.Header.Set(effectiveUserHeader, "user-1")
+		req.Header.Set(effectiveOrgHeader, testOrgID)
+		rr := httptest.NewRecorder()
+		handler(rr, req)
+		return rr
+	}
+	existing, err := db.GetDependencyProfile(testOrgID, "llm")
+	require.NoError(t, err)
+
+	// A member may set up a new profile, as a launch's requirements step
+	// does, but not change or remove one.
+	rr := as(s.handleSaveDependencyProfile(), http.MethodPut, "/catalog/dependency-profiles/llm2", SaveDependencyProfileRequest{
+		ImplementationID: existing.ImplementationID, DisplayName: "Another"}, map[string]string{"profile_id": "llm2"})
+	require.Equal(t, http.StatusCreated, rr.Code, rr.Body.String())
+	rr = as(s.handleSaveDependencyProfile(), http.MethodPut, "/catalog/dependency-profiles/llm", SaveDependencyProfileRequest{
+		ImplementationID: existing.ImplementationID, DisplayName: "Renamed"}, map[string]string{"profile_id": "llm"})
+	require.Equal(t, http.StatusForbidden, rr.Code, rr.Body.String())
+	rr = as(s.handleDeleteDependencyProfile(), http.MethodDelete, "/catalog/dependency-profiles/llm2", nil, map[string]string{"profile_id": "llm2"})
+	require.Equal(t, http.StatusForbidden, rr.Code, rr.Body.String())
+	rr = as(s.handleUpdateProfileImplementation(), http.MethodPost, "/catalog/dependency-profiles/llm/implementation", UpdateProfileImplementationRequest{Version: "1.0.0"}, map[string]string{"profile_id": "llm"})
+	require.Equal(t, http.StatusForbidden, rr.Code, rr.Body.String())
+}
+
+func TestADependencyWriteCheckedAgainstOlderSettingsIsRefused(t *testing.T) {
+	db, s := toolUserApp(t)
+	version, err := db.DependencyWriteVersion(testOrgID)
+	require.NoError(t, err)
+	commit, err := db.LockDependencyWrites(testOrgID, version)
+	require.NoError(t, err)
+	require.NoError(t, commit())
+	// A write that read the version before that one committed is refused.
+	_, err = db.LockDependencyWrites(testOrgID, version)
+	require.ErrorIs(t, err, store.ErrDependencyWriteConflict)
+	next, err := db.DependencyWriteVersion(testOrgID)
+	require.NoError(t, err)
+	require.Equal(t, version+1, next)
+
+	write := &dependencyWrite{s: s, orgID: testOrgID, version: version}
+	rr := httptest.NewRecorder()
+	require.False(t, write.lock(rr))
+	require.Equal(t, http.StatusConflict, rr.Code)
+	require.Contains(t, rr.Body.String(), "changed while this change was checked")
+}
+
+func TestDependencyDefaultsListsSystemDefaultsAndUnboundNeeds(t *testing.T) {
+	db, s := toolUserApp(t)
+	q := "?organization_id=" + testOrgID
+	deptest.Implementation(t, db, dependencies.Implementation{ID: "com.example.search", ClassName: "search.Resolver", ProvidedType: testSearchType,
+		Presets: []dependencies.Preset{{ID: "search", DisplayName: "Search", Default: true}}})
+	rr := callHandler(t, s.handleDeleteDependencyBinding(), http.MethodDelete, "/catalog/dependency-bindings"+q+"&level=org&key=llm&provided_type=test.LLM", nil, nil)
+	require.Equal(t, http.StatusConflict, rr.Code, rr.Body.String())
+
+	answer := decodeJSON[DependencyDefaultsResponse](t, callHandler(t, s.handleListDependencyDefaults(), http.MethodGet, "/catalog/dependency-defaults"+q, nil, nil))
+	require.Len(t, answer.System, 1)
+	require.Equal(t, testSearchType, answer.System[0].ProvidedType)
+	require.Equal(t, dependencies.SystemSourceImplementation, answer.System[0].Source)
+	require.Equal(t, "Search", answer.System[0].ProfileName)
+	require.False(t, answer.System[0].Stored, "the first launch that uses it stores it")
+	require.Empty(t, answer.Unbound)
+	require.Len(t, answer.Apps, 1)
+	require.Equal(t, "com.example.tools", answer.Apps[0].AppID)
+	require.Equal(t, []NeedResolution{{Key: "llm", ProvidedType: "test.LLM", AgentNames: []string{"Tooler"}, Via: []string{},
+		AgentIDs: []string{"t"}, AgentDefaultIDs: []string{"t"},
+		ProfileID: "llm", ProfileName: "llm", Level: "org", Match: "key"}}, answer.Apps[0].Needs)
+}
+
+func TestALaunchFieldsDefaultIsWhatTheLaunchBinds(t *testing.T) {
+	db, s := toolUserApp(t)
+	// The organization's only LLM default is a type default to a profile
+	// without tools, which the agent's need asks for.
+	require.NoError(t, db.DeleteDependencyBinding(testOrgID, store.BindingLevelOrg, "", "", "llm", "test.LLM"))
+	rr := callHandler(t, s.handleSaveDependencyProfile(), http.MethodPut, "/catalog/dependency-profiles/viewer?organization_id="+testOrgID,
+		SaveDependencyProfileRequest{ImplementationID: "com.example.llm", Capabilities: []string{"vision"}}, map[string]string{"profile_id": "viewer"})
+	require.Equal(t, http.StatusCreated, rr.Code, rr.Body.String())
+	require.NoError(t, db.SaveDependencyBinding(&store.DependencyBinding{OrgID: testOrgID, Level: store.BindingLevelOrg, Type: "test.LLM", ProfileID: "viewer"}))
+	field := func(filters map[string]interface{}) map[string]interface{} {
+		return map[string]interface{}{"type": "string", "title": "Model", dependencyAnnotationKey: map[string]interface{}{
+			"selection": "single", "required_type": "test.LLM", "filters": filters,
+			"target": map[string]interface{}{"kind": "agent_dependency", "agent_id": "t", "dependency_key": "llm"},
+		}}
+	}
+	bp, err := db.CreateBlueprint(&store.Blueprint{Name: "Form", Exposure: store.ExposurePublic, AuthorID: "u", Spec: store.JSONB{
+		"agents": []interface{}{map[string]interface{}{"id": "t", "name": "Tooler", "class_name": "test.ToolUser"}},
+		"configuration_schema": map[string]interface{}{"type": "object", "properties": map[string]interface{}{
+			"model": field(map[string]interface{}{}),
+		}},
+	}})
+	require.NoError(t, err)
+	require.NoError(t, db.CreateAppInstall(&store.AppInstall{AppID: "com.example.form", Version: "1.0.0", OrgID: testOrgID, BlueprintID: bp.ID}))
+	annotation := func() map[string]interface{} {
+		details := blueprintDetails(s, bp, testOrgID, "")
+		properties := details.Spec["configuration_schema"].(map[string]interface{})["properties"].(map[string]interface{})
+		return properties["model"].(map[string]interface{})[dependencyAnnotationKey].(map[string]interface{})
+	}
+	// The need alone would take viewer; the launch passes it over, as it
+	// lacks tools, so the field shows no default.
+	_, hasDefault := annotation()[defaultProfileKey]
+	require.False(t, hasDefault, "%v", annotation())
+
+	// With a key default that fits, the field shows what the launch binds.
+	require.NoError(t, db.SaveDependencyBinding(&store.DependencyBinding{OrgID: testOrgID, Level: store.BindingLevelOrg, Key: "llm", Type: "test.LLM", ProfileID: "llm"}))
+	require.Equal(t, "llm", annotation()[defaultProfileKey])
+	require.Equal(t, map[string]interface{}{"level": "org", "match": "key"}, annotation()[defaultSourceKey])
 }

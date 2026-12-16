@@ -111,7 +111,7 @@ func ResolveAgentCredentialRequirements(agent *protocol.AgentSpec, guildMap map[
 		}
 		versions = guild.RecordedVersions(catalog, agent.DependencyMap, guildMap)
 		for profileID, ver := range versions {
-			if ver != "" && catalog.Profiles[profileID] != nil && ver != catalog.Profiles[profileID].ImplementationVersion {
+			if ver != "" && catalog.Lookup(profileID) != nil && ver != catalog.Lookup(profileID).ImplementationVersion {
 				slog.Info("credentials read at a recorded implementation version", "agent_id", agent.ID, "profile", profileID, "implementation_version", ver)
 			}
 		}
@@ -132,7 +132,7 @@ func profilesAt(catalog *dependencies.Catalog, profiles map[string]configuredDep
 	}
 	var out map[string]configuredDependencyProfile
 	for id, ver := range versions {
-		saved := catalog.Profiles[id]
+		saved := catalog.Lookup(id)
 		if saved == nil || ver == "" || ver == saved.ImplementationVersion {
 			continue
 		}

@@ -69,9 +69,15 @@ func NewGormStore(driverName, dsn string) (Store, error) {
 	// Replicas start together on Postgres, and AutoMigrate is not safe to run concurrently: the
 	// migration runs under an advisory lock held on one pinned connection.
 	migrate := func(db *gorm.DB) error {
+		// AutoMigrate adds a column but never changes a primary key, so the
+		// binding table's new key column is migrated first.
+		if err := migrateBindingAgentKey(db); err != nil {
+			return fmt.Errorf("failed to add agent_id to the dependency_binding key: %w", err)
+		}
 		// AutoMigrate the schema
 		if err := db.AutoMigrate(
 			&GuildModel{}, &GuildRelaunchModel{}, &AgentModel{}, &GuildRoutes{},
+			&DependencyWriteLock{},
 			&Blueprint{}, &BlueprintSharedWithOrganization{}, &BlueprintCommand{},
 			&BlueprintStarterPrompt{}, &Tag{}, &BlueprintTag{}, &BlueprintCategory{},
 			&BlueprintReview{}, &CatalogAgentEntry{}, &BlueprintAgentLink{},
@@ -83,7 +89,7 @@ func NewGormStore(driverName, dsn string) (Store, error) {
 			&AppSignerPin{},
 			&AppGuildUpgrade{},
 			&AppStoreSource{},
-			&DependencyImplementation{}, &DependencyProfile{}, &DependencyBinding{},
+			&DependencyImplementation{}, &DependencyProfile{}, &DependencyBinding{}, &DependencyPersonalDefault{},
 			&AppAgentEntry{}, &AgentOverride{},
 			&AgentGeneration{}, &PlacementRow{},
 			&DependencyEffectAgreement{}, &DependencyVersionCheck{},
@@ -107,6 +113,9 @@ func NewGormStore(driverName, dsn string) (Store, error) {
 		}
 		if err := stripManagerGuildSpecCopies(db); err != nil {
 			return fmt.Errorf("failed to strip guild spec copies from guild manager rows: %w", err)
+		}
+		if err := recordDependencyDefaultsOf(db); err != nil {
+			return fmt.Errorf("failed to record whose defaults stored chats read: %w", err)
 		}
 
 		return nil

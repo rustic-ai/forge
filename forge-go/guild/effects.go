@@ -151,7 +151,7 @@ func EffectsOf(in EffectsInput) ([]GuildEffect, error) {
 		for _, profileID := range in.AgentProfiles[agent.ID] {
 			profile := in.Catalog.ProfileAt(profileID, in.AgentVersions[agent.ID][profileID])
 			if profile == nil {
-				profile = in.Catalog.Profiles[profileID]
+				profile = in.Catalog.Lookup(profileID)
 			}
 			if profile != nil {
 				if err := e.profile(profile, agent, false); err != nil {
@@ -258,7 +258,7 @@ func (e *effectsWalk) implementation(id, profileID string, properties map[string
 		defaults = newest
 	}
 	name := newest.DisplayName
-	if profile := e.in.Catalog.Profiles[profileID]; profile != nil && profile.DisplayName != "" {
+	if profile := e.in.Catalog.Lookup(profileID); profile != nil && profile.DisplayName != "" {
 		name = profile.DisplayName
 	}
 	if name == "" {

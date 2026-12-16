@@ -82,6 +82,13 @@ func StartServer(ctx context.Context, cfg *ServerConfig) error {
 	} else if count > 0 {
 		l.Info("Loaded built-in dependency implementations", "dir", cfg.ImplementationsDir, "count", count)
 	}
+	hostDefaults, err := dependencies.UseHostDefaultsFile()
+	if err != nil {
+		return fmt.Errorf("read dependency defaults: %w", err)
+	}
+	if len(hostDefaults) > 0 {
+		l.Info("Loaded dependency defaults", "count", len(hostDefaults))
+	}
 	if err := api.MirrorAgentOverrides(db); err != nil {
 		return fmt.Errorf("write agent overrides: %w", err)
 	}

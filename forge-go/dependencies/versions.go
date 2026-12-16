@@ -111,7 +111,8 @@ func (c *Catalog) Clone() *Catalog {
 	out := &Catalog{
 		OrgID: c.OrgID, Profiles: map[string]*Profile{}, Problems: map[string]string{},
 		Bindings: append([]store.DependencyBinding(nil), c.Bindings...), Implementations: c.Implementations,
-		Unreadable: c.Unreadable, classIDs: c.classIDs,
+		Personal:   append([]store.DependencyPersonalDefault(nil), c.Personal...),
+		Unreadable: c.Unreadable, classIDs: c.classIDs, builtin: c.builtin,
 	}
 	for id, profile := range c.Profiles {
 		out.Profiles[id] = profile
@@ -133,6 +134,25 @@ func (c *Catalog) Clone() *Catalog {
 		}
 		out.versions.checks[id] = copied
 	}
+	out.RefreshSystemDefaults()
+	return out
+}
+
+// WithImplementation is the catalog with impl stored for the organization:
+// what adding it would leave, its system defaults included.
+func (c *Catalog) WithImplementation(impl *Implementation) *Catalog {
+	out := c.Clone()
+	out.Implementations = make(map[string]*Implementation, len(c.Implementations)+1)
+	for key, existing := range c.Implementations {
+		out.Implementations[key] = existing
+	}
+	out.Implementations[implementationKey(impl.ID, impl.Version)] = impl
+	out.classIDs = make(map[string][]string, len(c.classIDs)+1)
+	for class, ids := range c.classIDs {
+		out.classIDs[class] = append([]string(nil), ids...)
+	}
+	out.addClass(impl.ClassName, impl.ID)
+	out.RefreshSystemDefaults()
 	return out
 }
 
@@ -158,6 +178,7 @@ func (c *Catalog) WithSavedProfile(row *store.DependencyProfile, profile *Profil
 	out.Profiles[profile.ID] = profile
 	delete(out.Problems, profile.ID)
 	out.versions.rows[profile.ID] = &saved
+	out.RefreshSystemDefaults()
 	return out
 }
 
@@ -187,7 +208,7 @@ func (c *Catalog) ProfileRow(profileID string) *store.DependencyProfile {
 // with that stored version. It is nil when the profile doesn't exist, the
 // version isn't stored or readable, or the profile can't be built from it.
 func (c *Catalog) ProfileAt(profileID, ver string) *Profile {
-	saved := c.Profiles[profileID]
+	saved := c.Lookup(profileID)
 	if saved == nil {
 		return nil
 	}
@@ -201,7 +222,7 @@ func (c *Catalog) ProfileAt(profileID, ver string) *Profile {
 // VersionProblem says why a profile can't be built at a stored version of its
 // implementation, or its properties don't validate there; "" when it can.
 func (c *Catalog) VersionProblem(profileID, ver string) string {
-	saved := c.Profiles[profileID]
+	saved := c.Lookup(profileID)
 	if saved == nil {
 		return fmt.Sprintf("profile %q can't be used", profileID)
 	}
@@ -313,7 +334,7 @@ func (c *Catalog) usableVersion(profileID, implementationID, ver string) bool {
 // UsableVersions lists the stored versions of a profile's implementation,
 // other than its saved one, that may be chosen for it, newest first.
 func (c *Catalog) UsableVersions(profileID string) []string {
-	saved := c.Profiles[profileID]
+	saved := c.Lookup(profileID)
 	if saved == nil {
 		return nil
 	}
@@ -331,7 +352,7 @@ func (c *Catalog) UsableVersions(profileID string) []string {
 // stored after the profile was saved with no check recorded, and those whose
 // check is recorded as pending. Oldest first.
 func (c *Catalog) PendingVersions(profileID string) []string {
-	saved := c.Profiles[profileID]
+	saved := c.Lookup(profileID)
 	row := c.versions.rows[profileID]
 	if saved == nil || row == nil {
 		return nil
@@ -432,11 +453,11 @@ func (r *resolver) versionProblem(saved, candidate *Profile, need registry.Need,
 // fits; missing is set when the lock is why.
 func (r *resolver) choose(profileID string, agent AgentInput, need registry.Need, chain []string) (*Profile, string, *NoFittingVersion, error) {
 	saved, problem := r.catalog.fit(profileID, need)
-	if saved == nil && r.catalog.Profiles[profileID] == nil {
+	if saved == nil && r.catalog.Lookup(profileID) == nil {
 		return nil, problem, nil, nil
 	}
 	if saved == nil {
-		saved = r.catalog.Profiles[profileID]
+		saved = r.catalog.Lookup(profileID)
 	}
 	locks := r.locksFor(agent, need)
 	var partial *Profile
@@ -492,7 +513,15 @@ func (r *resolver) resolverNeedsBind(agent AgentInput, need registry.Need, candi
 	if len(candidate.Needs) == 0 {
 		return true, nil
 	}
-	trial := &resolver{catalog: r.catalog, in: r.in, appID: r.appID, res: &Resolution{}, unbound: map[string]*UnboundNeed{}, shared: r.shared}
+	// The trial starts from what the walk has recorded so far, on copies, so
+	// a per-key profile another key already holds is refused here as it
+	// would be there.
+	perKeyUse := make(map[string]string, len(r.perKeyUse))
+	for k, v := range r.perKeyUse {
+		perKeyUse[k] = v
+	}
+	trial := &resolver{catalog: r.catalog, in: r.in, appID: r.appID, res: &Resolution{}, unbound: map[string]*UnboundNeed{},
+		shared: r.shared, sharedCaps: r.sharedCaps, perKeyUse: perKeyUse}
 	if err := trial.walkResolverNeeds(agent, need, candidate, chain); err != nil {
 		return false, err
 	}

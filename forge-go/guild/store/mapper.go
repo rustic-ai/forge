@@ -161,6 +161,11 @@ func FromGuildSpec(spec *protocol.GuildSpec, organizationID, createdBy string) *
 	return model
 }
 
+// DependencyDefaultsOfProperty names, in a guild spec's properties, the
+// person whose own defaults its needs are resolved with
+// (agent-and-personal-defaults.md, "Whose defaults a resolution reads").
+const DependencyDefaultsOfProperty = "forge_dependency_defaults_of"
+
 func ToGuildSpec(model *GuildModel) *protocol.GuildSpec {
 	properties := map[string]interface{}{}
 	for key, value := range model.Properties {

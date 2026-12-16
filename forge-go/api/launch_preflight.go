@@ -19,6 +19,7 @@ import (
 	"github.com/rustic-ai/forge/forge-go/launchevents"
 	"github.com/rustic-ai/forge/forge-go/oauth"
 	"github.com/rustic-ai/forge/forge-go/protocol"
+	"github.com/rustic-ai/forge/forge-go/registry"
 )
 
 type LaunchRequirementAction struct {
@@ -86,6 +87,10 @@ type LaunchDependencyNeed struct {
 	// NoFittingVersion is present when the need is unbound because its
 	// profile has no stored version that fits the agent's lock.
 	NoFittingVersion *LaunchNoFittingVersion `json:"no_fitting_version,omitempty"`
+	// Choices are what the need can be bound to, in the order to offer them
+	// (dependency-defaults.md, "One answer from Forge"). Implementations an
+	// app store offers and the organization hasn't added aren't among them.
+	Choices []dependencies.Choice `json:"choices"`
 }
 
 // LaunchNoFittingVersion says which profile has no stored version that fits
@@ -171,6 +176,11 @@ func (s *Server) evaluateRequirements(spec *protocol.GuildSpec, dependencyProfil
 	for id, profile := range depCatalog.Profiles {
 		profiles[id] = configuredFromProfile(profile)
 	}
+	// A system default's profile not yet stored brings its credentials
+	// too: the launch stores it.
+	for id, profile := range depCatalog.Virtual {
+		profiles[id] = configuredFromProfile(profile)
+	}
 	// Each agent's profiles bring the credentials of the version it is bound
 	// at (implementation-version-per-launch.md).
 	resolved, err := resolveGuildCredentialRequirementsAt(spec, withBound, reg, profiles, guild.AgentProfileVersions(depCatalog, spec, plan), depCatalog, orgID)
@@ -186,7 +196,7 @@ func (s *Server) evaluateRequirements(spec *protocol.GuildSpec, dependencyProfil
 	if err != nil {
 		return blockOnEffects(err)
 	}
-	addDependencyRequirements(&response, plan, spec.App())
+	s.addDependencyRequirements(&response, depCatalog, plan, spec.App(), orgID)
 	addEffectRequirements(&response, effects)
 	response.Profiles = boundProfiles(plan)
 	return response, nil
@@ -233,10 +243,20 @@ func replyRequirementsError(w http.ResponseWriter, err error) {
 // need: the dependency bindings API.
 const bindDependencyHref = "/rustic/catalog/dependency-bindings"
 
+// choicesFor is what an unbound need may be bound to, in Forge's order, as
+// far as the launch fields left unchanged that target it allow.
+func choicesFor(catalog *dependencies.Catalog, need registry.Need, unbound dependencies.UnboundNeed, ready func(*dependencies.Profile) bool) []dependencies.Choice {
+	for _, limit := range unbound.Limits {
+		need.Capabilities = append(append([]string(nil), need.Capabilities...), limit.Capabilities...)
+	}
+	return dependencies.AllowedChoices(catalog.Choices(need, unbound.PreferredImplementation, ready), unbound.Limits)
+}
+
 // addDependencyRequirements adds a "dependency" requirement for each need
 // no binding covers. They block the launch: no need is optional, since
 // organization defaults cover the common ones.
-func addDependencyRequirements(response *LaunchPreflightResponse, plan *dependencies.Resolution, app *protocol.AppRef) {
+func (s *Server) addDependencyRequirements(response *LaunchPreflightResponse, catalog *dependencies.Catalog, plan *dependencies.Resolution, app *protocol.AppRef, orgID string) {
+	ready := func(profile *dependencies.Profile) bool { return s.profileReady(orgID, profile) }
 	for _, unbound := range plan.Unbound {
 		need := unbound.Need
 		label := need.Key
@@ -250,6 +270,10 @@ func addDependencyRequirements(response *LaunchPreflightResponse, plan *dependen
 			PreferredImplementation: unbound.PreferredImplementation,
 			Via:                     append([]string{}, unbound.Via...), ViaNames: append([]string{}, unbound.ViaNames...),
 			Reasons: append([]string(nil), unbound.Reasons...),
+			Choices: choicesFor(catalog, need, unbound, ready),
+		}
+		if dependency.Choices == nil {
+			dependency.Choices = []dependencies.Choice{}
 		}
 		if app != nil {
 			dependency.AppID = app.ID
@@ -278,6 +302,31 @@ func addDependencyRequirements(response *LaunchPreflightResponse, plan *dependen
 		response.Ready = false
 		response.Status = "blocked"
 	}
+}
+
+// profileReady reports whether every credential a profile needs, but those
+// it marks optional, is configured for the organization.
+func (s *Server) profileReady(orgID string, profile *dependencies.Profile) bool {
+	for _, secret := range profile.Requirements.Secrets {
+		if isOptional(secret.Optional) {
+			continue
+		}
+		if s.secretManager == nil || !s.secretManager.Exists(orgID, secret.Key) {
+			return false
+		}
+	}
+	for _, need := range profile.Requirements.OAuth {
+		if isOptional(need.Optional) {
+			continue
+		}
+		if s.oauthManager == nil || !s.oauthManager.ProviderExists(need.Provider) {
+			return false
+		}
+		if ok, _, err := s.oauthManager.ConnectionSatisfiesScopes(orgID, need.Provider, need.Scopes); err != nil || !ok {
+			return false
+		}
+	}
+	return true
 }
 
 // evaluateResolvedRequirements merges resolved requirements by credential and checks each

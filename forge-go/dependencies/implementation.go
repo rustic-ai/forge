@@ -84,6 +84,11 @@ type Implementation struct {
 	// effects cover every version of it (NewestImplementation), and a new
 	// version may not drop an effect an older one declares (DroppedEffects).
 	Effects []registry.Effect `yaml:"effects,omitempty" json:"effects,omitempty"`
+	// PerKey says the objects the resolver makes keep their storage by
+	// organization, guild and agent, not by key, so two keys of one agent
+	// must not share a profile. A type or system default then serves only
+	// the first key of an agent of this type (dependency-defaults.md).
+	PerKey bool `yaml:"per_key,omitempty" json:"per_key,omitempty"`
 }
 
 // EngineForge is the one engine an implementation's engines may name.
@@ -167,6 +172,10 @@ type Preset struct {
 	Aliases      []string                        `yaml:"aliases,omitempty" json:"aliases,omitempty"`
 	Properties   map[string]interface{}          `yaml:"properties,omitempty" json:"properties,omitempty"`
 	Requirements protocol.CredentialRequirements `yaml:"requirements,omitempty" json:"requirements"`
+	// Default marks the preset as the system default for the
+	// implementation's provided type (dependency-defaults.md, "System
+	// defaults"). One preset of an implementation may carry it.
+	Default bool `yaml:"default,omitempty" json:"default,omitempty"`
 }
 
 var implementationIDPattern = regexp.MustCompile(`^[a-z0-9]+(\.[a-z0-9][a-z0-9-]*)+$`)
@@ -237,6 +246,7 @@ func (impl *Implementation) Validate() error {
 		}
 	}
 	presetIDs := map[string]bool{}
+	defaults := 0
 	for i := range impl.Presets {
 		preset := &impl.Presets[i]
 		if strings.TrimSpace(preset.DisplayName) == "" {
@@ -247,13 +257,29 @@ func (impl *Implementation) Validate() error {
 			problems = append(problems, fmt.Sprintf("presets name profile %q more than once", id))
 		}
 		presetIDs[id] = true
+		if preset.Default {
+			defaults++
+		}
 		preset.Requirements.Normalize()
 		if err := preset.Requirements.Validate(); err != nil {
 			problems = append(problems, fmt.Sprintf("presets[%d].requirements: %v", i, err))
 		}
 	}
+	if defaults > 1 {
+		problems = append(problems, "only one preset may be the default")
+	}
 	if len(problems) > 0 {
 		return fmt.Errorf("%s", strings.Join(problems, "; "))
+	}
+	return nil
+}
+
+// DefaultPreset is the preset marked default, or nil.
+func (impl *Implementation) DefaultPreset() *Preset {
+	for i := range impl.Presets {
+		if impl.Presets[i].Default {
+			return &impl.Presets[i]
+		}
 	}
 	return nil
 }
@@ -377,7 +403,7 @@ func (impl *Implementation) Record(source, signer, publisher string) (*store.Dep
 		ProvidedType: impl.ProvidedType, ClassName: impl.ClassName, Package: impl.Package,
 		Capabilities: store.JSONBStringList(append([]string{}, impl.Capabilities...)), PropertiesSchema: schema,
 		Requirements: requirements, Needs: needsJSON, Presets: presetsJSON, Engines: enginesJSON, Effects: effectsJSON,
-		Source: source, Signer: signer, Publisher: publisher,
+		PerKey: impl.PerKey, Source: source, Signer: signer, Publisher: publisher,
 	}, nil
 }
 
@@ -386,7 +412,7 @@ func FromRecord(row *store.DependencyImplementation) (*Implementation, error) {
 	impl := &Implementation{
 		ID: row.ID, Version: row.Version, DisplayName: row.DisplayName, Description: row.Description,
 		ClassName: row.ClassName, ProvidedType: row.ProvidedType, Package: row.Package,
-		Capabilities: append([]string{}, row.Capabilities...),
+		Capabilities: append([]string{}, row.Capabilities...), PerKey: row.PerKey,
 	}
 	decode := func(raw store.RawJSON, out interface{}) error {
 		if len(raw) == 0 || string(raw) == "null" {

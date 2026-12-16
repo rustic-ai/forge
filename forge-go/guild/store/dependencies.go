@@ -45,8 +45,11 @@ type DependencyImplementation struct {
 	// window (effect-consent.md, "The declaration"). A version's stored
 	// effects never change: they are part of SameContent.
 	Effects RawJSON `gorm:"type:jsonb" json:"effects,omitempty"`
-	Source  string  `json:"source"`
-	Signer  string  `json:"signer,omitempty"`
+	// PerKey says a resolved object must not serve two keys of one agent
+	// (dependency-defaults.md, "Two keys of one type in one agent").
+	PerKey bool   `json:"per_key,omitempty"`
+	Source string `json:"source"`
+	Signer string `json:"signer,omitempty"`
 	// Publisher is who the store or Studio says published it.
 	Publisher string    `json:"publisher,omitempty"`
 	AddedAt   time.Time `json:"added_at"`
@@ -61,7 +64,8 @@ func (DependencyImplementation) TableName() string {
 func (impl *DependencyImplementation) SameContent(other *DependencyImplementation) bool {
 	if impl.ID != other.ID || impl.Version != other.Version || impl.DisplayName != other.DisplayName ||
 		impl.Description != other.Description || impl.ProvidedType != other.ProvidedType ||
-		impl.ClassName != other.ClassName || impl.Package != other.Package || impl.Source != other.Source {
+		impl.ClassName != other.ClassName || impl.Package != other.Package || impl.Source != other.Source ||
+		impl.PerKey != other.PerKey {
 		return false
 	}
 	if !sameStrings(impl.Capabilities, other.Capabilities) {
@@ -168,11 +172,14 @@ const (
 
 // DependencyBinding maps a need (key and type) to a profile, for every app
 // of an organization (level org, the org default) or for one installed app
-// (level app, any version of it).
+// (level app, any version of it). With AgentID set it is an agent default:
+// for one agent's need of an app, named by its key
+// (agent-and-personal-defaults.md).
 type DependencyBinding struct {
 	OrgID     string    `gorm:"primaryKey" json:"org_id"`
 	Level     string    `gorm:"primaryKey" json:"level"`
 	AppID     string    `gorm:"primaryKey" json:"app_id"`
+	AgentID   string    `gorm:"primaryKey;not null;default:''" json:"agent_id,omitempty"`
 	Key       string    `gorm:"column:need_key;primaryKey" json:"key"`
 	Type      string    `gorm:"column:need_type;primaryKey" json:"type"`
 	ProfileID string    `gorm:"index" json:"profile_id"`
@@ -181,6 +188,26 @@ type DependencyBinding struct {
 
 func (DependencyBinding) TableName() string {
 	return "dependency_binding"
+}
+
+// DependencyPersonalDefault is one person's own default for one app of an
+// organization (agent-and-personal-defaults.md, "Personal defaults"): for
+// one agent's need (AgentID and Key), a key (Key) or a type (neither). It
+// is read only for that person's launches, and never counts for anyone
+// else's.
+type DependencyPersonalDefault struct {
+	OrgID     string    `gorm:"primaryKey" json:"org_id"`
+	UserID    string    `gorm:"primaryKey" json:"user_id"`
+	AppID     string    `gorm:"primaryKey" json:"app_id"`
+	AgentID   string    `gorm:"primaryKey;not null;default:''" json:"agent_id,omitempty"`
+	Key       string    `gorm:"column:need_key;primaryKey;not null;default:''" json:"key,omitempty"`
+	Type      string    `gorm:"column:need_type;primaryKey" json:"type"`
+	ProfileID string    `gorm:"index" json:"profile_id"`
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
+func (DependencyPersonalDefault) TableName() string {
+	return "dependency_personal_default"
 }
 
 // AppAgentEntry is one installed app version's entry for an agent class:
@@ -251,6 +278,25 @@ type DependencyStore interface {
 	ListOrgDependencyImplementations(orgID, providedType string) ([]DependencyImplementation, error)
 
 	SaveDependencyProfile(profile *DependencyProfile) error
+	// DependencyWriteVersion is the organization's count of committed
+	// dependency writes, 0 before the first. A write reads it before its
+	// checks and passes it to LockDependencyWrites.
+	DependencyWriteVersion(orgID string) (int64, error)
+	// LockDependencyWrites serializes an organization's dependency writes
+	// across every Forge node sharing the database: it holds the
+	// organization's row of dependency_write_lock until the returned
+	// commit, which the caller calls once its writes are done, and counts
+	// the write. With expected at 0 or more it fails with
+	// ErrDependencyWriteConflict when another write committed since the
+	// caller read that version; with -1 it doesn't compare. The lock is held
+	// only around the writes: checks run before it, against the version read
+	// (dependency-defaults.md, "Integrity"). On SQLite, which one process
+	// uses and which serializes writes itself, it compares and counts
+	// without holding a transaction.
+	LockDependencyWrites(orgID string, expected int64) (commit func() error, err error)
+	// CreateDependencyProfile stores a profile unless one of its id exists,
+	// which it leaves as it is.
+	CreateDependencyProfile(profile *DependencyProfile) error
 	GetDependencyProfile(orgID, id string) (*DependencyProfile, error)
 	ListDependencyProfiles(orgID string) ([]DependencyProfile, error)
 	// ListAllDependencyProfiles lists every organization's profiles.
@@ -258,10 +304,11 @@ type DependencyStore interface {
 	DeleteDependencyProfile(orgID, id string) error
 	// DeleteDependencyProfileRebinding deletes a profile and, in the same
 	// transaction, moves every binding that names it to rebindTo, or deletes
-	// those bindings when rebindTo is empty. It refuses, changing nothing,
-	// with ErrProfileInUse when a chat uses the profile and with ErrNotFound
-	// when the profile or rebindTo doesn't exist.
-	DeleteDependencyProfileRebinding(orgID, id, rebindTo string) error
+	// those bindings when rebindTo is empty, and deletes the personal
+	// defaults that name it, returning how many. It refuses, changing
+	// nothing, with ErrProfileInUse when a chat uses the profile and with
+	// ErrNotFound when the profile or rebindTo doesn't exist.
+	DeleteDependencyProfileRebinding(orgID, id, rebindTo string) (personalRemoved int64, err error)
 	// ListProfileUses lists the organization's chats that use a profile.
 	ListProfileUses(orgID, profileID string) ([]ProfileUse, error)
 	// CountProfileChats counts, per profile id, the organization's chats
@@ -276,7 +323,18 @@ type DependencyStore interface {
 
 	SaveDependencyBinding(binding *DependencyBinding) error
 	ListDependencyBindings(orgID string) ([]DependencyBinding, error)
-	DeleteDependencyBinding(orgID, level, appID, key, providedType string) error
+	DeleteDependencyBinding(orgID, level, appID, agentID, key, providedType string) error
+
+	// SavePersonalDefault stores a person's own default, of a profile that
+	// exists (ErrNotFound otherwise), replacing one for the same need.
+	SavePersonalDefault(row *DependencyPersonalDefault) error
+	// ListPersonalDefaults lists one person's own defaults in an
+	// organization.
+	ListPersonalDefaults(orgID, userID string) ([]DependencyPersonalDefault, error)
+	DeletePersonalDefault(orgID, userID, appID, agentID, key, providedType string) error
+	// DeleteUserPersonalDefaults deletes all of a person's own defaults in
+	// an organization, as when they leave it, returning how many.
+	DeleteUserPersonalDefaults(orgID, userID string) (int64, error)
 
 	// ListOrgAppInstalls lists the app versions installed for an
 	// organization, of one app when appID is not empty: each with the
@@ -302,8 +360,9 @@ type DependencyStore interface {
 	// registry's copy.
 	ListAllAgentOverrides() ([]AgentOverride, error)
 	DeleteAgentOverride(orgID, appID, className string) error
-	// DeleteAppDependencySettings deletes an organization's overrides and
-	// app-level bindings for an app, once it has no version of it.
+	// DeleteAppDependencySettings deletes an organization's overrides,
+	// app-level bindings and personal defaults for an app, once it has no
+	// version of it.
 	DeleteAppDependencySettings(orgID, appID string) error
 }
 
@@ -426,6 +485,75 @@ func (s *gormStore) SaveDependencyProfile(profile *DependencyProfile) error {
 	return upsert(s.db, profile, "org_id", "id")
 }
 
+// DependencyWriteLock is an organization's row that its dependency writes
+// lock in turn (dependency-defaults.md, "Integrity").
+type DependencyWriteLock struct {
+	OrgID     string    `gorm:"primaryKey" json:"org_id"`
+	Version   int64     `json:"version"`
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
+func (DependencyWriteLock) TableName() string {
+	return "dependency_write_lock"
+}
+
+// ErrDependencyWriteConflict is returned by LockDependencyWrites when
+// another write committed after the caller read the version its checks ran
+// against.
+var ErrDependencyWriteConflict = errors.New("the organization's dependency settings changed while this change was checked; try again")
+
+func (s *gormStore) DependencyWriteVersion(orgID string) (int64, error) {
+	var row DependencyWriteLock
+	err := s.db.Where("org_id = ?", orgID).First(&row).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return 0, nil
+	}
+	return row.Version, err
+}
+
+func (s *gormStore) LockDependencyWrites(orgID string, expected int64) (func() error, error) {
+	if s.db.Name() != DriverPostgres {
+		// One process: its caller's mutex serializes, so compare and count
+		// at once.
+		if err := countDependencyWrite(s.db, orgID, expected); err != nil {
+			return nil, err
+		}
+		return func() error { return nil }, nil
+	}
+	tx := s.db.Begin()
+	if tx.Error != nil {
+		return nil, tx.Error
+	}
+	if err := countDependencyWrite(tx, orgID, expected); err != nil {
+		tx.Rollback()
+		return nil, err
+	}
+	return func() error { return tx.Commit().Error }, nil
+}
+
+// countDependencyWrite locks the organization's row (on Postgres), refuses
+// a write whose checks read an older version, and counts this one.
+func countDependencyWrite(db *gorm.DB, orgID string, expected int64) error {
+	row := DependencyWriteLock{OrgID: orgID, UpdatedAt: time.Now().UTC()}
+	if err := db.Clauses(clause.OnConflict{DoNothing: true}).Create(&row).Error; err != nil {
+		return err
+	}
+	if err := lockForUpdate(db).Where("org_id = ?", orgID).First(&row).Error; err != nil {
+		return err
+	}
+	if expected >= 0 && row.Version != expected {
+		return ErrDependencyWriteConflict
+	}
+	return db.Model(&DependencyWriteLock{}).Where("org_id = ?", orgID).
+		Updates(map[string]interface{}{"version": gorm.Expr("version + 1"), "updated_at": time.Now().UTC()}).Error
+}
+
+func (s *gormStore) CreateDependencyProfile(profile *DependencyProfile) error {
+	now := time.Now().UTC()
+	profile.CreatedAt, profile.UpdatedAt = now, now
+	return s.db.Clauses(clause.OnConflict{DoNothing: true}).Create(profile).Error
+}
+
 func (s *gormStore) SaveDependencyVersionCheck(check *DependencyVersionCheck) error {
 	if check.CheckedAt.IsZero() {
 		check.CheckedAt = time.Now().UTC()
@@ -460,14 +588,20 @@ func (s *gormStore) ListAllDependencyProfiles() ([]DependencyProfile, error) {
 }
 
 func (s *gormStore) DeleteDependencyProfile(orgID, id string) error {
-	return deleted(s.db.Where("org_id = ? AND id = ?", orgID, id).Delete(&DependencyProfile{}))
+	return s.db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Where("org_id = ? AND profile_id = ?", orgID, id).Delete(&DependencyPersonalDefault{}).Error; err != nil {
+			return err
+		}
+		return deleted(tx.Where("org_id = ? AND id = ?", orgID, id).Delete(&DependencyProfile{}))
+	})
 }
 
 // ErrProfileInUse refuses deleting a profile a chat uses.
 var ErrProfileInUse = errors.New("the profile is used by a chat")
 
-func (s *gormStore) DeleteDependencyProfileRebinding(orgID, id, rebindTo string) error {
-	return s.db.Transaction(func(tx *gorm.DB) error {
+func (s *gormStore) DeleteDependencyProfileRebinding(orgID, id, rebindTo string) (int64, error) {
+	var personalRemoved int64
+	err := s.db.Transaction(func(tx *gorm.DB) error {
 		var profile DependencyProfile
 		if err := lockForUpdate(tx).Where("org_id = ? AND id = ?", orgID, id).First(&profile).Error; err != nil {
 			return notFound(err)
@@ -493,8 +627,18 @@ func (s *gormStore) DeleteDependencyProfileRebinding(orgID, id, rebindTo string)
 				return err
 			}
 		}
+		// A person's own defaults never block the delete: they go with it.
+		personal := tx.Where("org_id = ? AND profile_id = ?", orgID, id).Delete(&DependencyPersonalDefault{})
+		if personal.Error != nil {
+			return personal.Error
+		}
+		personalRemoved = personal.RowsAffected
 		return deleted(tx.Where("org_id = ? AND id = ?", orgID, id).Delete(&DependencyProfile{}))
 	})
+	if err != nil {
+		return 0, err
+	}
+	return personalRemoved, nil
 }
 
 // CountProfileChats reads, in one query, every agent of the organization's
@@ -633,8 +777,36 @@ func (s *gormStore) SaveDependencyBinding(binding *DependencyBinding) error {
 		if err := lockForUpdate(tx).Where("org_id = ? AND id = ?", binding.OrgID, binding.ProfileID).First(&profile).Error; err != nil {
 			return notFound(err)
 		}
-		return upsert(tx, binding, "org_id", "level", "app_id", "need_key", "need_type")
+		return upsert(tx, binding, "org_id", "level", "app_id", "agent_id", "need_key", "need_type")
 	})
+}
+
+func (s *gormStore) SavePersonalDefault(row *DependencyPersonalDefault) error {
+	row.UpdatedAt = time.Now().UTC()
+	return s.db.Transaction(func(tx *gorm.DB) error {
+		var profile DependencyProfile
+		if err := lockForUpdate(tx).Where("org_id = ? AND id = ?", row.OrgID, row.ProfileID).First(&profile).Error; err != nil {
+			return notFound(err)
+		}
+		return upsert(tx, row, "org_id", "user_id", "app_id", "agent_id", "need_key", "need_type")
+	})
+}
+
+func (s *gormStore) ListPersonalDefaults(orgID, userID string) ([]DependencyPersonalDefault, error) {
+	var rows []DependencyPersonalDefault
+	err := s.db.Where("org_id = ? AND user_id = ?", orgID, userID).
+		Order("app_id ASC, agent_id ASC, need_key ASC, need_type ASC").Find(&rows).Error
+	return rows, err
+}
+
+func (s *gormStore) DeletePersonalDefault(orgID, userID, appID, agentID, key, providedType string) error {
+	return deleted(s.db.Where("org_id = ? AND user_id = ? AND app_id = ? AND agent_id = ? AND need_key = ? AND need_type = ?",
+		orgID, userID, appID, agentID, key, providedType).Delete(&DependencyPersonalDefault{}))
+}
+
+func (s *gormStore) DeleteUserPersonalDefaults(orgID, userID string) (int64, error) {
+	result := s.db.Where("org_id = ? AND user_id = ?", orgID, userID).Delete(&DependencyPersonalDefault{})
+	return result.RowsAffected, result.Error
 }
 
 // lockForUpdate locks the rows a query reads until the transaction ends,
@@ -649,13 +821,13 @@ func lockForUpdate(tx *gorm.DB) *gorm.DB {
 
 func (s *gormStore) ListDependencyBindings(orgID string) ([]DependencyBinding, error) {
 	var bindings []DependencyBinding
-	err := s.db.Where("org_id = ?", orgID).Order("level ASC, app_id ASC, need_key ASC, need_type ASC").Find(&bindings).Error
+	err := s.db.Where("org_id = ?", orgID).Order("level ASC, app_id ASC, agent_id ASC, need_key ASC, need_type ASC").Find(&bindings).Error
 	return bindings, err
 }
 
-func (s *gormStore) DeleteDependencyBinding(orgID, level, appID, key, providedType string) error {
-	return deleted(s.db.Where("org_id = ? AND level = ? AND app_id = ? AND need_key = ? AND need_type = ?", orgID, level, appID, key, providedType).
-		Delete(&DependencyBinding{}))
+func (s *gormStore) DeleteDependencyBinding(orgID, level, appID, agentID, key, providedType string) error {
+	return deleted(s.db.Where("org_id = ? AND level = ? AND app_id = ? AND agent_id = ? AND need_key = ? AND need_type = ?",
+		orgID, level, appID, agentID, key, providedType).Delete(&DependencyBinding{}))
 }
 
 func (s *gormStore) ListOrgAppInstalls(orgID, appID string) ([]OrgAppInstall, error) {
@@ -809,6 +981,9 @@ func (s *gormStore) DeleteAgentOverride(orgID, appID, className string) error {
 func (s *gormStore) DeleteAppDependencySettings(orgID, appID string) error {
 	return s.db.Transaction(func(tx *gorm.DB) error {
 		if err := tx.Where("org_id = ? AND app_id = ?", orgID, appID).Delete(&AgentOverride{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Where("org_id = ? AND app_id = ?", orgID, appID).Delete(&DependencyPersonalDefault{}).Error; err != nil {
 			return err
 		}
 		return tx.Where("org_id = ? AND level = ? AND app_id = ?", orgID, BindingLevelApp, appID).Delete(&DependencyBinding{}).Error

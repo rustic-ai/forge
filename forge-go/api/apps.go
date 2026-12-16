@@ -1252,6 +1252,32 @@ func (s *Server) handleUninstallApp() http.HandlerFunc {
 		}
 		appInstallMu.Lock()
 		defer appInstallMu.Unlock()
+		// Removing an organization's last version of an app removes the
+		// defaults everyone has set for it (forgetAppSettings): only someone
+		// who manages dependencies may, and the write is counted like any
+		// other change to them.
+		if forgets, err := s.uninstallForgetsSettings(orgID, appID, appVersion); err != nil {
+			ReplyError(w, http.StatusInternalServerError, "failed to read the app's dependency settings: "+err.Error())
+			return
+		} else if forgets {
+			if !s.orgPermission(w, r, PermissionOrgDependenciesManage,
+				fmt.Sprintf("removing the last version of %s removes the defaults set for it; only an organization admin can remove it", appID)) {
+				return
+			}
+			write, ok := s.beginDependencyWrite(w, orgID)
+			if !ok || !write.lock(w) {
+				return
+			}
+			defer write.release()
+			if err := s.removeAppVersionForOrg(appID, appVersion, orgID); err != nil {
+				replyRemovalError(w, err)
+				return
+			}
+			if write.finish(w) {
+				w.WriteHeader(http.StatusNoContent)
+			}
+			return
+		}
 		if err := s.removeAppVersionForOrg(appID, appVersion, orgID); err != nil {
 			if err.body != nil {
 				ReplyJSON(w, err.status, err.body)
@@ -1262,6 +1288,51 @@ func (s *Server) handleUninstallApp() http.HandlerFunc {
 		}
 		w.WriteHeader(http.StatusNoContent)
 	}
+}
+
+func replyRemovalError(w http.ResponseWriter, err *appRemovalError) {
+	if err.body != nil {
+		ReplyJSON(w, err.status, err.body)
+	} else {
+		ReplyError(w, err.status, err.message)
+	}
+}
+
+// uninstallForgetsSettings says whether removing the version is the
+// organization's last of the app while everyone's defaults or overrides
+// name the app: the removal would forget them.
+func (s *Server) uninstallForgetsSettings(orgID, appID, appVersion string) (bool, error) {
+	if orgID == "" {
+		return false, nil
+	}
+	installs, err := s.store.ListOrgAppInstalls(orgID, appID)
+	if err != nil {
+		return false, err
+	}
+	for _, install := range installs {
+		if install.Install.Version != appVersion {
+			return false, nil
+		}
+	}
+	bindings, err := s.store.ListDependencyBindings(orgID)
+	if err != nil {
+		return false, err
+	}
+	for _, binding := range bindings {
+		if binding.Level == store.BindingLevelApp && binding.AppID == appID {
+			return true, nil
+		}
+	}
+	overrides, err := s.store.ListAgentOverrides(orgID)
+	if err != nil {
+		return false, err
+	}
+	for _, override := range overrides {
+		if override.OrgID == orgID && override.AppID == appID {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // appRemovalError is why an app version couldn't be removed.

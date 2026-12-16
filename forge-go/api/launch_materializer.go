@@ -5,6 +5,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"sort"
+	"strings"
 
 	"github.com/rustic-ai/forge/forge-go/app"
 	"github.com/rustic-ai/forge/forge-go/guild"
@@ -126,6 +128,12 @@ func materializeBlueprintLaunchWith(
 	if err != nil {
 		return nil, fmt.Errorf("invalid dependency selection: %w", err)
 	}
+	if err := setDependencyChoices(&guildSpec, req.DependencyChoices, profiles); err != nil {
+		return nil, fmt.Errorf("invalid dependency choice: %w", err)
+	}
+	// The launching person's own defaults apply, whatever the blueprint
+	// says (req.UserID is checked against the request's identity).
+	guild.SetDependencyDefaultsOf(&guildSpec, req.UserID)
 	guildSpec.Normalize()
 	attachAppLocks(s, blueprint.ID, &guildSpec)
 	if appRef != nil {
@@ -141,6 +149,49 @@ func materializeBlueprintLaunchWith(
 		DependencyProfiles: dependencyProfiles,
 		App:                appRef,
 	}, nil
+}
+
+// setDependencyChoices records the profiles chosen for this launch in its
+// requirements step, each of which must be one of the organization's
+// profiles providing the type it is chosen for.
+func setDependencyChoices(spec *protocol.GuildSpec, choices []guild.DependencyChoice, source profileSource) error {
+	if len(choices) == 0 {
+		guild.SetDependencyChoices(spec, nil)
+		return nil
+	}
+	profiles, err := source.load()
+	if err != nil {
+		return err
+	}
+	seen := map[string]bool{}
+	kept := make([]guild.DependencyChoice, 0, len(choices))
+	for _, choice := range choices {
+		choice.Key, choice.ProvidedType, choice.ProfileID = strings.TrimSpace(choice.Key), strings.TrimSpace(choice.ProvidedType), strings.TrimSpace(choice.ProfileID)
+		if choice.Key == "" || choice.ProfileID == "" {
+			return fmt.Errorf("a choice needs a key and a profile_id")
+		}
+		profile, ok := profiles[choice.ProfileID]
+		if !ok {
+			return fmt.Errorf("profile %q doesn't exist", choice.ProfileID)
+		}
+		if choice.ProvidedType != "" && profile.ProvidedType != choice.ProvidedType {
+			return fmt.Errorf("profile %q provides %s, not %s", choice.ProfileID, profile.ProvidedType, choice.ProvidedType)
+		}
+		id := choice.Key + "\x00" + choice.ProvidedType
+		if seen[id] {
+			return fmt.Errorf("%q is chosen twice", choice.Key)
+		}
+		seen[id] = true
+		kept = append(kept, choice)
+	}
+	sort.Slice(kept, func(i, j int) bool {
+		if kept[i].Key != kept[j].Key {
+			return kept[i].Key < kept[j].Key
+		}
+		return kept[i].ProvidedType < kept[j].ProvidedType
+	})
+	guild.SetDependencyChoices(spec, kept)
+	return nil
 }
 
 // appInstallForBlueprint returns the installed app version a blueprint came

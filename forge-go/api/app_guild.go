@@ -121,6 +121,9 @@ func pinGuildToApp(
 	dependencyProfiles map[string][]string,
 ) error {
 	rename := map[string]string{}
+	// appIDs maps a kept id to the id this version names the agent by,
+	// which its agent defaults use (guild.AppAgentIDsKey).
+	appIDs := map[string]string{}
 	record := &guildAppRecord{ID: app.ID, Version: app.Version, Agents: map[string]string{}}
 	seen := map[string]bool{}
 	for i := range spec.Agents {
@@ -133,6 +136,7 @@ func pinGuildToApp(
 		}
 		if kept, ok := keepIDs[name]; ok && kept != "" && kept != agent.ID {
 			rename[agent.ID] = kept
+			appIDs[kept] = agent.ID
 			agent.ID = kept
 		}
 		if seen[agent.ID] {
@@ -149,11 +153,17 @@ func pinGuildToApp(
 			}
 		}
 		renameRouteAgents(spec.Routes, rename)
+		guild.RenameDependencyLimits(spec, rename)
 	}
 	if spec.Properties == nil {
 		spec.Properties = map[string]interface{}{}
 	}
 	spec.Properties[guild.AppRecordKey] = record.toProperty()
+	if len(appIDs) > 0 {
+		spec.Properties[guild.AppAgentIDsKey] = appIDs
+	} else {
+		delete(spec.Properties, guild.AppAgentIDsKey)
+	}
 	return nil
 }
 

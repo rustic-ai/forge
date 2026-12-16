@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"github.com/rustic-ai/forge/forge-go/app"
+	"github.com/rustic-ai/forge/forge-go/guild"
 	"github.com/rustic-ai/forge/forge-go/guild/store"
 )
 
@@ -57,6 +58,9 @@ type BlueprintDetailsResponse struct {
 	LaunchPresets  []app.LaunchPreset `json:"launch_presets,omitempty"`
 	// LaunchLayout groups the launch form's fields for Customize.
 	LaunchLayout []LaunchSection `json:"launch_layout,omitempty"`
+	// AppID is the installed app the blueprint came from, whose own
+	// defaults a launch's "Use this next time" saves.
+	AppID string `json:"app_id,omitempty"`
 }
 
 type BlueprintCategoryResponse struct {
@@ -114,6 +118,10 @@ type LaunchGuildFromBlueprintRequest struct {
 	// LaunchPreset is the id of the preset the chat started from, if any.
 	// It is recorded on the guild's app record and changes nothing else.
 	LaunchPreset string `json:"launch_preset,omitempty"`
+	// DependencyChoices are profiles chosen for this launch in its
+	// requirements step, each for every need of a key and type, by someone
+	// who may not set a default. Send the same ones at launch.
+	DependencyChoices []guild.DependencyChoice `json:"dependency_choices,omitempty"`
 }
 
 type AgentEntryResponse struct {

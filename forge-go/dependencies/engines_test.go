@@ -49,7 +49,7 @@ func TestCatalogLeavesOutImplementationsWhoseEnginesAreNotMet(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	impls, _, _, _, err := loadImplementations(db, "org")
+	impls, _, _, _, _, err := loadImplementations(db, "org")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -235,7 +235,7 @@ func (s *Server) CreateBlueprint(c *gin.Context, _ contract.CreateBlueprintParam
 }
 
 func (s *Server) GetBlueprintById(c *gin.Context, blueprintID string, _ contract.GetBlueprintByIdParams) {
-	s.dispatch(c, handleGetBlueprint(s.store, s.launchBindingOrg), map[string]string{"id": blueprintID})
+	s.dispatch(c, handleGetBlueprint(s, s.launchBindingOrg), map[string]string{"id": blueprintID})
 }
 
 func (s *Server) LaunchGuildFromBlueprint(c *gin.Context, blueprintID string, _ contract.LaunchGuildFromBlueprintParams) {
@@ -299,7 +299,7 @@ func (s *Server) GetBlueprintsByCategoryName(c *gin.Context, categoryName string
 }
 
 func (s *Server) GetBlueprintForGuild(c *gin.Context, guildID string, _ contract.GetBlueprintForGuildParams) {
-	s.dispatch(c, s.guildRoute(PermissionGuildOpen, "guild_id", handleGetBlueprintForGuild(s.store, s.launchBindingOrg)), map[string]string{"guild_id": guildID})
+	s.dispatch(c, s.guildRoute(PermissionGuildOpen, "guild_id", handleGetBlueprintForGuild(s, s.launchBindingOrg)), map[string]string{"guild_id": guildID})
 }
 
 func (s *Server) GetUsersAddedToGuild(c *gin.Context, guildID string, _ contract.GetUsersAddedToGuildParams) {
@@ -549,6 +549,10 @@ func (s *Server) UpdateDependencyProfileImplementation(c *gin.Context, profileID
 	s.dispatch(c, sameSiteOnly(s.handleUpdateProfileImplementation()), map[string]string{"profile_id": profileID})
 }
 
+func (s *Server) ListDependencyDefaults(c *gin.Context, _ contract.ListDependencyDefaultsParams) {
+	s.dispatch(c, s.handleListDependencyDefaults(), nil)
+}
+
 func (s *Server) ListDependencyBindings(c *gin.Context, _ contract.ListDependencyBindingsParams) {
 	s.dispatch(c, s.handleListDependencyBindings(), nil)
 }
@@ -587,4 +591,16 @@ func (s *Server) WithdrawEffectAgreement(c *gin.Context, agreementID string) {
 
 func (s *Server) GetMyPermissions(c *gin.Context) {
 	s.dispatch(c, s.handleGetMyPermissions, nil)
+}
+
+func (s *Server) ListMyDependencyDefaults(c *gin.Context, _ contract.ListMyDependencyDefaultsParams) {
+	s.dispatch(c, s.handleListPersonalDefaults, nil)
+}
+
+func (s *Server) SaveMyDependencyDefault(c *gin.Context, _ contract.SaveMyDependencyDefaultParams) {
+	s.dispatch(c, sameSiteOnly(s.handleSavePersonalDefault), nil)
+}
+
+func (s *Server) DeleteMyDependencyDefault(c *gin.Context, _ contract.DeleteMyDependencyDefaultParams) {
+	s.dispatch(c, sameSiteOnly(s.handleDeletePersonalDefault), nil)
 }

@@ -125,6 +125,9 @@ func (s *Server) HandleManagerEnsureGuild(w http.ResponseWriter, r *http.Request
 		return
 	}
 
+	// Its agents read its creator's own defaults, as a stored chat's do
+	// (guild.DependencyDefaultsOfProperty), whatever the spec it was sent says.
+	guild.SetDependencyDefaultsOf(spec, req.CreatedBy)
 	guildModel := store.FromGuildSpec(spec, req.OrganizationID, req.CreatedBy)
 	guildModel.Status = store.GuildStatusPendingLaunch
 	agents := append([]store.AgentModel{}, guildModel.Agents...)

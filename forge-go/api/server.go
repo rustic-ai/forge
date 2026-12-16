@@ -263,6 +263,7 @@ func (s *Server) Start(ctx context.Context) error {
 		s.StartAppUpgradeRecovery(ctx)
 		s.StartAppStoreRefresh(ctx)
 		s.StartImplementationVersionChecks(ctx)
+		s.StartDependencyIntegrityCheck(ctx)
 	}
 	s.StartLogStoreSweep(ctx)
 

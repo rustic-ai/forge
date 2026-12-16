@@ -133,6 +133,30 @@ func TestLaunchFormChecks(t *testing.T) {
 	}
 }
 
+// withModelField adds a required launch field binding agent first's llm need.
+func withModelField(s map[string]interface{}) {
+	props(s)["model"] = map[string]interface{}{"type": "string", "x-rustic-profile": map[string]interface{}{
+		"selection": "single", "required_type": "t.LLM",
+		"target": map[string]interface{}{"kind": "agent_dependency", "agent_id": "first", "dependency_key": "llm"}}}
+	schema := s["configuration_schema"].(map[string]interface{})
+	schema["required"] = append(schema["required"].([]interface{}), "model")
+}
+
+func TestADependencyFieldFollowsTheDefaults(t *testing.T) {
+	// Required and unset by the preset, it needn't be asked for.
+	preset := LaunchPreset{ID: "p", Title: "t", Summary: "s", Values: map[string]any{"actor_1": "A", "actor_2": "B"}}
+	requireProblem(t, LaunchFormProblems(checkManifest(preset), checkSpec(t, withModelField)), "")
+	// Naming a profile itself would override the organization's defaults.
+	requireProblem(t, LaunchFormProblems(checkManifest(), checkSpec(t, func(s map[string]interface{}) {
+		withModelField(s)
+		props(s)["model"].(map[string]interface{})["default"] = "llm"
+	})), "launch field model binds an agent's dependency, so it can't have a default")
+	requireProblem(t, LaunchFormProblems(checkManifest(), checkSpec(t, func(s map[string]interface{}) {
+		withModelField(s)
+		s["configuration"].(map[string]interface{})["model"] = "llm"
+	})), "configuration sets model, which binds an agent's dependency")
+}
+
 func TestLaunchFormAcceptsTitlesAndDeclaredSections(t *testing.T) {
 	spec := checkSpec(t, func(s map[string]interface{}) {
 		s["configuration_schema"].(map[string]interface{})["x-rustic-layout"] = map[string]interface{}{

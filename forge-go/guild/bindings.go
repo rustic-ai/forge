@@ -81,15 +81,22 @@ func BindingPlanWith(catalog *dependencies.Catalog, spec *protocol.GuildSpec, db
 	if err != nil {
 		return nil, fmt.Errorf("load agent registry: %w", err)
 	}
+	if catalog, err = withPersonalDefaults(catalog, spec, db); err != nil {
+		return nil, err
+	}
 	app := spec.App()
 	appNeeds := LoadAppNeeds(db, app)
-	input := dependencies.Input{App: app, GuildExplicit: spec.DependencyMap, Preferred: appNeeds.Preferred}
+	input := dependencies.Input{App: app, GuildExplicit: spec.DependencyMap, Preferred: appNeeds.Preferred, Choices: dependencyChoices(spec)}
+	limits := dependencyLimits(spec)
+	defaultsIDs := appAgentIDs(spec)
 	for i := range spec.Agents {
 		agent := &spec.Agents[i]
 		agentInput, err := bindingInput(reg, catalog, agent, appNeeds, launchProfiles[agent.ID], spec.DependencyMap)
 		if err != nil {
 			return nil, err
 		}
+		agentInput.Limits = limits[agent.ID]
+		agentInput.DefaultsID = defaultsIDs[agent.ID]
 		input.Agents = append(input.Agents, agentInput)
 	}
 	if err := TypeUntypedNeeds(catalog, &input); err != nil {
@@ -150,6 +157,10 @@ func AgentBindingPlan(agent *protocol.AgentSpec, guildSpec *protocol.GuildSpec, 
 	if err != nil {
 		return nil, fmt.Errorf("load dependency profiles: %w", err)
 	}
+	// An added agent reads the chat owner's own defaults, as its launch did.
+	if catalog, err = withPersonalDefaults(catalog, guildSpec, db); err != nil {
+		return nil, err
+	}
 	for key, dep := range agent.DependencyMap {
 		if matchingProfile(dep, launchProfiles, catalog) == "" {
 			delete(agent.DependencyMap, key)
@@ -162,8 +173,12 @@ func AgentBindingPlan(agent *protocol.AgentSpec, guildSpec *protocol.GuildSpec, 
 	if err != nil {
 		return nil, err
 	}
+	agentInput.DefaultsID = appAgentIDs(guildSpec)[agent.ID]
+	// The chat's choices for its launch serve an added agent's need too,
+	// as they served every agent the launch resolved.
 	input := dependencies.Input{
 		App: app, Agents: []dependencies.AgentInput{agentInput}, GuildExplicit: guildMap, Preferred: appNeeds.Preferred,
+		Choices: dependencyChoices(guildSpec),
 	}
 	if err := TypeUntypedNeeds(catalog, &input); err != nil {
 		return nil, err
@@ -404,6 +419,11 @@ func bindDependencies(spec *protocol.GuildSpec, db store.Store, orgID string, la
 		return nil, err
 	}
 	if err := plan.Error(); err != nil {
+		return nil, err
+	}
+	// A system default's profile not yet stored is stored now, by the
+	// launch, so the spec's binding names a profile that exists.
+	if err := dependencies.StoreVirtualProfiles(db, orgID, plan); err != nil {
 		return nil, err
 	}
 	plan.Apply(spec)
