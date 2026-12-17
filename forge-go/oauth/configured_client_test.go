@@ -30,7 +30,7 @@ func TestConfiguredClient_NeedsNoCallerCredentials(t *testing.T) {
 	if m.RequiresClientCredentials("native") {
 		t.Error("RequiresClientCredentials = true, want false for a configured client_id")
 	}
-	providers, err := m.ListProviders("org1", "https://forge.example.com")
+	providers, err := m.ListProviders("org1", "", "https://forge.example.com")
 	if err != nil {
 		t.Fatalf("ListProviders failed: %v", err)
 	}

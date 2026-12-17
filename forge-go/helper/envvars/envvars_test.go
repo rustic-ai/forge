@@ -35,7 +35,7 @@ func buildFullEnv(
 	provider secrets.SecretProvider,
 	orgID string,
 ) ([]string, error) {
-	launch, err := BuildAgentLaunch(ctx, "", guildSpec, agentSpec, requirements, provider, orgID)
+	launch, err := BuildAgentLaunch(ctx, "", guildSpec, agentSpec, requirements, provider, orgID, SignIns{})
 	if err != nil {
 		return nil, err
 	}

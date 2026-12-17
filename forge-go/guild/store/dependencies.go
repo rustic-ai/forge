@@ -45,6 +45,9 @@ type DependencyImplementation struct {
 	// window (effect-consent.md, "The declaration"). A version's stored
 	// effects never change: they are part of SameContent.
 	Effects RawJSON `gorm:"type:jsonb" json:"effects,omitempty"`
+	// CredentialSlots are the variables the resolver reads a credential from
+	// (profile-schema.md, "Credential slots"), when it declares any.
+	CredentialSlots RawJSON `gorm:"type:jsonb" json:"credential_slots,omitempty"`
 	// PerKey says a resolved object must not serve two keys of one agent
 	// (dependency-defaults.md, "Two keys of one type in one agent").
 	PerKey bool   `json:"per_key,omitempty"`
@@ -74,7 +77,7 @@ func (impl *DependencyImplementation) SameContent(other *DependencyImplementatio
 	for _, pair := range [][2]RawJSON{
 		{impl.PropertiesSchema, other.PropertiesSchema}, {impl.Requirements, other.Requirements},
 		{impl.Needs, other.Needs}, {impl.Presets, other.Presets}, {impl.Engines, other.Engines},
-		{impl.Effects, other.Effects},
+		{impl.Effects, other.Effects}, {impl.CredentialSlots, other.CredentialSlots},
 	} {
 		if !sameJSON(pair[0], pair[1]) {
 			return false

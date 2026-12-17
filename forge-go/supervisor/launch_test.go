@@ -57,7 +57,7 @@ func largeGuild(guildID string, agentSpec protocol.AgentSpec, bytes int) *protoc
 
 func buildTestLaunch(t *testing.T, guild *protocol.GuildSpec, agentSpec *protocol.AgentSpec, requirements protocol.CredentialRequirements, provider secrets.SecretProvider) envvars.AgentLaunch {
 	t.Helper()
-	launch, err := envvars.BuildAgentLaunch(context.Background(), "", guild, agentSpec, requirements, provider, "org-1")
+	launch, err := envvars.BuildAgentLaunch(context.Background(), "", guild, agentSpec, requirements, provider, "org-1", envvars.SignIns{})
 	require.NoError(t, err)
 	return launch
 }

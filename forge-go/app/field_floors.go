@@ -53,6 +53,7 @@ var PackageFieldFloors = map[string]string{
 	FieldDocImplementation + ":effects":             "0.11.0",
 	FieldDocImplementation + ":engines":             "0.11.0",
 	FieldDocImplementation + ":per_key":             "0.11.0",
+	FieldDocImplementation + ":credential_slots":    "0.11.0",
 	FieldDocImplementation + ":presets[].default":   "0.11.0",
 	FieldDocDepManifest + ":engines":                "0.11.0",
 }

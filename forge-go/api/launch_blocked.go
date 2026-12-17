@@ -97,7 +97,7 @@ func (s *Server) evaluateAgentRequirements(spec *protocol.GuildSpec, dependencyP
 		}
 		resolved = append(resolved, agentRequirements)
 	}
-	response, err := s.evaluateResolvedRequirements(resolved, spec, orgID)
+	response, err := s.evaluateResolvedRequirements(resolved, spec, orgID, ectx.signInUser())
 	if err != nil {
 		return blockOnEffects(err)
 	}

@@ -2,7 +2,6 @@ package dependencies
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -623,5 +622,3 @@ func StoreVirtualProfiles(db store.DependencyStore, orgID string, res *Resolutio
 	}
 	return nil
 }
-
-func isNotFound(err error) bool { return errors.Is(err, store.ErrNotFound) }

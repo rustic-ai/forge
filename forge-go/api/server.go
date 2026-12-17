@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -165,8 +166,11 @@ func (s *Server) WithSecureStores(provider *secrets.CachedProvider) error {
 	if err != nil {
 		return err
 	}
-	if err := validateCredentialCatalog(credentialRegistry, profiles); err != nil {
-		return fmt.Errorf("validate credential declarations: %w", err)
+	// Labels are checked per organization, and a clash no longer stops Forge
+	// (profile-schema.md, "Labels at startup"): an agent whose own
+	// requirements merge two labels is refused when it is resolved.
+	for orgID, err := range validateCredentialCatalogByOrg(credentialRegistry, profiles) {
+		slog.Warn("an organization's credential labels clash; launches that need both are refused", "org_id", orgID, "error", err)
 	}
 	for key, profile := range profiles {
 		if err := s.activateProfileOAuth(key, profile.Requirements); err != nil {

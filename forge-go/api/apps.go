@@ -427,7 +427,7 @@ func (s *Server) inspectPackage(ctx context.Context, pkg *app.Package, orgID, so
 			ID: opaqueRequirementID("secret", secret.Key), Kind: "secret", Label: secret.Label,
 			Optional: isOptional(secret.Optional), Scopes: []string{}, Sources: []CredentialRequirementSource{}, secretKey: secret.Key,
 		}
-		if err := s.setRequirementStatus(requirement, orgID); err != nil {
+		if err := s.setRequirementStatus(requirement, orgID, who.userID); err != nil {
 			return resp, err
 		}
 		resp.Requirements = append(resp.Requirements, *requirement)
@@ -439,7 +439,7 @@ func (s *Server) inspectPackage(ctx context.Context, pkg *app.Package, orgID, so
 			ID: opaqueRequirementID("oauth", need.Provider), Kind: "oauth", Label: need.Label,
 			Optional: isOptional(need.Optional), Scopes: scopes, Sources: []CredentialRequirementSource{}, provider: need.Provider,
 		}
-		if err := s.setRequirementStatus(requirement, orgID); err != nil {
+		if err := s.setRequirementStatus(requirement, orgID, who.userID); err != nil {
 			return resp, err
 		}
 		resp.Requirements = append(resp.Requirements, *requirement)

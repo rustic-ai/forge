@@ -35,7 +35,7 @@ func TestBuildAgentLaunch_SpecsInManifestCredentialsInEnv(t *testing.T) {
 	requirements := protocol.CredentialRequirements{Secrets: []protocol.SecretNeed{{Key: "OPENAI_API_KEY", Env: "OPENAI_API_KEY"}}}
 	provider := &mockSecretProvider{secrets: map[string]string{secrets.SecretStoreKey("org-1", "OPENAI_API_KEY"): "sk-secret-value"}}
 
-	launch, err := BuildAgentLaunch(context.Background(), "LAUNCH1", guildSpec, agentSpec, requirements, provider, "org-1")
+	launch, err := BuildAgentLaunch(context.Background(), "LAUNCH1", guildSpec, agentSpec, requirements, provider, "org-1", SignIns{})
 	if err != nil {
 		t.Fatalf("BuildAgentLaunch: %v", err)
 	}
@@ -98,7 +98,7 @@ func TestBuildAgentLaunch_SpecsInManifestCredentialsInEnv(t *testing.T) {
 
 func TestBuildAgentLaunch_MintsLaunchID(t *testing.T) {
 	launch, err := BuildAgentLaunch(context.Background(), "", &protocol.GuildSpec{ID: "g"}, &protocol.AgentSpec{ID: "a"},
-		protocol.NewCredentialRequirements(), &mockSecretProvider{secrets: map[string]string{}}, "")
+		protocol.NewCredentialRequirements(), &mockSecretProvider{secrets: map[string]string{}}, "", SignIns{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -119,7 +119,7 @@ func TestBuildAgentLaunch_MessagingCredentialsStayInEnv(t *testing.T) {
 		}},
 	}
 	launch, err := BuildAgentLaunch(context.Background(), "L", guildSpec, &protocol.AgentSpec{ID: "a"},
-		protocol.NewCredentialRequirements(), &mockSecretProvider{secrets: map[string]string{}}, "org-1")
+		protocol.NewCredentialRequirements(), &mockSecretProvider{secrets: map[string]string{}}, "org-1", SignIns{})
 	if err != nil {
 		t.Fatal(err)
 	}

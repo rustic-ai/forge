@@ -273,7 +273,7 @@ func (s *Server) launchFirstService(ctx context.Context, orgID, appID, userID, g
 	if err != nil {
 		return err
 	}
-	current, err := s.evaluateRequirements(launch.Spec, launch.DependencyProfiles, orgID, effectContext{ownerID: userID})
+	current, err := s.evaluateRequirements(launch.Spec, launch.DependencyProfiles, orgID, effectContext{ownerID: userID, service: true})
 	if err != nil {
 		return err
 	}

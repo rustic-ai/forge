@@ -188,17 +188,58 @@ func (r *CredentialRequirements) Normalize() {
 	}
 }
 
+// ValidEnvName reports whether name is a valid environment variable name.
+func ValidEnvName(name string) bool { return environmentNamePattern.MatchString(name) }
+
+// platformEnvNames are the variables Forge sets in every agent's environment
+// itself (helper/envvars): the launch's identity and manifest, the manager
+// token, messaging, the runtime's settings, and the connection settings it
+// forwards. A credential written to one would overwrite it, or be overwritten.
+var platformEnvNames = map[string]struct{}{
+	"FORGE_LAUNCH_ID": {}, "FORGE_LAUNCH_MANIFEST": {}, "FORGE_MANAGER_API_TOKEN": {},
+	"FORGE_GUILD_JSON": {}, "FORGE_AGENT_CONFIG_JSON": {},
+	"FORGE_CLIENT_MODULE": {}, "FORGE_CLIENT_TYPE": {}, "FORGE_CLIENT_PROPERTIES_JSON": {}, "FORGE_HOME": {},
+	"UV_CACHE_DIR": {}, "UV_PYTHON_INSTALL_DIR": {}, "UV_PYTHON_DOWNLOADS": {}, "UV_MANAGED_PYTHON": {},
+	"UV_PYTHON_INSTALL_REGISTRY": {}, "UV_NO_PROGRESS": {},
+	"REDIS_HOST": {}, "REDIS_PORT": {}, "REDIS_DB": {}, "NATS_URL": {},
+	"RUSTIC_AI_STATE_MANAGER": {}, "RUSTIC_AI_STATE_MANAGER_CONFIG": {},
+}
+
+// PlatformEnv reports whether Forge sets the variable itself in an agent's
+// environment, so no credential may be put in it.
+func PlatformEnv(name string) bool {
+	_, ok := platformEnvNames[name]
+	return ok
+}
+
+// Validate checks a list of requirements: names are well formed, no key or
+// provider is needed twice, no variable gets two credentials, and none is a
+// variable Forge sets itself.
 func (r CredentialRequirements) Validate() error {
+	seenEnv := map[string]string{}
+	checkEnv := func(field, env string) error {
+		if !environmentNamePattern.MatchString(env) {
+			return fmt.Errorf("%s %q is not a valid environment variable name", field, env)
+		}
+		if PlatformEnv(env) {
+			return fmt.Errorf("%s: %s is set by Forge and can't hold a credential", field, env)
+		}
+		if other, exists := seenEnv[env]; exists {
+			return fmt.Errorf("%s: two credentials can't use %s (%s uses it too)", field, env, other)
+		}
+		seenEnv[env] = field
+		return nil
+	}
 	seenSecrets := map[string]struct{}{}
 	for i, secret := range r.Secrets {
 		if secret.Key == "" {
 			return fmt.Errorf("secrets[%d].key is required", i)
 		}
-		if !environmentNamePattern.MatchString(secret.Env) {
-			return fmt.Errorf("secrets[%d].env %q is not a valid environment variable name", i, secret.Env)
-		}
 		if _, exists := seenSecrets[secret.Key]; exists {
 			return fmt.Errorf("secrets contains duplicate key %q", secret.Key)
+		}
+		if err := checkEnv(fmt.Sprintf("secrets[%d].env", i), secret.Env); err != nil {
+			return err
 		}
 		seenSecrets[secret.Key] = struct{}{}
 	}
@@ -207,11 +248,11 @@ func (r CredentialRequirements) Validate() error {
 		if need.Provider == "" {
 			return fmt.Errorf("oauth[%d].provider is required", i)
 		}
-		if !environmentNamePattern.MatchString(need.Env) {
-			return fmt.Errorf("oauth[%d].env %q is not a valid environment variable name", i, need.Env)
-		}
 		if _, exists := seenProviders[need.Provider]; exists {
 			return fmt.Errorf("oauth contains duplicate provider %q", need.Provider)
+		}
+		if err := checkEnv(fmt.Sprintf("oauth[%d].env", i), need.Env); err != nil {
+			return err
 		}
 		seenProviders[need.Provider] = struct{}{}
 		seenScopes := map[string]struct{}{}

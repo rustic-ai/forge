@@ -29,6 +29,7 @@ import (
 	"github.com/rustic-ai/forge/forge-go/logstore"
 	"github.com/rustic-ai/forge/forge-go/messaging"
 	"github.com/rustic-ai/forge/forge-go/nodestate"
+	"github.com/rustic-ai/forge/forge-go/oauth"
 	"github.com/rustic-ai/forge/forge-go/protocol"
 	"github.com/rustic-ai/forge/forge-go/registry"
 	"github.com/rustic-ai/forge/forge-go/scheduler"
@@ -64,6 +65,12 @@ func StartServer(ctx context.Context, cfg *ServerConfig) error {
 		return fmt.Errorf("load agent credential declarations: %w", err)
 	}
 	defer registry.FollowOverrides(credentialRegistry)()
+	// The OAuth provider file says whose sign-in a spawn uses
+	// (profile-schema.md, "Per-person sign-ins").
+	oauthProviders, err := oauth.LoadProvidersConfig(forgepath.OAuthProvidersConfigPath())
+	if err != nil {
+		return fmt.Errorf("load OAuth providers: %w", err)
+	}
 	if unsafeProviders {
 		l.Warn("UNSAFE SECRET PROVIDERS ENABLED; runtime credentials may be read outside the OS keychain", "providers", strings.Join(providerNames, ","))
 	}
@@ -449,7 +456,18 @@ func StartServer(ctx context.Context, cfg *ServerConfig) error {
 			_ = responder.SendError(ctx, req.RequestID, fmt.Sprintf("failed to resolve agent credential requirements: %v", err))
 			return nil
 		}
-		req.Requirements = resolvedRequirements
+		kept, signInUser, personal, signInRefusal := api.SpawnSignIns(gm, resolvedRequirements, oauthProviders)
+		if signInRefusal != "" {
+			slog.Default().Info("Refusing a spawn whose sign-in it can't use", "guild", req.GuildID, "agent", agentID, "detail", signInRefusal)
+			event := launchevents.FailedWith(req.GuildID, agentID, req.LaunchID, launchevents.ReasonCredentialMissing, "", signInRefusal)
+			if err := launchPublisher.Publish(ctx, event); err != nil {
+				slog.Default().Warn("Could not publish a sign-in refusal", "guild", req.GuildID, "agent", agentID, "error", err)
+			}
+			_ = responder.SendRefusal(ctx, req.RequestID, signInRefusal, string(launchevents.ReasonCredentialMissing), "")
+			return nil
+		}
+		req.Requirements = kept
+		req.SignInUser, req.PersonalSignIns = signInUser, personal
 
 		req.ResponseMode = protocol.SpawnResponseModeNone
 		payloadBytes, err := json.Marshal(req)

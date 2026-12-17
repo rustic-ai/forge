@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 
@@ -78,6 +79,7 @@ func BuildAgentLaunch(
 	requirements protocol.CredentialRequirements,
 	secretProvider secrets.SecretProvider,
 	orgID string,
+	signIns SignIns,
 ) (AgentLaunch, error) {
 	if guildSpec == nil || agentSpec == nil {
 		return AgentLaunch{}, fmt.Errorf("guild spec and agent spec are required")
@@ -111,7 +113,7 @@ func BuildAgentLaunch(
 		manifest.Messaging = &messaging
 	}
 
-	if err := resolveSecrets(ctx, agentSpec, requirements, secretProvider, orgID, envMap); err != nil {
+	if err := resolveSecrets(ctx, agentSpec, requirements, secretProvider, orgID, signIns, envMap); err != nil {
 		return AgentLaunch{}, err
 	}
 	putRuntimeEnv(envMap)
@@ -267,12 +269,32 @@ func envOrDefault(key, fallback string) string {
 	return fallback
 }
 
+// SignIns says whose sign-ins a launch uses (SpawnRequest.SignInUser and
+// PersonalSignIns): the providers listed are read from User's own token,
+// every other provider from the organization's.
+type SignIns struct {
+	User     string
+	Personal []string
+}
+
+// subject is what a provider's token for this launch is stored under.
+func (s SignIns) subject(orgID, provider string) (string, error) {
+	if !slices.Contains(s.Personal, provider) {
+		return orgID, nil
+	}
+	if strings.TrimSpace(s.User) == "" {
+		return "", fmt.Errorf("provider %q %w", provider, oauth.ErrPersonRequired)
+	}
+	return oauth.PersonSubject(orgID, s.User), nil
+}
+
 func resolveSecrets(
 	ctx context.Context,
 	agentSpec *protocol.AgentSpec,
 	requirements protocol.CredentialRequirements,
 	secretProvider secrets.SecretProvider,
 	orgID string,
+	signIns SignIns,
 	envMap map[string]string,
 ) error {
 	requirements.Normalize()
@@ -304,7 +326,11 @@ func resolveSecrets(
 	}
 
 	for _, o := range requirements.OAuth {
-		secretKey := oauth.StoreKey(orgID, o.Provider)
+		subject, err := signIns.subject(orgID, o.Provider)
+		if err != nil {
+			return err
+		}
+		secretKey := oauth.StoreKey(subject, o.Provider)
 		val, err := secretProvider.Resolve(ctx, secretKey)
 		if err != nil {
 			if errors.Is(err, secrets.ErrSecretNotFound) {

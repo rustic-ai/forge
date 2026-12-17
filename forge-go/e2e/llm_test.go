@@ -112,7 +112,7 @@ func TestLevel3_LLMAgentIntegration(t *testing.T) {
 	require.NoError(t, err, "Failed to load custom registry yaml")
 
 	entry, _ := r.Lookup(agentSpec.ClassName)
-	launch, err := envvars.BuildAgentLaunch(ctx, "", guildSpec, &agentSpec, entry.Requirements, secretProvider, "")
+	launch, err := envvars.BuildAgentLaunch(ctx, "", guildSpec, &agentSpec, entry.Requirements, secretProvider, "", envvars.SignIns{})
 	require.NoError(t, err)
 
 	// Negative Test: Ensure unrequested host environment variables are NOT passed into the child

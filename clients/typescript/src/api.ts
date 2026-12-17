@@ -1184,6 +1184,10 @@ export const CredentialNeedKindEnum = {
 
 export type CredentialNeedKindEnum = typeof CredentialNeedKindEnum[keyof typeof CredentialNeedKindEnum];
 
+export interface CredentialSlot {
+    'env': string;
+    'label': string;
+}
 export interface CustomResourcesValue {
 }
 export interface DeleteDependencyProfileResponse {
@@ -1334,6 +1338,10 @@ export interface DependencyFitFailure {
 }
 export interface DependencyImplementation {
     /**
+     * The variables the resolver reads a credential from. A profile\'s own keys and sign-ins may use only these; an implementation that declares none offers none.
+     */
+    'credential_slots'?: Array<CredentialSlot>;
+    /**
      * The objects the resolver makes keep their storage by dependency key: a type or system default serves one key of an agent.
      */
     'per_key'?: boolean;
@@ -1432,6 +1440,7 @@ export interface DependencyProfile {
     'aliases': Array<string>;
     'properties': { [key: string]: any; };
     'requirements': { [key: string]: any; };
+    'own_requirements'?: { [key: string]: any; };
     /**
      * Why the profile can\'t be used, when it can\'t.
      */
@@ -1461,6 +1470,7 @@ export interface DependencyProfileListItem {
     'aliases': Array<string>;
     'properties': { [key: string]: any; };
     'requirements': { [key: string]: any; };
+    'own_requirements'?: { [key: string]: any; };
     /**
      * Why the profile can\'t be used, when it can\'t.
      */
@@ -2172,6 +2182,10 @@ export interface LaunchPreset {
     'ask'?: Array<string>;
 }
 export interface LaunchRequirement {
+    /**
+     * Why a sign-in is unavailable, when Forge can say: a per-person sign-in a launch no one started can\'t use.
+     */
+    'detail'?: string;
     'action'?: LaunchRequirementAction | null;
     'id': string;
     'kind': LaunchRequirementKindEnum;
@@ -11101,6 +11115,49 @@ export const DependenciesApiAxiosParamCreator = function (configuration?: Config
             };
         },
         /**
+         * The JSON schema of everything a profile of an implementation version may set, for the caller in the organization: its settings, capabilities, provider, description, other names and, when the implementation declares credential slots, its own keys and sign-ins. Fields only an admin may change are readOnly for a member. Forge applies the same rules when a profile is saved.
+         * @summary Get Dependency Profile Schema
+         * @param {string} implementationId 
+         * @param {string} version 
+         * @param {string} [organizationId] The organization. Defaults to Forge\&#39;s local organization.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        getDependencyProfileSchema: async (implementationId: string, version: string, organizationId?: string, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'implementationId' is not null or undefined
+            assertParamExists('getDependencyProfileSchema', 'implementationId', implementationId)
+            // verify required parameter 'version' is not null or undefined
+            assertParamExists('getDependencyProfileSchema', 'version', version)
+            const localVarPath = `/catalog/dependency-implementations/{implementation_id}/versions/{version}/profile-schema`
+                .replace('{implementation_id}', encodeURIComponent(String(implementationId)))
+                .replace('{version}', encodeURIComponent(String(version)));
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'GET', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            if (organizationId !== undefined) {
+                localVarQueryParameter['organization_id'] = organizationId;
+            }
+
+            localVarHeaderParameter['Accept'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
          * Lists the bindings and chats that use a profile, as deleting it would report them.
          * @summary Get Dependency Profile Usage
          * @param {string} profileId 
@@ -11861,6 +11918,21 @@ export const DependenciesApiFp = function(configuration?: Configuration) {
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
+         * The JSON schema of everything a profile of an implementation version may set, for the caller in the organization: its settings, capabilities, provider, description, other names and, when the implementation declares credential slots, its own keys and sign-ins. Fields only an admin may change are readOnly for a member. Forge applies the same rules when a profile is saved.
+         * @summary Get Dependency Profile Schema
+         * @param {string} implementationId 
+         * @param {string} version 
+         * @param {string} [organizationId] The organization. Defaults to Forge\&#39;s local organization.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async getDependencyProfileSchema(implementationId: string, version: string, organizationId?: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<{ [key: string]: any; }>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.getDependencyProfileSchema(implementationId, version, organizationId, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['DependenciesApi.getDependencyProfileSchema']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
          * Lists the bindings and chats that use a profile, as deleting it would report them.
          * @summary Get Dependency Profile Usage
          * @param {string} profileId 
@@ -12156,6 +12228,16 @@ export const DependenciesApiFactory = function (configuration?: Configuration, b
             return localVarFp.deleteMyDependencyDefault(requestParameters.appId, requestParameters.match, requestParameters.organizationId, requestParameters.agentId, requestParameters.key, requestParameters.providedType, options).then((request) => request(axios, basePath));
         },
         /**
+         * The JSON schema of everything a profile of an implementation version may set, for the caller in the organization: its settings, capabilities, provider, description, other names and, when the implementation declares credential slots, its own keys and sign-ins. Fields only an admin may change are readOnly for a member. Forge applies the same rules when a profile is saved.
+         * @summary Get Dependency Profile Schema
+         * @param {DependenciesApiGetDependencyProfileSchemaRequest} requestParameters Request parameters.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        getDependencyProfileSchema(requestParameters: DependenciesApiGetDependencyProfileSchemaRequest, options?: RawAxiosRequestConfig): AxiosPromise<{ [key: string]: any; }> {
+            return localVarFp.getDependencyProfileSchema(requestParameters.implementationId, requestParameters.version, requestParameters.organizationId, options).then((request) => request(axios, basePath));
+        },
+        /**
          * Lists the bindings and chats that use a profile, as deleting it would report them.
          * @summary Get Dependency Profile Usage
          * @param {DependenciesApiGetDependencyProfileUsageRequest} requestParameters Request parameters.
@@ -12435,6 +12517,20 @@ export interface DependenciesApiDeleteMyDependencyDefaultRequest {
 }
 
 /**
+ * Request parameters for getDependencyProfileSchema operation in DependenciesApi.
+ */
+export interface DependenciesApiGetDependencyProfileSchemaRequest {
+    readonly implementationId: string
+
+    readonly version: string
+
+    /**
+     * The organization. Defaults to Forge\&#39;s local organization.
+     */
+    readonly organizationId?: string
+}
+
+/**
  * Request parameters for getDependencyProfileUsage operation in DependenciesApi.
  */
 export interface DependenciesApiGetDependencyProfileUsageRequest {
@@ -12685,6 +12781,17 @@ export class DependenciesApi extends BaseAPI {
      */
     public deleteMyDependencyDefault(requestParameters: DependenciesApiDeleteMyDependencyDefaultRequest, options?: RawAxiosRequestConfig) {
         return DependenciesApiFp(this.configuration).deleteMyDependencyDefault(requestParameters.appId, requestParameters.match, requestParameters.organizationId, requestParameters.agentId, requestParameters.key, requestParameters.providedType, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
+     * The JSON schema of everything a profile of an implementation version may set, for the caller in the organization: its settings, capabilities, provider, description, other names and, when the implementation declares credential slots, its own keys and sign-ins. Fields only an admin may change are readOnly for a member. Forge applies the same rules when a profile is saved.
+     * @summary Get Dependency Profile Schema
+     * @param {DependenciesApiGetDependencyProfileSchemaRequest} requestParameters Request parameters.
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public getDependencyProfileSchema(requestParameters: DependenciesApiGetDependencyProfileSchemaRequest, options?: RawAxiosRequestConfig) {
+        return DependenciesApiFp(this.configuration).getDependencyProfileSchema(requestParameters.implementationId, requestParameters.version, requestParameters.organizationId, options).then((request) => request(this.axios, this.basePath));
     }
 
     /**

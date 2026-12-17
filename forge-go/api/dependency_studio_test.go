@@ -267,10 +267,14 @@ func TestProfileCapabilitiesMustBeTheImplementations(t *testing.T) {
 	save := func(id string, req SaveDependencyProfileRequest) *httptest.ResponseRecorder {
 		return callHandler(t, s.handleSaveDependencyProfile(), http.MethodPut, "/catalog/dependency-profiles/"+id+q, req, map[string]string{"profile_id": id})
 	}
-	// A capability neither the implementation nor the preset has is refused.
-	rr := save("claims", SaveDependencyProfileRequest{ImplementationID: "com.example.llm", Capabilities: []string{"tools", "audio"}})
+	// A capability neither the implementation nor any of its presets has is
+	// refused; one a preset has is allowed, with or without the preset: one
+	// rule for saves, version moves and defaults (profile-schema.md).
+	rr := save("claims", SaveDependencyProfileRequest{ImplementationID: "com.example.llm", Capabilities: []string{"tools", "speech"}})
 	require.Equal(t, http.StatusUnprocessableEntity, rr.Code, rr.Body.String())
-	require.Contains(t, rr.Body.String(), "audio")
+	require.Contains(t, rr.Body.String(), "speech")
+	rr = save("claims", SaveDependencyProfileRequest{ImplementationID: "com.example.llm", Capabilities: []string{"tools", "audio"}})
+	require.Equal(t, http.StatusCreated, rr.Code, rr.Body.String())
 	// The preset's own capabilities are allowed with it; a narrower list too.
 	rr = save("audio", SaveDependencyProfileRequest{ImplementationID: "com.example.llm", Preset: "audio", Capabilities: []string{"audio", "vision"}})
 	require.Equal(t, http.StatusCreated, rr.Code, rr.Body.String())

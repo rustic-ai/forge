@@ -65,6 +65,9 @@ type DependencyProfileResponse struct {
 	Aliases               []string                        `json:"aliases"`
 	Properties            map[string]interface{}          `json:"properties"`
 	Requirements          protocol.CredentialRequirements `json:"requirements"`
+	// OwnRequirements are the profile's own requirements, before its
+	// implementation's are merged in: what an edit shows and sends back.
+	OwnRequirements protocol.CredentialRequirements `json:"own_requirements"`
 	// Problem says why the profile can't be used (its implementation is
 	// missing), when it can't.
 	Problem   string    `json:"problem,omitempty"`
@@ -269,7 +272,8 @@ func profileResponse(row *store.DependencyProfile, profile *dependencies.Profile
 		ID: row.ID, DisplayName: row.DisplayName, Description: row.Description, Provider: row.Provider,
 		ImplementationID: row.ImplementationID, ImplementationVersion: row.ImplementationVersion,
 		Capabilities: append([]string{}, row.Capabilities...), Aliases: append([]string{}, row.Aliases...),
-		Properties: map[string]interface{}{}, Requirements: protocol.NewCredentialRequirements(), UpdatedAt: row.UpdatedAt,
+		Properties: map[string]interface{}{}, Requirements: protocol.NewCredentialRequirements(),
+		OwnRequirements: ownRequirements(row), UpdatedAt: row.UpdatedAt,
 		Problem: problem,
 	}
 	if profile == nil {
@@ -310,7 +314,13 @@ func (s *Server) handleListDependencyProfiles() http.HandlerFunc {
 			bindings[binding.ProfileID]++
 		}
 		out := make([]DependencyProfileListItem, 0, len(rows))
+		userID := s.callerID(r, "")
 		for i := range rows {
+			// A profile is listed only for people who can see every provider
+			// it signs in with.
+			if profile := catalog.Profiles[rows[i].ID]; profile != nil && !s.signInsVisible(profile.Requirements, orgID, userID) {
+				continue
+			}
 			out = append(out, DependencyProfileListItem{
 				DependencyProfileResponse: profileResponse(&rows[i], catalog.Profiles[rows[i].ID], catalog.Problems[rows[i].ID]),
 				ChatCount:                 chats[rows[i].ID],
@@ -341,7 +351,8 @@ func (s *Server) handleSaveDependencyProfile() http.HandlerFunc {
 		if !decodeJSONBody(w, r, &req) {
 			return
 		}
-		row, profile, status, err := s.buildProfile(orgID, profileID, req)
+		check := profileSaveCheck{s: s, orgID: orgID, userID: s.callerID(r, ""), admin: s.holdsOrgPermission(r, PermissionOrgDependenciesManage)}
+		row, profile, status, err := s.buildProfile(orgID, profileID, req, check)
 		if err != nil {
 			ReplyError(w, status, err.Error())
 			return
@@ -569,7 +580,10 @@ func bindingTypeProblem(catalog *dependencies.Catalog, row *store.DependencyProf
 // the preset's capabilities as well as the implementation's. Capabilities
 // the request names must be among the implementation's and its preset's
 // (422 otherwise).
-func (s *Server) buildProfile(orgID, profileID string, req SaveDependencyProfileRequest) (*store.DependencyProfile, *dependencies.Profile, int, error) {
+//
+// check applies the profile schema's rules (profile-schema.md): who may set
+// the provider, keys and sign-ins, the variables they use, and their labels.
+func (s *Server) buildProfile(orgID, profileID string, req SaveDependencyProfileRequest, check profileSaveCheck) (*store.DependencyProfile, *dependencies.Profile, int, error) {
 	impl, status, err := s.requestedImplementation(orgID, req)
 	if err != nil {
 		return nil, nil, status, err
@@ -579,7 +593,8 @@ func (s *Server) buildProfile(orgID, profileID string, req SaveDependencyProfile
 		ImplementationID: impl.ID, ImplementationVersion: impl.Version,
 	}
 	properties, capabilities, aliases := req.Properties, req.Capabilities, req.Aliases
-	allowedCapabilities := append([]string{}, impl.Capabilities...)
+	allowedCapabilities := dependencies.AllowedCapabilities(impl)
+	baseProvider, base := "", protocol.NewCredentialRequirements()
 	requirements := protocol.NewCredentialRequirements()
 	if req.Requirements != nil {
 		requirements = *req.Requirements
@@ -592,7 +607,7 @@ func (s *Server) buildProfile(orgID, profileID string, req SaveDependencyProfile
 		if properties == nil {
 			properties = preset.Properties
 		}
-		allowedCapabilities = append(allowedCapabilities, preset.Capabilities...)
+		baseProvider, base = preset.Provider, preset.Requirements
 		row.DisplayName = firstNonEmptyString(row.DisplayName, preset.DisplayName)
 		row.Description = firstNonEmptyString(row.Description, preset.Description)
 		row.Provider = firstNonEmptyString(row.Provider, preset.Provider)
@@ -614,6 +629,15 @@ func (s *Server) buildProfile(orgID, profileID string, req SaveDependencyProfile
 		return nil, nil, http.StatusUnprocessableEntity, err
 	}
 	requirements.Normalize()
+	// The profile schema's rules first, so a refusal is in the words people
+	// see; then the requirements' own checks.
+	if err := check.check(impl, row, &requirements, baseProvider, base); err != nil {
+		var refused *refusal
+		if errors.As(err, &refused) {
+			return nil, nil, refused.status, err
+		}
+		return nil, nil, http.StatusUnprocessableEntity, err
+	}
 	if err := requirements.Validate(); err != nil {
 		return nil, nil, http.StatusUnprocessableEntity, fmt.Errorf("requirements: %w", err)
 	}
@@ -623,10 +647,7 @@ func (s *Server) buildProfile(orgID, profileID string, req SaveDependencyProfile
 	// A profile may narrow its implementation's capabilities (a model that
 	// can't use tools), never claim one neither it nor its preset has.
 	if extra := dependencies.CapabilitiesBeyond(capabilities, allowedCapabilities); len(extra) > 0 {
-		source := "implementation " + impl.ID
-		if req.Preset != "" {
-			source += " and its preset " + req.Preset
-		}
+		source := "implementation " + impl.ID + " and its presets"
 		return nil, nil, http.StatusUnprocessableEntity, fmt.Errorf("capabilities %s aren't %s's; a profile's capabilities must be among them (%s)",
 			strings.Join(extra, ", "), source, strings.Join(allowedCapabilities, ", "))
 	}
@@ -1322,6 +1343,14 @@ func (s *Server) handleSaveDependencyBinding() http.HandlerFunc {
 		}
 		if req.ProvidedType != "" && profile.ProvidedType != req.ProvidedType {
 			ReplyError(w, http.StatusUnprocessableEntity, fmt.Sprintf("profile %q provides %s, not %s", req.ProfileID, profile.ProvidedType, req.ProvidedType))
+			return
+		}
+		// A profile that signs in with a provider private to one person is
+		// that person's: it can be their own default, never the
+		// organization's or an app's (profile-schema.md, "Who can see an
+		// OAuth provider").
+		if provider := s.privateSignIn(profile.Requirements); provider != "" {
+			ReplyError(w, http.StatusUnprocessableEntity, fmt.Sprintf("profile %q signs in with %s, which is private to one person; it can only be their own default", req.ProfileID, provider))
 			return
 		}
 		if req.AgentID != "" {

@@ -525,6 +525,10 @@ func (s *Server) ListDependencyImplementations(c *gin.Context, _ contract.ListDe
 	s.dispatch(c, s.handleListDependencyImplementations(), nil)
 }
 
+func (s *Server) GetDependencyProfileSchema(c *gin.Context, implementationID, version string, _ contract.GetDependencyProfileSchemaParams) {
+	s.dispatch(c, s.handleGetProfileSchema(), map[string]string{"implementation_id": implementationID, "version": version})
+}
+
 func (s *Server) AddDependencyImplementation(c *gin.Context, _ contract.AddDependencyImplementationParams) {
 	s.dispatch(c, sameSiteOnly(s.handleAddDependencyImplementation()), nil)
 }

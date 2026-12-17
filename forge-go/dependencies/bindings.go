@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -247,11 +248,7 @@ func BuildProfile(row *store.DependencyProfile, impl *Implementation) (*Profile,
 	if len(row.Capabilities) > 0 {
 		// A profile narrows what its implementation can do; it can't claim
 		// more than the implementation or one of its presets has.
-		allowed := append([]string{}, impl.Capabilities...)
-		for i := range impl.Presets {
-			allowed = append(allowed, impl.Presets[i].Capabilities...)
-		}
-		if extra := CapabilitiesBeyond(row.Capabilities, allowed); len(extra) > 0 {
+		if extra := CapabilitiesBeyond(row.Capabilities, AllowedCapabilities(impl)); len(extra) > 0 {
 			return nil, fmt.Errorf("profile %q claims capabilities %s, which implementation %s %s doesn't have", row.ID, strings.Join(extra, ", "), impl.ID, impl.Version)
 		}
 		profile.Capabilities = append([]string{}, row.Capabilities...)
@@ -276,6 +273,26 @@ func BuildProfile(row *store.DependencyProfile, impl *Implementation) (*Profile,
 	}
 	profile.Requirements = requirements
 	return profile, nil
+}
+
+// AllowedCapabilities are the capabilities a profile of an implementation
+// may claim: the implementation's and its presets', once each. Saving a
+// profile, moving it to a version, a launch-time version and a default all
+// apply this one rule (profile-schema.md, "One capability rule").
+func AllowedCapabilities(impl *Implementation) []string {
+	out := []string{}
+	add := func(values []string) {
+		for _, value := range values {
+			if !slices.Contains(out, value) {
+				out = append(out, value)
+			}
+		}
+	}
+	add(impl.Capabilities)
+	for i := range impl.Presets {
+		add(impl.Presets[i].Capabilities)
+	}
+	return out
 }
 
 // CapabilitiesBeyond lists the capabilities in have that allowed doesn't

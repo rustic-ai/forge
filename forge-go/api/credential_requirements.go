@@ -154,6 +154,32 @@ func profilesAt(catalog *dependencies.Catalog, profiles map[string]configuredDep
 	return out
 }
 
+// validateCredentialCatalogByOrg checks each organization's profiles, keyed
+// "orgID/profileID" as allStoredProfiles keys them, with the agents'
+// declarations, and returns the clash of each organization that has one.
+func validateCredentialCatalogByOrg(reg *registry.Registry, profiles map[string]configuredDependencyProfile) map[string]error {
+	byOrg := map[string]map[string]configuredDependencyProfile{}
+	for key, profile := range profiles {
+		orgID, _, _ := strings.Cut(key, "/")
+		if byOrg[orgID] == nil {
+			byOrg[orgID] = map[string]configuredDependencyProfile{}
+		}
+		byOrg[orgID][key] = profile
+	}
+	out := map[string]error{}
+	if len(byOrg) == 0 {
+		if err := validateCredentialCatalog(reg, nil); err != nil {
+			out[""] = err
+		}
+	}
+	for orgID, orgProfiles := range byOrg {
+		if err := validateCredentialCatalog(reg, orgProfiles); err != nil {
+			out[orgID] = err
+		}
+	}
+	return out
+}
+
 func validateCredentialCatalog(reg *registry.Registry, profiles map[string]configuredDependencyProfile) error {
 	secretLabels := map[string]string{}
 	oauthLabels := map[string]string{}

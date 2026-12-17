@@ -29,6 +29,12 @@ type SpawnRequest struct {
 	ClientType         string                 `json:"client_type,omitempty"`
 	ClientProperties   JSONB                  `json:"client_properties,omitempty"`
 	Requirements       CredentialRequirements `json:"credential_requirements,omitempty"`
+	// SignInUser is the person whose own sign-ins the launch uses for the
+	// providers PersonalSignIns lists (profile-schema.md, "Per-person
+	// sign-ins"): the guild's owner. Forge sets both when it accepts the
+	// spawn; a caller's values are replaced.
+	SignInUser      string   `json:"sign_in_user,omitempty"`
+	PersonalSignIns []string `json:"personal_sign_ins,omitempty"`
 	ResponseMode       string                 `json:"response_mode,omitempty"`
 	TraceContext       map[string]string      `json:"trace_context,omitempty"`
 	// LaunchID identifies this launch of the agent in every launch event, status and heartbeat

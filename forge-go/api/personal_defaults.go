@@ -154,6 +154,10 @@ func (s *Server) handleSavePersonalDefault(w http.ResponseWriter, r *http.Reques
 		ReplyError(w, http.StatusUnprocessableEntity, fmt.Sprintf("profile %q provides %s, not %s", req.ProfileID, profile.ProvidedType, req.ProvidedType))
 		return
 	}
+	if !s.signInsVisible(profile.Requirements, orgID, userID) {
+		ReplyError(w, http.StatusUnprocessableEntity, fmt.Sprintf("profile %q can't be used: it signs in with a provider you can't use", req.ProfileID))
+		return
+	}
 	if req.AgentID != "" {
 		if status, err := s.checkAgentDefault(catalog, req.AppID, req.AgentID, req.Key, req.ProvidedType); err != nil {
 			ReplyError(w, status, err.Error())

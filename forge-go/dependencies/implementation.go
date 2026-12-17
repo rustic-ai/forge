@@ -70,6 +70,13 @@ type Implementation struct {
 	// PropertiesSchema is the JSON schema of a profile's properties.
 	PropertiesSchema map[string]interface{}          `yaml:"properties_schema,omitempty" json:"properties_schema,omitempty"`
 	Requirements     protocol.CredentialRequirements `yaml:"requirements,omitempty" json:"requirements"`
+	// CredentialSlots are the variables the resolver reads a credential from
+	// (profile-schema.md, "Credential slots"). A profile's own keys and
+	// sign-ins may use only these; an implementation that declares none
+	// offers none. When declared, every need of the implementation and its
+	// presets uses one. Introduced in Forge 0.11.0: an implementation that
+	// uses the field sets engines.forge.
+	CredentialSlots []CredentialSlot `yaml:"credential_slots,omitempty" json:"credential_slots,omitempty"`
 	// Needs are the dependencies the resolver injects itself.
 	Needs   []ImplementationNeed `yaml:"needs,omitempty" json:"needs"`
 	Presets []Preset             `yaml:"presets,omitempty" json:"presets"`
@@ -89,6 +96,65 @@ type Implementation struct {
 	// must not share a profile. A type or system default then serves only
 	// the first key of an agent of this type (dependency-defaults.md).
 	PerKey bool `yaml:"per_key,omitempty" json:"per_key,omitempty"`
+}
+
+// CredentialSlot is a variable the resolver reads a credential from, and the
+// label people see for it.
+type CredentialSlot struct {
+	Env   string `yaml:"env" json:"env"`
+	Label string `yaml:"label" json:"label"`
+}
+
+// Slot is the declared slot for env, or nil.
+func (impl *Implementation) Slot(env string) *CredentialSlot {
+	for i := range impl.CredentialSlots {
+		if impl.CredentialSlots[i].Env == env {
+			return &impl.CredentialSlots[i]
+		}
+	}
+	return nil
+}
+
+// validateSlots checks the declared slots, and that every need of the
+// implementation and its presets uses one when any are declared.
+func (impl *Implementation) validateSlots() []string {
+	var problems []string
+	seen := map[string]bool{}
+	for i, slot := range impl.CredentialSlots {
+		env := strings.TrimSpace(slot.Env)
+		switch {
+		case !protocol.ValidEnvName(env):
+			problems = append(problems, fmt.Sprintf("credential_slots[%d].env %q is not a valid environment variable name", i, slot.Env))
+		case protocol.PlatformEnv(env):
+			problems = append(problems, fmt.Sprintf("credential_slots[%d]: %s is set by Forge and can't hold a credential", i, env))
+		case seen[env]:
+			problems = append(problems, fmt.Sprintf("credential_slots name %s more than once", env))
+		}
+		seen[env] = true
+		if strings.TrimSpace(slot.Label) == "" {
+			problems = append(problems, fmt.Sprintf("credential_slots[%d].label is required", i))
+		}
+	}
+	if len(impl.CredentialSlots) == 0 {
+		return problems
+	}
+	check := func(where string, requirements protocol.CredentialRequirements) {
+		for _, need := range requirements.Secrets {
+			if !seen[need.Env] {
+				problems = append(problems, fmt.Sprintf("%s: secret %q uses %s, which isn't one of the credential_slots", where, need.Key, need.Env))
+			}
+		}
+		for _, need := range requirements.OAuth {
+			if !seen[need.Env] {
+				problems = append(problems, fmt.Sprintf("%s: sign-in %q uses %s, which isn't one of the credential_slots", where, need.Provider, need.Env))
+			}
+		}
+	}
+	check("requirements", impl.Requirements)
+	for i, preset := range impl.Presets {
+		check(fmt.Sprintf("presets[%d].requirements", i), preset.Requirements)
+	}
+	return problems
 }
 
 // EngineForge is the one engine an implementation's engines may name.
@@ -268,6 +334,7 @@ func (impl *Implementation) Validate() error {
 	if defaults > 1 {
 		problems = append(problems, "only one preset may be the default")
 	}
+	problems = append(problems, impl.validateSlots()...)
 	if len(problems) > 0 {
 		return fmt.Errorf("%s", strings.Join(problems, "; "))
 	}
@@ -392,6 +459,12 @@ func (impl *Implementation) Record(source, signer, publisher string) (*store.Dep
 			return nil, err
 		}
 	}
+	var slotsJSON store.RawJSON
+	if len(impl.CredentialSlots) > 0 {
+		if slotsJSON, err = encode(impl.CredentialSlots); err != nil {
+			return nil, err
+		}
+	}
 	var effectsJSON store.RawJSON
 	if len(impl.Effects) > 0 {
 		if effectsJSON, err = encode(impl.Effects); err != nil {
@@ -403,7 +476,7 @@ func (impl *Implementation) Record(source, signer, publisher string) (*store.Dep
 		ProvidedType: impl.ProvidedType, ClassName: impl.ClassName, Package: impl.Package,
 		Capabilities: store.JSONBStringList(append([]string{}, impl.Capabilities...)), PropertiesSchema: schema,
 		Requirements: requirements, Needs: needsJSON, Presets: presetsJSON, Engines: enginesJSON, Effects: effectsJSON,
-		PerKey: impl.PerKey, Source: source, Signer: signer, Publisher: publisher,
+		CredentialSlots: slotsJSON, PerKey: impl.PerKey, Source: source, Signer: signer, Publisher: publisher,
 	}, nil
 }
 
@@ -437,6 +510,9 @@ func FromRecord(row *store.DependencyImplementation) (*Implementation, error) {
 	}
 	if err := decode(row.Effects, &impl.Effects); err != nil {
 		return nil, fmt.Errorf("implementation %s %s effects: %w", row.ID, row.Version, err)
+	}
+	if err := decode(row.CredentialSlots, &impl.CredentialSlots); err != nil {
+		return nil, fmt.Errorf("implementation %s %s credential_slots: %w", row.ID, row.Version, err)
 	}
 	impl.Requirements.Normalize()
 	if impl.Needs == nil {

@@ -10,6 +10,17 @@ func StoreKey(orgID, providerID string) string {
 	return prefix + orgID + "|" + providerID
 }
 
+// personSeparator joins an organization and a person in the subject a
+// per-person token is stored under. Organization ids never contain it.
+const personSeparator = "/person/"
+
+// PersonSubject is what a per-person token is stored under in place of the
+// organization: StoreKey(PersonSubject(org, user), provider). The manager
+// and the token stores take it as an organization id, unchanged.
+func PersonSubject(orgID, userID string) string {
+	return orgID + personSeparator + userID
+}
+
 // callbackPath is the single, provider- and org-agnostic OAuth2 redirect/callback
 // path. The flow is fully identified by the opaque state at callback time, so
 // neither the provider nor the org belongs in the URL. A single stable redirect

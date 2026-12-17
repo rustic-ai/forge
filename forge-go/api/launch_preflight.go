@@ -53,8 +53,11 @@ type LaunchRequirement struct {
 	// Dependency describes the need of a "dependency" requirement: a need
 	// no launch, app or organization binding covers.
 	Dependency *LaunchDependencyNeed `json:"dependency,omitempty"`
-	secretKey  string
-	provider   string
+	// Detail says why a sign-in is unavailable, when Forge can say: a
+	// per-person sign-in a launch no one started can't use.
+	Detail    string `json:"detail,omitempty"`
+	secretKey string
+	provider  string
 }
 
 // LaunchDependencyNeed is a need a launch can't bind: what a profile must
@@ -192,11 +195,11 @@ func (s *Server) evaluateRequirements(spec *protocol.GuildSpec, dependencyProfil
 		return blockOnEffects(err)
 	}
 	resolved = append(resolved, catalog)
-	response, err := s.evaluateResolvedRequirements(resolved, spec, orgID)
+	response, err := s.evaluateResolvedRequirements(resolved, spec, orgID, ectx.signInUser())
 	if err != nil {
 		return blockOnEffects(err)
 	}
-	s.addDependencyRequirements(&response, depCatalog, plan, spec.App(), orgID)
+	s.addDependencyRequirements(&response, depCatalog, plan, spec.App(), orgID, ectx.signInUser())
 	addEffectRequirements(&response, effects)
 	response.Profiles = boundProfiles(plan)
 	return response, nil
@@ -255,8 +258,8 @@ func choicesFor(catalog *dependencies.Catalog, need registry.Need, unbound depen
 // addDependencyRequirements adds a "dependency" requirement for each need
 // no binding covers. They block the launch: no need is optional, since
 // organization defaults cover the common ones.
-func (s *Server) addDependencyRequirements(response *LaunchPreflightResponse, catalog *dependencies.Catalog, plan *dependencies.Resolution, app *protocol.AppRef, orgID string) {
-	ready := func(profile *dependencies.Profile) bool { return s.profileReady(orgID, profile) }
+func (s *Server) addDependencyRequirements(response *LaunchPreflightResponse, catalog *dependencies.Catalog, plan *dependencies.Resolution, app *protocol.AppRef, orgID, userID string) {
+	ready := func(profile *dependencies.Profile) bool { return s.profileReady(orgID, userID, profile) }
 	for _, unbound := range plan.Unbound {
 		need := unbound.Need
 		label := need.Key
@@ -305,8 +308,9 @@ func (s *Server) addDependencyRequirements(response *LaunchPreflightResponse, ca
 }
 
 // profileReady reports whether every credential a profile needs, but those
-// it marks optional, is configured for the organization.
-func (s *Server) profileReady(orgID string, profile *dependencies.Profile) bool {
+// it marks optional, is configured for the organization, or for a
+// per-person sign-in, for the person.
+func (s *Server) profileReady(orgID, userID string, profile *dependencies.Profile) bool {
 	for _, secret := range profile.Requirements.Secrets {
 		if isOptional(secret.Optional) {
 			continue
@@ -319,10 +323,14 @@ func (s *Server) profileReady(orgID string, profile *dependencies.Profile) bool 
 		if isOptional(need.Optional) {
 			continue
 		}
-		if s.oauthManager == nil || !s.oauthManager.ProviderExists(need.Provider) {
+		if s.oauthManager == nil || !s.oauthManager.ProviderExists(need.Provider) || !s.oauthManager.ProviderVisible(need.Provider, orgID, userID) {
 			return false
 		}
-		if ok, _, err := s.oauthManager.ConnectionSatisfiesScopes(orgID, need.Provider, need.Scopes); err != nil || !ok {
+		subject, err := s.oauthManager.Subject(orgID, userID, need.Provider)
+		if err != nil {
+			return false
+		}
+		if ok, _, err := s.oauthManager.ConnectionSatisfiesScopes(subject, need.Provider, need.Scopes); err != nil || !ok {
 			return false
 		}
 	}
@@ -331,7 +339,10 @@ func (s *Server) profileReady(orgID string, profile *dependencies.Profile) bool 
 
 // evaluateResolvedRequirements merges resolved requirements by credential and checks each
 // against the organization's secrets and connections.
-func (s *Server) evaluateResolvedRequirements(resolved []resolvedAgentCredentialRequirements, spec *protocol.GuildSpec, orgID string) (LaunchPreflightResponse, error) {
+//
+// userID is the person whose sign-ins a per-person provider uses: the
+// guild's owner, or "" for a launch no one is behind (a service).
+func (s *Server) evaluateResolvedRequirements(resolved []resolvedAgentCredentialRequirements, spec *protocol.GuildSpec, orgID, userID string) (LaunchPreflightResponse, error) {
 
 	secretRequirements := map[string]*LaunchRequirement{}
 	oauthRequirements := map[string]*LaunchRequirement{}
@@ -397,7 +408,7 @@ func (s *Server) evaluateResolvedRequirements(resolved []resolvedAgentCredential
 			requirement.Optional = !oauthMandatory[parts[1]]
 			sort.Strings(requirement.Scopes)
 		}
-		if err := s.setRequirementStatus(requirement, orgID); err != nil {
+		if err := s.setRequirementStatus(requirement, orgID, userID); err != nil {
 			return LaunchPreflightResponse{}, err
 		}
 		if !requirement.Optional && requirement.Status != "configured" {
@@ -411,8 +422,10 @@ func (s *Server) evaluateResolvedRequirements(resolved []resolvedAgentCredential
 }
 
 // setRequirementStatus fills in a requirement's status and the action that
-// resolves it, from the organization's secrets and OAuth connections.
-func (s *Server) setRequirementStatus(requirement *LaunchRequirement, orgID string) error {
+// resolves it, from the organization's secrets and OAuth connections. A
+// per-person provider's connection is userID's own; a provider userID
+// can't see, or a per-person one with no person, is unavailable.
+func (s *Server) setRequirementStatus(requirement *LaunchRequirement, orgID, userID string) error {
 	if requirement.Kind == "secret" {
 		if s.secretManager != nil && s.secretManager.Exists(orgID, requirement.secretKey) {
 			requirement.Status = "configured"
@@ -423,11 +436,17 @@ func (s *Server) setRequirementStatus(requirement *LaunchRequirement, orgID stri
 		}
 		return nil
 	}
-	if s.oauthManager == nil || !s.oauthManager.ProviderExists(requirement.provider) {
+	if s.oauthManager == nil || !s.oauthManager.ProviderExists(requirement.provider) || !s.oauthManager.ProviderVisible(requirement.provider, orgID, userID) {
 		requirement.Status = "provider_unavailable"
 		return nil
 	}
-	ready, missing, err := s.oauthManager.ConnectionSatisfiesScopes(orgID, requirement.provider, requirement.Scopes)
+	subject, err := s.oauthManager.Subject(orgID, userID, requirement.provider)
+	if err != nil {
+		requirement.Status = "provider_unavailable"
+		requirement.Detail = err.Error()
+		return nil
+	}
+	ready, missing, err := s.oauthManager.ConnectionSatisfiesScopes(subject, requirement.provider, requirement.Scopes)
 	if err != nil {
 		return err
 	}
@@ -435,13 +454,13 @@ func (s *Server) setRequirementStatus(requirement *LaunchRequirement, orgID stri
 		requirement.Status = "configured"
 		requirement.Action = &LaunchRequirementAction{Kind: "reconnect_oauth", Method: http.MethodPost, RequiresClientCredentials: s.oauthManager.RequiresClientCredentials(requirement.provider)}
 		// A connection whose token expired and cannot be renewed has to be made again.
-		if _, err := s.oauthManager.GetAccessToken(context.Background(), orgID, requirement.provider); errors.Is(err, oauth.ErrRefreshFailed) {
+		if _, err := s.oauthManager.GetAccessToken(context.Background(), subject, requirement.provider); errors.Is(err, oauth.ErrRefreshFailed) {
 			requirement.Status = "expired"
 		}
 		return nil
 	}
 	requirement.MissingScopes = missing
-	connected, err := s.oauthManager.IsConnected(orgID, requirement.provider)
+	connected, err := s.oauthManager.IsConnected(subject, requirement.provider)
 	if err != nil {
 		return err
 	}

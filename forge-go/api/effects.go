@@ -96,13 +96,25 @@ type effectContext struct {
 	stored bool
 	// appFor names a stored agent's app version when its spec doesn't.
 	appFor func(agentID string) *protocol.AppRef
+	// service is a launch of a service: no one is behind it, so it can't
+	// use a per-person sign-in (profile-schema.md, "Per-person sign-ins").
+	service bool
+}
+
+// signInUser is the person whose per-person sign-ins the launch uses: its
+// owner, or no one for a service.
+func (e effectContext) signInUser() string {
+	if e.service {
+		return ""
+	}
+	return e.ownerID
 }
 
 // storedEffectContext is the effect context of a stored guild: its owner from
 // the database, never a principal from the request.
 func storedEffectContext(model *store.GuildModel) effectContext {
 	return effectContext{
-		ownerID: model.CreatedBy, stored: true,
+		ownerID: model.CreatedBy, stored: true, service: isServiceGuild(model.Properties),
 		appFor: func(agentID string) *protocol.AppRef { return guild.AppRefForAgent(model.Properties, agentID) },
 	}
 }

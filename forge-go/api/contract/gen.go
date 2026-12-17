@@ -2493,6 +2493,12 @@ type CredentialNeed struct {
 // CredentialNeedKind defines model for CredentialNeed.Kind.
 type CredentialNeedKind string
 
+// CredentialSlot defines model for CredentialSlot.
+type CredentialSlot struct {
+	Env   string `json:"env"`
+	Label string `json:"label"`
+}
+
 // DeleteDependencyProfileResponse defines model for DeleteDependencyProfileResponse.
 type DeleteDependencyProfileResponse struct {
 	// PersonalDefaultsRemoved How many people's own defaults named the profile and were removed with it.
@@ -2614,8 +2620,11 @@ type DependencyImplementation struct {
 	BuiltIn      bool      `json:"built_in"`
 	Capabilities *[]string `json:"capabilities,omitempty"`
 	ClassName    string    `json:"class_name"`
-	Description  *string   `json:"description,omitempty"`
-	DisplayName  string    `json:"display_name"`
+
+	// CredentialSlots The variables the resolver reads a credential from. A profile's own keys and sign-ins may use only these; an implementation that declares none offers none.
+	CredentialSlots *[]CredentialSlot `json:"credential_slots,omitempty"`
+	Description     *string           `json:"description,omitempty"`
+	DisplayName     string            `json:"display_name"`
 
 	// Effects The implementation's effects as the launch evaluator reads them: its id's newest stored version's declaration, those whose where is this Forge's deployment (desktop or hosted) or absent, so every version of an id lists the same. Empty when it declares none here.
 	Effects []DependencyImplementationEffect `json:"effects"`
@@ -2680,13 +2689,14 @@ type DependencyPreset struct {
 
 // DependencyProfile defines model for DependencyProfile.
 type DependencyProfile struct {
-	Aliases               []string `json:"aliases"`
-	Capabilities          []string `json:"capabilities"`
-	Description           *string  `json:"description,omitempty"`
-	DisplayName           string   `json:"display_name"`
-	Id                    string   `json:"id"`
-	ImplementationId      string   `json:"implementation_id"`
-	ImplementationVersion string   `json:"implementation_version"`
+	Aliases               []string                `json:"aliases"`
+	Capabilities          []string                `json:"capabilities"`
+	Description           *string                 `json:"description,omitempty"`
+	DisplayName           string                  `json:"display_name"`
+	Id                    string                  `json:"id"`
+	ImplementationId      string                  `json:"implementation_id"`
+	ImplementationVersion string                  `json:"implementation_version"`
+	OwnRequirements       *map[string]interface{} `json:"own_requirements,omitempty"`
 
 	// Problem Why the profile can't be used, when it can't.
 	Problem      *string                `json:"problem,omitempty"`
@@ -2714,12 +2724,13 @@ type DependencyProfileListItem struct {
 	Capabilities []string `json:"capabilities"`
 
 	// ChatCount Chats whose agents were launched with the profile or whose configuration offers it.
-	ChatCount             int     `json:"chat_count"`
-	Description           *string `json:"description,omitempty"`
-	DisplayName           string  `json:"display_name"`
-	Id                    string  `json:"id"`
-	ImplementationId      string  `json:"implementation_id"`
-	ImplementationVersion string  `json:"implementation_version"`
+	ChatCount             int                     `json:"chat_count"`
+	Description           *string                 `json:"description,omitempty"`
+	DisplayName           string                  `json:"display_name"`
+	Id                    string                  `json:"id"`
+	ImplementationId      string                  `json:"implementation_id"`
+	ImplementationVersion string                  `json:"implementation_version"`
+	OwnRequirements       *map[string]interface{} `json:"own_requirements,omitempty"`
 
 	// Problem Why the profile can't be used, when it can't.
 	Problem      *string                `json:"problem,omitempty"`
@@ -3329,6 +3340,9 @@ type LaunchRequirement struct {
 	// Actions Every action that resolves the requirement, action first: an effect's allow_effect, then bind_dependency (Change profile) when a profile causes it on a new launch.
 	Actions    *[]LaunchRequirementAction `json:"actions,omitempty"`
 	Dependency *LaunchDependencyNeed      `json:"dependency,omitempty"`
+
+	// Detail Why a sign-in is unavailable, when Forge can say: a per-person sign-in a launch no one started can't use.
+	Detail *string `json:"detail,omitempty"`
 
 	// Effect The effect of an effect requirement: what an agent or a dependency implementation does outside the chat window, who declares it and who uses it.
 	Effect        *LaunchEffect         `json:"effect,omitempty"`
@@ -4680,6 +4694,12 @@ type ListDependencyImplementationsParams struct {
 
 // AddDependencyImplementationParams defines parameters for AddDependencyImplementation.
 type AddDependencyImplementationParams struct {
+	// OrganizationId The organization. Defaults to Forge's local organization.
+	OrganizationId *string `form:"organization_id,omitempty" json:"organization_id,omitempty"`
+}
+
+// GetDependencyProfileSchemaParams defines parameters for GetDependencyProfileSchema.
+type GetDependencyProfileSchemaParams struct {
 	// OrganizationId The organization. Defaults to Forge's local organization.
 	OrganizationId *string `form:"organization_id,omitempty" json:"organization_id,omitempty"`
 }
@@ -6280,6 +6300,9 @@ type ServerInterface interface {
 	// AddDependencyImplementation Add Dependency Implementation
 	// (POST /catalog/dependency-implementations)
 	AddDependencyImplementation(c *gin.Context, params AddDependencyImplementationParams)
+	// GetDependencyProfileSchema Get Dependency Profile Schema
+	// (GET /catalog/dependency-implementations/{implementation_id}/versions/{version}/profile-schema)
+	GetDependencyProfileSchema(c *gin.Context, implementationId string, version string, params GetDependencyProfileSchemaParams)
 	// ListDependencyProfiles List Dependency Profiles
 	// (GET /catalog/dependency-profiles)
 	ListDependencyProfiles(c *gin.Context, params ListDependencyProfilesParams)
@@ -9645,6 +9668,51 @@ func (siw *ServerInterfaceWrapper) AddDependencyImplementation(c *gin.Context) {
 	siw.Handler.AddDependencyImplementation(c, params)
 }
 
+// GetDependencyProfileSchema operation middleware
+func (siw *ServerInterfaceWrapper) GetDependencyProfileSchema(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "implementation_id" -------------
+	var implementationId string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "implementation_id", c.Param("implementation_id"), &implementationId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter implementation_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// ------------- Path parameter "version" -------------
+	var version string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "version", c.Param("version"), &version, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter version: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params GetDependencyProfileSchemaParams
+
+	// ------------- Optional query parameter "organization_id" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "organization_id", c.Request.URL.Query(), &params.OrganizationId, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter organization_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.GetDependencyProfileSchema(c, implementationId, version, params)
+}
+
 // ListDependencyProfiles operation middleware
 func (siw *ServerInterfaceWrapper) ListDependencyProfiles(c *gin.Context) {
 
@@ -10936,6 +11004,7 @@ func RegisterHandlersWithOptions(router gin.IRouter, si ServerInterface, options
 	router.GET(options.BaseURL+"/catalog/dependency-defaults", wrapper.ListDependencyDefaults)
 	router.GET(options.BaseURL+"/catalog/dependency-implementations", wrapper.ListDependencyImplementations)
 	router.POST(options.BaseURL+"/catalog/dependency-implementations", wrapper.AddDependencyImplementation)
+	router.GET(options.BaseURL+"/catalog/dependency-implementations/:implementation_id/versions/:version/profile-schema", wrapper.GetDependencyProfileSchema)
 	router.GET(options.BaseURL+"/catalog/dependency-profiles", wrapper.ListDependencyProfiles)
 	router.DELETE(options.BaseURL+"/catalog/dependency-profiles/:profile_id", wrapper.DeleteDependencyProfile)
 	router.PUT(options.BaseURL+"/catalog/dependency-profiles/:profile_id", wrapper.SaveDependencyProfile)

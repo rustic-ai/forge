@@ -4597,6 +4597,10 @@
       },
       "LaunchRequirement": {
         "properties": {
+          "detail": {
+            "type": "string",
+            "description": "Why a sign-in is unavailable, when Forge can say: a per-person sign-in a launch no one started can't use."
+          },
           "action": {
             "anyOf": [
               {"$ref": "#/components/schemas/LaunchRequirementAction"},
@@ -6820,6 +6824,10 @@
             "type": "object",
             "additionalProperties": true
           },
+          "own_requirements": {
+            "type": "object",
+            "additionalProperties": true
+          },
           "problem": {
             "type": "string",
             "description": "Why the profile can't be used, when it can't."
@@ -6887,6 +6895,10 @@
             "additionalProperties": true
           },
           "requirements": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "own_requirements": {
             "type": "object",
             "additionalProperties": true
           },
@@ -7018,6 +7030,22 @@
           }
         }
       },
+      "CredentialSlot": {
+        "type": "object",
+        "title": "CredentialSlot",
+        "required": [
+          "env",
+          "label"
+        ],
+        "properties": {
+          "env": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          }
+        }
+      },
       "DependencyImplementation": {
         "type": "object",
         "title": "DependencyImplementation",
@@ -7036,6 +7064,13 @@
           "effects"
         ],
         "properties": {
+          "credential_slots": {
+            "type": "array",
+            "description": "The variables the resolver reads a credential from. A profile's own keys and sign-ins may use only these; an implementation that declares none offers none.",
+            "items": {
+              "$ref": "#/components/schemas/CredentialSlot"
+            }
+          },
           "per_key": {
             "type": "boolean",
             "description": "The objects the resolver makes keep their storage by dependency key: a type or system default serves one key of an agent."
@@ -14353,6 +14388,81 @@
               }
             },
             "description": "No organization"
+          }
+        }
+      }
+    },
+    "/catalog/dependency-implementations/{implementation_id}/versions/{version}/profile-schema": {
+      "get": {
+        "operationId": "getDependencyProfileSchema",
+        "summary": "Get Dependency Profile Schema",
+        "description": "The JSON schema of everything a profile of an implementation version may set, for the caller in the organization: its settings, capabilities, provider, description, other names and, when the implementation declares credential slots, its own keys and sign-ins. Fields only an admin may change are readOnly for a member. Forge applies the same rules when a profile is saved.",
+        "tags": [
+          "dependencies"
+        ],
+        "parameters": [
+          {
+            "name": "implementation_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "version",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "organization_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            },
+            "description": "The organization. Defaults to Forge's local organization."
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "description": "The profile schema"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "description": "The request names another organization than X-Forge-Effective-Org, or, outside local identity mode, has no X-Forge-Effective-Org"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "description": "No such implementation version"
           }
         }
       }
