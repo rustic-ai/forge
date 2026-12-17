@@ -530,3 +530,49 @@ func TestANewProfileNeverOverwritesOneStoredMeanwhile(t *testing.T) {
 	_, err = db.GetDependencyProfile(testOrgID, "fresh")
 	require.NoError(t, err)
 }
+
+func TestARequiredModelFieldLeftEmptyFollowsTheDefault(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "agent-overrides.yaml")
+	require.NoError(t, registry.WriteOverrides(path, registry.Overrides{Global: []registry.AgentRegistryEntry{{
+		ID: "Member", ClassName: "test.Member", Runtime: registry.RuntimeUVX, Package: "test-member",
+		Needs: []registry.Need{{Key: "llm", Type: "test.LLM", Scopes: []string{"agent"}}},
+	}}}))
+	t.Setenv(registry.OverridesEnv, path)
+	db := newFixtureStore(t)
+	require.NoError(t, db.RegisterAgent(&store.CatalogAgentEntry{
+		QualifiedClassName: "test.Member", AgentName: "Member", AgentPropsSchema: store.JSONB{"type": "object"},
+		MessageHandlers: store.JSONB{},
+		AgentDependencies: store.JSONB{"llm": map[string]any{
+			"dependency_key": "llm", "agent_level": true, "variable_name": "llm", "required_type": "test.LLM",
+		}},
+	}))
+	deptest.Implementation(t, db, dependencies.Implementation{ID: "com.example.llm", ClassName: "llm.Resolver", ProvidedType: "test.LLM"})
+	deptest.Profile(t, db, testOrgID, "gpt", "com.example.llm", nil, nil)
+	deptest.OrgDefault(t, db, testOrgID, "llm", "test.LLM", "gpt")
+	// The chat template's form: the model is required, and left empty it
+	// takes the organization's default.
+	bp, err := db.CreateBlueprint(&store.Blueprint{Name: "Chat", Exposure: store.ExposurePublic, AuthorID: "u", Spec: store.JSONB{
+		"agents": []interface{}{map[string]interface{}{"id": "assistant", "name": "Assistant", "class_name": "test.Member"}},
+		"configuration_schema": map[string]interface{}{"type": "object", "required": []interface{}{"model"},
+			"properties": map[string]interface{}{"model": map[string]interface{}{"type": "string", dependencyAnnotationKey: map[string]interface{}{
+				"selection": "single", "required_type": "test.LLM",
+				"target": map[string]interface{}{"kind": "agent_dependency", "agent_id": "assistant", "dependency_key": "llm"},
+			}}}},
+	}})
+	require.NoError(t, err)
+	for _, configuration := range []map[string]interface{}{nil, {"model": ""}} {
+		launch, err := materializeBlueprintLaunch(db, bp, LaunchGuildFromBlueprintRequest{
+			GuildName: "c", OrgID: testOrgID, Configuration: configuration,
+		})
+		require.NoError(t, err, "configuration %v", configuration)
+		plan, err := guild.BindingPlan(launch.Spec, db, testOrgID, nil)
+		require.NoError(t, err)
+		model := ""
+		for _, bound := range plan.Bound {
+			if bound.AgentID == "assistant" && bound.Need.Key == "llm" {
+				model = bound.ProfileID + " " + bound.Level
+			}
+		}
+		require.Equal(t, "gpt org", model, "configuration %v", configuration)
+	}
+}

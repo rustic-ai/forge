@@ -12,6 +12,7 @@ import (
 	"github.com/rustic-ai/forge/forge-go/guild"
 	"github.com/rustic-ai/forge/forge-go/guild/store"
 	"github.com/rustic-ai/forge/forge-go/helper/idgen"
+	"github.com/rustic-ai/forge/forge-go/helper/launchschema"
 	"github.com/rustic-ai/forge/forge-go/protocol"
 )
 
@@ -79,7 +80,18 @@ func materializeBlueprintLaunchWith(
 		if err := fillServiceFields(s, schema, merged, req.OrgID, req.UserID); err != nil {
 			return nil, err
 		}
-		if err := validateAgainstSchema(schema, merged); err != nil {
+		// A field that binds an agent's need, left out, follows the defaults,
+		// required or not (materializeBlueprintDependencySelections), so the
+		// schema doesn't require it here.
+		checked := schema
+		if following := defaultFollowingFields(schema, merged); len(following) > 0 {
+			for _, field := range following {
+				delete(merged, field)
+			}
+			// Named fields only: with none named, WithoutRequired drops all.
+			checked = launchschema.WithoutRequired(schema, following...)
+		}
+		if err := validateAgainstSchema(checked, merged); err != nil {
 			return nil, fmt.Errorf("configuration and/or schema invalid: %w", err)
 		}
 		if err := differentFromProblems(schema, merged); err != nil {
@@ -161,6 +173,30 @@ func materializeBlueprintLaunchWith(
 		DependencyProfiles: dependencyProfiles,
 		App:                appRef,
 	}, nil
+}
+
+// defaultFollowingFields names the required launch fields that bind an
+// agent's need and are left out, or set to "": each follows the defaults, and
+// one set to "" is dropped, as if left out.
+func defaultFollowingFields(schema map[string]interface{}, configuration map[string]interface{}) []string {
+	properties, _ := schema["properties"].(map[string]interface{})
+	var fields []string
+	for name := range properties {
+		if !configurationFieldRequired(schema, name) {
+			continue
+		}
+		property, _ := properties[name].(map[string]interface{})
+		annotation, _ := property[dependencyAnnotationKey].(map[string]interface{})
+		target, _ := annotation["target"].(map[string]interface{})
+		if kind, _ := target["kind"].(string); kind != "agent_dependency" {
+			continue
+		}
+		if value, present := configuration[name]; !present || value == "" {
+			fields = append(fields, name)
+		}
+	}
+	sort.Strings(fields)
+	return fields
 }
 
 // setDependencyChoices records the profiles chosen for this launch in its

@@ -206,6 +206,14 @@ func TestE2E_PackagedAppWithResolverLaunches(t *testing.T) {
 		"provided_type": "fsspec.implementations.dirfs.DirFileSystem",
 		"profile_id":    "filesystem",
 	})
+	// The chat template's model field is left empty, so the assistant takes
+	// the organization's default model.
+	put("/catalog/dependency-bindings", map[string]interface{}{
+		"level":         "org",
+		"key":           "llm",
+		"provided_type": "rustic_ai.core.guild.agent_ext.depends.llm.llm.LLM",
+		"profile_id":    "llm",
+	})
 
 	guildID := launchGuildFromBlueprint(t, client, server.rusticBase, install.BlueprintID, "Packaged Chat")
 
