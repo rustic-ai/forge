@@ -38,7 +38,8 @@ func LoadHost(registryPath string) (*Host, []string) {
 	if err != nil {
 		return host, []string{fmt.Sprintf("agent registry %s not read: %v", registryPath, err)}
 	}
-	entries, err := registry.ParseEntries(data, registryPath)
+	// The host file may also list class_effects, which pack doesn't use.
+	entries, _, err := registry.ParseHostFile(data, registryPath)
 	if err != nil {
 		return host, []string{err.Error()}
 	}

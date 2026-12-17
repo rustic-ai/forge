@@ -1,0 +1,6 @@
+Using Python 3.13.15 environment at: <tmp>/small/venv
+Resolved 1 package in 2ms
+Prepared 1 package in 18ms
+error: Failed to install: bigpkg-1.0-py3-none-any.whl (bigpkg==1.0)
+  Caused by: Failed to copy to `<tmp>/small/venv/lib/python3.13/site-packages/bigpkg/.tmpjCAVnU/blob.bin`
+  Caused by: failed to copy file from <systmp>/.tmpgfc3aC/archive-v0/Z42_CwmpAm5yLX94/bigpkg/blob.bin to <tmp>/small/venv/lib/python3.13/site-packages/bigpkg/.tmpjCAVnU/blob.bin: No space left on device (os error 28)

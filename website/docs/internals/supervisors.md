@@ -16,12 +16,13 @@ sequenceDiagram
     participant P as Agent process
 
     CQ->>H: spawn(SpawnRequest)
-    H->>H: idempotency gate vs AgentStatusStore
-    H->>H: WriteStatus(state="starting", TTL 120s)
-    H->>R: Lookup(className)
-    R-->>H: AgentRegistryEntry (Runtime, deps, secrets, network, fs)
     H->>SF: supervisorForOrganization(orgID)
     SF-->>H: Supervisor
+    H->>S: ManagedLaunch (launch id, generation held?)
+    S-->>H: none / same / higher / lower generation
+    H->>R: Lookup(className)
+    R-->>H: AgentRegistryEntry (Runtime, deps, secrets, network, fs)
+    H->>H: PutStatusGuarded(state="starting", generation, TTL 120s)
     H->>S: Launch(guildID, agentSpec, reg, env)
     S->>P: uvx --with FORGE_PYTHON_PKG ... agent_runner
     S-->>H: PID (polled via GetPID)
@@ -47,15 +48,17 @@ The default kind is chosen at node startup via `--default-supervisor` (client) o
 
 `handleSpawn` in `control/handler.go` runs a fixed sequence before a single process line is executed:
 
-1. **Cross-node idempotency gate.** Check the distributed `AgentStatusStore` for this `(guildID, agentID)`. If another node already reports `running` or `starting`, skip the launch entirely — this guards against a redelivered spawn racing a reconciler-driven reenqueue.
-2. **Distributed ACK write.** Write `state="starting", node_id=<this node>` with a **120s TTL**. This is the signal the leader's reconciler cross-checks during `reconcileStaleDispatches`/`reconcileStaleAcks` to tell "message delivered, launch pending" apart from "node died before it got here."
-3. **Class resolution via the agent registry.** Look up `req.AgentSpec.ClassName` in `registry.Registry` (loaded from `FORGE_AGENT_REGISTRY`, default `conf/forge-agent-registry.yaml`). This returns the `AgentRegistryEntry` — package, `RuntimeType`, dependencies, secrets, network policy, filesystem mounts.
-4. **Guild spec + org resolution.** Resolve the guild spec and owning org from the enriched `SpawnRequest` (the server attaches guild messaging config and the full guild spec so DB-less workers can self-configure).
-5. **Env build.** Construct the process environment: messaging backend config, `FORGE_PYTHON_PKG`, dependency/network/filesystem directives, and any secrets the registry entry requires.
-6. **Supervisor selection.** Call `supervisorForOrganization(orgID)`, which lazily builds and caches the org's supervisor via the `SupervisorFactory`, yielding a `DispatchingSupervisor` over docker/bwrap/process.
-7. **`Launch`.** The handler calls `sup.Launch(ctx, guildID, agentSpec, reg, env)`. The supervisor itself calls `registry.ResolveCommand(entry, agentSpec.ForgeExtraDeps)` internally to build the OS exec argv, then runs it.
+1. **Guild spec + org resolution.** Resolve the guild spec and owning org from the store, or from the enriched `SpawnRequest` (the server attaches guild messaging config and the full guild spec so DB-less workers can self-configure).
+2. **Supervisor selection.** Call `supervisorForOrganization(orgID)`, which lazily builds and caches the org's supervisor via the `SupervisorFactory`, yielding a `DispatchingSupervisor` over docker/bwrap/process.
+3. **Dedupe by (launch id, generation).** Every spawn carries the launch id and the generation the leader minted for this placement. Before writing any status, the handler asks its own supervisor what it holds for the agent (`supervisor.ManagedLaunch`). The same launch and generation is answered as already running (`handleAlreadyManaged` writes that launch's status, guarded, and replies with success); a held *higher* generation makes this spawn stale, and it is dropped (`dropStaleSpawn`); a held *lower* generation is stopped before the new one starts.
+4. **Class resolution via the agent registry.** Look up `req.AgentSpec.ClassName` in `registry.Registry` (loaded from `FORGE_AGENT_REGISTRY`, default `conf/forge-agent-registry.yaml`). This returns the `AgentRegistryEntry` — package, `RuntimeType`, dependencies, secrets, network policy, filesystem mounts.
+5. **Distributed ACK write, guarded.** Write `state="starting", node_id=<this node>`, with the spawn's launch id and generation, on a **120s TTL** through `PutStatusGuarded`. This is the signal the leader's reconciler cross-checks during `reconcileStaleDispatches`/`reconcileStaleAcks` to tell "message delivered, launch pending" apart from "node never got here." If the store refuses the write — a higher generation holds the key (the launch was placed again, here or on another node), or a failure of this same generation does — the spawn is dropped without launching: `dropStaleSpawn` emits an `agent.spawn.rejected` infra event with reason `stale_generation` and answers with an error.
+6. **Env build.** Construct the process environment: messaging backend config, `FORGE_PYTHON_PKG`, dependency/network/filesystem directives, and any secrets the registry entry requires.
+7. **`Launch`.** The handler calls `sup.Launch(ctx, guildID, agentSpec, reg, env)`. The supervisor itself calls `registry.ResolveCommand(entry, agentSpec.ForgeExtraDeps)` internally to build the OS exec argv, then runs it. If the supervisor refuses because another spawn of the agent won the race to it, the handler deletes its own status, guarded (`clearOwnStatus`), rather than restoring a previous one, and answers as in step 3.
 
-Between steps 4 and 5 the handler also restores `AgentSpec.ForgeExtraDeps` from the guild spec it just loaded, when the incoming payload has none. `forge_extra_deps` is a Forge extension that rustic-ai core's `AgentSpec` does not model; core ignores unknown keys, so the field is dropped when the Python guild manager re-serializes a spec to build a spawn request. Since every agent but the guild manager is spawned that way, the store — not the payload — is the authoritative copy.
+Every status the handler writes — `starting`, `preparing`, `failed`, and the already-running answer — is a guarded put carrying the spawn's generation (see [the guard](#guarded-status-writes) below).
+
+Right after step 1 the handler also restores `AgentSpec.ForgeExtraDeps` from the guild spec it just loaded, when the incoming payload has none. `forge_extra_deps` is a Forge extension that rustic-ai core's `AgentSpec` does not model; core ignores unknown keys, so the field is dropped when the Python guild manager re-serializes a spec to build a spawn request. Since every agent but the guild manager is spawned that way, the store — not the payload — is the authoritative copy.
 
 For a `uvx`-runtime entry, `ResolveCommand` produces (with additional `--with` flags appended for `WithDependencies`, `FORGE_EXTRA_DEPS`, the spec's `forge_extra_deps`, and any `package` field):
 
@@ -80,10 +83,14 @@ for retries := 0; retries < 5; retries++ {
 }
 ```
 
-The response `NodeID` is the host's `os.Hostname()` (falling back to `localhost`). Docker- and bwrap-backed launches return a success `SpawnResponse` without this PID round-trip. Independently of the response, the distributed status entry (`state="starting"`, 120s TTL) written back in step 2 is what lets the leader's reconciler promote the placement to `Acknowledged` without waiting on the response.
+The response `NodeID` is the host's `os.Hostname()` (falling back to `localhost`). Docker- and bwrap-backed launches return a success `SpawnResponse` without this PID round-trip. Independently of the response, the node lists the launch in its inventory (`preparing`, then `starting`) from the guarded `starting` write on, and its next record is what lets the leader's reconciler promote the placement to `Acknowledged` without waiting on the response.
 
-!!! warning "The 120s starting TTL is a dead-man's switch, not just a cache"
-    Once the process is up, the supervisor overwrites the entry with `state="running"` on a **30s TTL**, refreshed every 10s by the monitor loop. The `starting` entry's 120s TTL only bounds the pre-`running` window: if the node dies before it ever writes `running`, the entry simply expires. The reconciler's `reconcileStaleAcks` phase (`LaunchTimeout` 120s) is tuned to match — after 120s with no `running` status, the placement is treated as never having launched and is re-enqueued.
+!!! note "Statuses report; the inventory decides"
+    Once the process is up, the supervisor writes `state="running"` on a **30s TTL** (`RunningStatusTTL`) and re-writes the whole status, guarded, on every 10s monitor tick rather than refreshing its TTL — so a status that lapsed (a store restart, a pause longer than the TTL) comes back within a tick. The `starting` entry's 120s TTL only bounds the pre-`running` window. With node records on, the leader no longer moves a placement forward or re-places it on a status: it reads the node's inventory, which lists every launch the supervisor manages (`ListManaged`). After `LaunchTimeout` (120s) without the inventory listing the launch running, the same spawn is resent to the same node if it is still registered, or placed again with a new generation if it is not. A `failed` status of the launch's own generation is still acted on.
+
+### Guarded status writes
+
+Every status in the `AgentStatusStore` carries the launch id and generation it was written for, and every write passes `StatusWriteAllowed`: it goes ahead when nothing is stored; otherwise the higher generation wins; with the same generation, a `failed` status is never replaced by one that is not failed. A guarded delete (`DeleteStatusGuarded`) removes the status only when it is that launch's and generation's (`StatusOfLaunch`), so a stop or a lost race never deletes a newer launch's status. The Redis store applies the rule in Lua scripts (`supervisor/redis_status_store.go`); the NATS store applies it with a revision compare-and-set on the KV key (`supervisor/nats_status_store.go`). Expiry is the store's own: Redis writes with `SET ... PX`, and NATS uses JetStream per-message TTLs. Readers treat a present status as live and never judge expiry by their own clock.
 
 ## Direct vs supervisor-zmq agent transport
 
@@ -109,7 +116,7 @@ The IPC socket path is not a fixed name — it is a **sha1 digest of `workDir|gu
 
 ## Local crash recovery
 
-Once a process is running, the supervisor on that node — not the leader, not the reconciler — owns restart decisions for ordinary crashes. This is deliberately local: the reconciler only steps in when the *node itself* is unresponsive (`DeadNodeTimeout`, 15s) or when a dispatch/ack never resolves (`AckTimeout` 30s / `LaunchTimeout` 120s).
+Once a process is running, the supervisor on that node — not the leader, not the reconciler — owns restart decisions for ordinary crashes. This is deliberately local: the reconciler only steps in when the *node itself* is lost (its record expires 50s after its last write, or it restarts), when its inventory reports the launch failed or gone, or when a dispatch/ack never resolves (`AckTimeout` 30s / `LaunchTimeout` 120s).
 
 **Exponential backoff parameters:**
 
@@ -121,7 +128,7 @@ Once a process is running, the supervisor on that node — not the leader, not t
 | Max retries | 10 |
 | `StableTime` reset window | 60s |
 
-The backoff doubles from the 1s base up to the 30s cap, with ±25% jitter applied on each computed delay to avoid thundering-herd restarts across many agents on one node. `StableTime` is the guard against penalizing a healthy long-running agent for one old crash: if the process has been running for at least 60s since its last restart, the attempt counter resets to zero — so a process that crashes once, runs cleanly for an hour, then crashes again is treated as a fresh first failure, not attempt #2. Exhausting all 10 retries without reaching a stable 60s window is a hard failure: `ComputeBackoff` returns `0`, the local `ManagedAgent` moves to the `failed` terminal state, and the node writes a `failed` status to the `AgentStatusStore` on a 300s TTL. Separately, the leader-side `cleanupFailedPlacements`/`GetFailedOlderThan` machinery reaps failed entries from the reconciler's `PlacementMap`.
+The backoff doubles from the 1s base up to the 30s cap, with ±25% jitter applied on each computed delay to avoid thundering-herd restarts across many agents on one node. `StableTime` is the guard against penalizing a healthy long-running agent for one old crash: if the process has been running for at least 60s since its last restart, the attempt counter resets to zero — so a process that crashes once, runs cleanly for an hour, then crashes again is treated as a fresh first failure, not attempt #2. Exhausting all 10 retries without reaching a stable 60s window is a hard failure: `ComputeBackoff` returns `0`, the local `ManagedAgent` moves to the `failed` terminal state, and the node writes a `failed` status to the `AgentStatusStore`, guarded, on a 300s TTL (`FailedStatusTTL`). Separately, the leader-side `cleanupFailedPlacements`/`GetFailedOlderThan` machinery reaps failed entries from the reconciler's `PlacementMap`.
 
 ### Graceful stop: SIGTERM-then-SIGKILL to the process group
 
@@ -143,7 +150,7 @@ for i := 0; i < 50; i++ { // ~50 x 100ms ≈ 5s
 syscall.Kill(-pgid, syscall.SIGKILL)
 ```
 
-The negative PID (`-pgid`) is what directs the signal at the whole process group rather than a single PID; launching under a supervisor implies a `setpgid` at start time specifically so this works. `handleStop` in `control/handler.go` resolves the owning org and delegates to that org's `Supervisor.Stop`, so a `docker`-backed org tears down via the container runtime's own stop path while a `process`-backed org goes through the signal sequence above directly.
+The negative PID (`-pgid`) is what directs the signal at the whole process group rather than a single PID; launching under a supervisor implies a `setpgid` at start time specifically so this works. `handleStop` in `control/handler.go` resolves the owning org and delegates to that org's `Supervisor.Stop`, so a `docker`-backed org tears down via the container runtime's own stop path while a `process`-backed org goes through the signal sequence above directly. Whichever path runs, a stop deletes the agent's status only while it is still that launch's and generation's (`DeleteStatusGuarded`), so stopping an old generation never removes the status of the one that replaced it.
 
 ## uvx bootstrap resolution order
 
@@ -159,6 +166,6 @@ Before any `uvx --with ...` command can run, the node needs a `uvx` binary. `reg
 
 ## Related pages
 
-- [Scheduler & Reconciliation Internals](scheduler-placement/) for how a spawn reaches a node in the first place and how dead nodes trigger re-launch.
+- [Scheduler & Reconciliation Internals](scheduler-placement/) for how a spawn reaches a node in the first place and how lost nodes trigger re-placement.
 - [Messaging Internals](messaging-backends/) for the `Backend` interface the ZMQ bridge proxies and the Redis/NATS transports underneath it.
 - [Quickstart](../getting-started/quickstart/) for the CLI flags that select supervisor kind and agent transport at node startup.

@@ -30,7 +30,7 @@ func registerCatalogRoutes(mux *http.ServeMux, s store.Store, pusher protocol.Co
 	authority := &Server{store: s, controlPusher: pusher, launchPreflights: newLaunchPreflightCache()}
 	mux.HandleFunc("POST /catalog/blueprints", handleCreateBlueprint(s))
 	mux.HandleFunc("GET /catalog/blueprints", handleListBlueprints(s))
-	mux.HandleFunc("GET /catalog/blueprints/{id}", handleGetBlueprint(s, requestBindingOrg))
+	mux.HandleFunc("GET /catalog/blueprints/{id}", handleGetBlueprint(authority, requestBindingOrg))
 	mux.HandleFunc("GET /catalog/blueprints/{blueprint_id}/dependencies", handleGetBlueprintDependencies(s))
 	mux.HandleFunc("GET /catalog/dependencies", handleListConfiguredDependencies(s, requestOrgID))
 	mux.HandleFunc("GET /catalog/users/{user_id}/blueprints/accessible", handleGetAccessibleBlueprints(s))
@@ -38,7 +38,7 @@ func registerCatalogRoutes(mux *http.ServeMux, s store.Store, pusher protocol.Co
 	mux.HandleFunc("GET /catalog/users/{user_id}/blueprints/owned", handleGetUserOwnedBlueprints(s))
 	mux.HandleFunc("GET /catalog/organizations/{org_id}/blueprints/shared", handleGetSharedBlueprintsByOrganization(s))
 	mux.HandleFunc("GET /catalog/blueprints/{id}/organizations/shared", handleGetSharedOrganizationsByBlueprint(s))
-	mux.HandleFunc("GET /catalog/guilds/{guild_id}/blueprints", handleGetBlueprintForGuild(s, requestBindingOrg))
+	mux.HandleFunc("GET /catalog/guilds/{guild_id}/blueprints", handleGetBlueprintForGuild(authority, requestBindingOrg))
 
 	mux.HandleFunc("POST /catalog/categories", handleCreateCategory(s))
 	mux.HandleFunc("GET /catalog/categories", handleListCategories(s))
@@ -282,7 +282,8 @@ func validateAgainstSchema(schema map[string]interface{}, data map[string]interf
 
 // orgOf names the organization a request acts for, whose dependency
 // bindings decide each dependency field's default profile; "" leaves them out.
-func handleGetBlueprint(s store.Store, orgOf func(*http.Request) string) http.HandlerFunc {
+func handleGetBlueprint(srv *Server, orgOf func(*http.Request) string) http.HandlerFunc {
+	s := srv.store
 	return func(w http.ResponseWriter, r *http.Request) {
 		id := r.PathValue("id")
 		if id == "" {
@@ -300,7 +301,7 @@ func handleGetBlueprint(s store.Store, orgOf func(*http.Request) string) http.Ha
 			return
 		}
 
-		ReplyJSON(w, http.StatusOK, blueprintDetails(s, bp, orgOf(r)))
+		ReplyJSON(w, http.StatusOK, blueprintDetails(srv, bp, orgOf(r), srv.callerID(r, "")))
 	}
 }
 
@@ -427,7 +428,8 @@ func handleGetSharedOrganizationsByBlueprint(s store.Store) http.HandlerFunc {
 	}
 }
 
-func handleGetBlueprintForGuild(s store.Store, orgOf func(*http.Request) string) http.HandlerFunc {
+func handleGetBlueprintForGuild(srv *Server, orgOf func(*http.Request) string) http.HandlerFunc {
+	s := srv.store
 	return func(w http.ResponseWriter, r *http.Request) {
 		guildID := r.PathValue("guild_id")
 		bp, err := s.GetBlueprintForGuild(guildID)
@@ -439,7 +441,7 @@ func handleGetBlueprintForGuild(s store.Store, orgOf func(*http.Request) string)
 			ReplyError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
-		ReplyJSON(w, http.StatusOK, blueprintDetails(s, bp, orgOf(r)))
+		ReplyJSON(w, http.StatusOK, blueprintDetails(srv, bp, orgOf(r), srv.callerID(r, "")))
 	}
 }
 
@@ -1184,6 +1186,11 @@ func handleRemoveUserFromGuild(s store.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		guildID := r.PathValue("guild_id")
 		userID := r.PathValue("user_id")
+		// The creator is never removed (effect-consent.md, "Roles").
+		if model, err := s.GetGuild(guildID); err == nil && model.CreatedBy == userID {
+			ReplyError(w, http.StatusConflict, "the chat's creator can't be removed from it")
+			return
+		}
 		if err := s.RemoveUserFromGuild(guildID, userID); err != nil {
 			if err == store.ErrNotFound {
 				ReplyError(w, http.StatusNotFound, err.Error())
@@ -1235,6 +1242,15 @@ func handleGetGuildsForUser(s store.Store, statusStore supervisor.AgentStatusSto
 }
 
 func handleGetGuildsForOrg(s store.Store, statusStore supervisor.AgentStatusStore) http.HandlerFunc {
+	return listGuildsForOrg(s, statusStore, nil)
+}
+
+// guildFilter narrows a guild list to what a request's caller may see.
+type guildFilter func(r *http.Request, guilds []store.GuildModel) ([]store.GuildModel, error)
+
+// listGuildsForOrg lists the organization's guilds, narrowed by visible when
+// it is set.
+func listGuildsForOrg(s store.Store, statusStore supervisor.AgentStatusStore, visible guildFilter) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		orgID := r.PathValue("org_id")
 		statuses, err := parseStatuses(r)
@@ -1246,6 +1262,12 @@ func handleGetGuildsForOrg(s store.Store, statusStore supervisor.AgentStatusStor
 		if err != nil {
 			ReplyError(w, http.StatusInternalServerError, err.Error())
 			return
+		}
+		if visible != nil {
+			if guilds, err = visible(r, guilds); err != nil {
+				ReplyError(w, http.StatusInternalServerError, err.Error())
+				return
+			}
 		}
 		ReplyJSON(w, http.StatusOK, buildGuildListWithBlueprints(r.Context(), s, statusStore, guilds, ""))
 	}
@@ -1259,6 +1281,13 @@ func handleLaunchGuildFromBlueprint(server *Server) http.HandlerFunc {
 			ReplyError(w, http.StatusUnprocessableEntity, "invalid json")
 			return
 		}
+		// The caller launches, in the caller's organization (identity.go); the
+		// body may name only them.
+		userID, orgID, ok := server.requestIdentity(w, r, req.UserID, req.OrgID)
+		if !ok {
+			return
+		}
+		req.UserID, req.OrgID = userID, orgID
 		if req.GuildName == "" || req.UserID == "" || req.OrgID == "" {
 			ReplyError(w, http.StatusUnprocessableEntity, "guild_name, user_id and org_id are required")
 			return
@@ -1300,7 +1329,7 @@ func handleLaunchGuildFromBlueprint(server *Server) http.HandlerFunc {
 			ReplyError(w, http.StatusUnprocessableEntity, err.Error())
 			return
 		}
-		current, err := server.evaluateRequirements(launch.Spec, launch.DependencyProfiles, req.OrgID)
+		current, err := server.evaluateRequirements(launch.Spec, launch.DependencyProfiles, req.OrgID, effectContext{ownerID: req.UserID})
 		if err != nil {
 			replyRequirementsError(w, err)
 			return
@@ -1352,6 +1381,12 @@ func handleLaunchGuildFromBlueprint(server *Server) http.HandlerFunc {
 			return
 		}
 		server.consumeLaunchPreparation(preparation)
+		if req.AsService {
+			server.markServiceStarted(model)
+		}
+		if schema, ok := blueprint.Spec["configuration_schema"].(map[string]interface{}); ok {
+			server.ensureServices(r.Context(), schema, launch.Spec.Configuration, req.OrgID, req.UserID)
+		}
 
 		ReplyJSON(w, http.StatusCreated, map[string]string{"id": model.ID})
 	}
@@ -1443,6 +1478,11 @@ func buildGuildListWithBlueprints(ctx context.Context, s store.Store, statusStor
 			"last_error":        nullableJSONValue(g.LastError),
 			"user_agent_status": nil,
 			"is_live":           nil,
+			"service":           isServiceGuild(g.Properties),
+			"app_id":            nil,
+		}
+		if appID := guildAppID(g.Properties); appID != "" {
+			entry["app_id"] = appID
 		}
 		if statusStore != nil {
 			if state, err := guildManagerState(ctx, statusStore, &g); err == nil {

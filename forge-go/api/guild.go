@@ -37,6 +37,18 @@ func (s *Server) HandleCreateGuild(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// The caller creates the guild, in the caller's organization (identity.go);
+	// the body may name only them.
+	userID, orgID, ok := s.requestIdentity(w, r, req.UserID, req.OrganizationID)
+	if !ok {
+		return
+	}
+	req.UserID, req.OrganizationID = userID, orgID
+	if req.Spec != nil {
+		// A spec sent whole reads its sender's own defaults, never those of
+		// someone it names.
+		guild.SetDependencyDefaultsOf(req.Spec, userID)
+	}
 	if req.Spec == nil || req.OrganizationID == "" || req.UserID == "" {
 		ReplyError(w, http.StatusUnprocessableEntity, "spec, organization_id, and user_id are required")
 		return
@@ -56,6 +68,26 @@ func (s *Server) HandleCreateGuild(w http.ResponseWriter, r *http.Request) {
 		SourceComponent: "forge-go.api",
 		Message:         "guild launch requested",
 	})
+
+	// No agent with an effect the caller, who becomes the creator, hasn't
+	// agreed to starts: refused before any agent spawns (effect-consent.md,
+	// "Every path reaches it").
+	if s.store != nil {
+		reg, err := s.agentRegistry()
+		if err != nil {
+			replyEffectRefusal(w, nil, err)
+			return
+		}
+		effects, err := launchEffectRequirements(s.store, reg, s.Deployment(), req.Spec, nil, nil, req.OrganizationID, effectContext{ownerID: req.UserID})
+		if err != nil {
+			replyEffectRefusal(w, nil, err)
+			return
+		}
+		if unmet := unmetEffects(effects); len(unmet) > 0 {
+			replyEffectRefusal(w, unmet, nil)
+			return
+		}
+	}
 
 	model, err := guild.Bootstrap(r.Context(), s.store, s.controlPusher, s.infraPublisher, req.Spec, req.OrganizationID, req.UserID)
 	if err != nil {
@@ -84,6 +116,23 @@ func (s *Server) HandleRelaunchGuild(w http.ResponseWriter, r *http.Request) {
 		ReplyError(w, http.StatusNotFound, "Guild not found")
 		return
 	}
+	// A stopped service starts again; a stopped chat is final.
+	if guildModel.Status == store.GuildStatusStopped && isServiceGuild(guildModel.Properties) {
+		if blocked := s.blockedRequirements(guildModel, nil); blocked != nil {
+			s.replyBlockedLaunch(w, blocked, s.callerID(r, guildModel.CreatedBy), guildModel.OrganizationID)
+			return
+		}
+		if s.controlPusher == nil {
+			ReplyError(w, http.StatusServiceUnavailable, "guilds can't be started here")
+			return
+		}
+		if err := s.relaunchService(r.Context(), guildModel); err != nil {
+			ReplyError(w, http.StatusInternalServerError, "failed to start the service")
+			return
+		}
+		ReplyJSON(w, http.StatusOK, map[string]interface{}{"is_relaunching": true})
+		return
+	}
 	if guildModel.Status == "stopped" || guildModel.Status == "stopping" {
 		ReplyError(w, http.StatusBadRequest, "Guild is already stopped")
 		return
@@ -106,7 +155,8 @@ func (s *Server) HandleRelaunchGuild(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	isRunning, err := isManagerAgentRunning(r.Context(), s.statusStore, guildModel)
+	state, err := s.managerState(r.Context(), guildModel)
+	isRunning := state != managerDown
 	if err != nil {
 		ReplyError(w, http.StatusInternalServerError, "failed to inspect guild runtime state")
 		return
@@ -136,17 +186,9 @@ func (s *Server) HandleRelaunchGuild(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// isManagerAgentRunning reports whether the guild's manager runs or is starting. A status that
-// records a failed launch is not a running manager: a failed (or terminal) outcome, or the launch
-// the guild's own last_error names, which is how the scheduler records a manager that could not
-// start.
-func isManagerAgentRunning(ctx context.Context, statusStore supervisor.AgentStatusStore, model *store.GuildModel) (bool, error) {
-	state, err := guildManagerState(ctx, statusStore, model)
-	return state != managerDown, err
-}
-
-// guildManagerState tells a running manager from one whose launch is still under way, and both
-// from none (see isManagerAgentRunning for what counts as a failed launch).
+// guildManagerState reads the manager's state from the status store, for a server without leader
+// decisions. A status that records a failed launch is not a running manager: a failed (or
+// terminal) outcome, or the launch the guild's own last_error names.
 func guildManagerState(ctx context.Context, statusStore supervisor.AgentStatusStore, model *store.GuildModel) (managerState, error) {
 	if statusStore == nil {
 		return managerDown, nil
@@ -269,6 +311,9 @@ type GuildSpecResponse struct {
 	CreatedBy string            `json:"created_by"`
 	// LastError is why the guild's manager could not start (core's AgentLaunchFailure), or null.
 	LastError json.RawMessage `json:"last_error"`
+	// Permissions are the guild permissions the caller holds that this Forge
+	// accepts now (permissions.go). Studio shows a control by its permission.
+	Permissions []Permission `json:"permissions"`
 }
 
 func (s *Server) HandleGetGuild(w http.ResponseWriter, r *http.Request) {
@@ -284,12 +329,18 @@ func (s *Server) HandleGetGuild(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	permissions, err := s.guildPermissionsFor(r, model)
+	if err != nil {
+		ReplyError(w, http.StatusInternalServerError, "failed to read the caller's permissions")
+		return
+	}
 	spec := store.ToGuildSpec(model)
 	response := GuildSpecResponse{
-		GuildSpec: spec,
-		Status:    model.Status,
-		CreatedBy: model.CreatedBy,
-		LastError: json.RawMessage("null"),
+		GuildSpec:   spec,
+		Status:      model.Status,
+		CreatedBy:   model.CreatedBy,
+		LastError:   json.RawMessage("null"),
+		Permissions: permissions,
 	}
 	if raw := nullableJSONValue(model.LastError); raw != nil {
 		response.LastError = raw.(json.RawMessage)

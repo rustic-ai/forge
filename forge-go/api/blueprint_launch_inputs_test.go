@@ -502,10 +502,16 @@ local:
 		t.Fatal("omitted optional runtime catalog was unexpectedly materialized")
 	}
 
+	// A required field that binds an agent's need, left out, follows the
+	// default; a required runtime catalog has none and must be given.
 	schema["required"] = []interface{}{"model"}
+	if _, err = materializeBlueprintDependencySelections(db, bp, &spec, map[string]interface{}{}, configPath); err != nil {
+		t.Fatalf("a required agent dependency field left out returned %v", err)
+	}
+	schema["required"] = []interface{}{"dynamic_models"}
 	_, err = materializeBlueprintDependencySelections(db, bp, &spec, map[string]interface{}{}, configPath)
-	if err == nil || !strings.Contains(err.Error(), `configuration field "model" is required`) {
-		t.Fatalf("missing required annotated field returned %v", err)
+	if err == nil || !strings.Contains(err.Error(), `configuration field "dynamic_models" is required`) {
+		t.Fatalf("missing required runtime catalog returned %v", err)
 	}
 }
 

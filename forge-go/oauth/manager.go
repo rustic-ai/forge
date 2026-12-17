@@ -6,7 +6,9 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -507,14 +509,27 @@ func (m *Manager) Disconnect(orgID, providerID string) bool {
 // org. callbackBaseURL is used to compute the per-provider redirect URL shown
 // when registering the app with the third-party provider.
 // Only providers that have been activated via CheckAndUpdateProvider are returned.
-func (m *Manager) ListProviders(orgID, callbackBaseURL string) ([]ProviderStatus, error) {
+//
+// A provider the person can't see is left out, and a per-person provider's
+// connection is the person's own (Subject).
+func (m *Manager) ListProviders(orgID, userID, callbackBaseURL string) ([]ProviderStatus, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
 	out := make([]ProviderStatus, 0, len(m.activeProviders))
 	for id := range m.activeProviders {
 		cfg := m.providers[id]
-		entry, connected, err := m.store.Load(orgID, id)
+		if !cfg.VisibleTo(orgID, userID) {
+			continue
+		}
+		subject := orgID
+		if cfg.PerPerson() {
+			if userID == "" {
+				continue
+			}
+			subject = PersonSubject(orgID, userID)
+		}
+		entry, connected, err := m.store.Load(subject, id)
 		if err != nil {
 			return nil, fmt.Errorf("loading OAuth token for provider %q: %w", id, err)
 		}
@@ -608,6 +623,98 @@ func (m *Manager) ActivateProviderRequirements(providerID string, scopes []strin
 	}
 	m.activeProviders[providerID] = struct{}{}
 	return nil
+}
+
+// ErrPersonRequired is returned for a per-person provider when no person is
+// named: a launch no one started can't use one.
+var ErrPersonRequired = errors.New("needs the sign-in of the person launching, and no one started this launch")
+
+// ProviderInfo is a configured provider as a profile's form offers it.
+type ProviderInfo struct {
+	ID          string
+	DisplayName string
+	Scopes      []string
+	Visibility  string
+	PerPerson   bool
+	Owner       string
+}
+
+// ConfiguredProviders lists the configured providers a person in an
+// organization can see, sorted by id: the profile schema offers these, not
+// only the activated ones ListProviders returns.
+func (m *Manager) ConfiguredProviders(orgID, userID string) []ProviderInfo {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := []ProviderInfo{}
+	for _, id := range slices.Sorted(maps.Keys(m.providers)) {
+		cfg := m.providers[id]
+		if !cfg.VisibleTo(orgID, userID) {
+			continue
+		}
+		visibility := cfg.Visibility
+		if visibility == "" {
+			visibility = VisibilityGlobal
+		}
+		out = append(out, ProviderInfo{
+			ID: id, DisplayName: firstNonEmpty(cfg.DisplayName, id), Scopes: append([]string{}, cfg.Scopes...),
+			Visibility: visibility, PerPerson: cfg.PerPerson(), Owner: cfg.Owner,
+		})
+	}
+	return out
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, value := range values {
+		if strings.TrimSpace(value) != "" {
+			return value
+		}
+	}
+	return ""
+}
+
+// ProviderVisible reports whether a configured provider is offered to a
+// person in an organization.
+func (m *Manager) ProviderVisible(id, orgID, userID string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	cfg, ok := m.providers[id]
+	return ok && cfg.VisibleTo(orgID, userID)
+}
+
+// ProviderConfigured reports whether the provider file names a provider.
+func (m *Manager) ProviderConfigured(id string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	_, ok := m.providers[id]
+	return ok
+}
+
+// ProviderPrivate reports whether a provider is private to one person.
+func (m *Manager) ProviderPrivate(id string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.providers[id].Visibility == VisibilityPrivate
+}
+
+// PerPerson reports whether a provider's sign-in is each person's own.
+func (m *Manager) PerPerson(id string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.providers[id].PerPerson()
+}
+
+// Subject is what a provider's token for a person in an organization is
+// stored under: the organization, or for a per-person provider the
+// organization and the person. A per-person provider with no person is
+// ErrPersonRequired.
+func (m *Manager) Subject(orgID, userID, providerID string) (string, error) {
+	if !m.PerPerson(providerID) {
+		return orgID, nil
+	}
+	if strings.TrimSpace(userID) == "" {
+		return "", fmt.Errorf("%s %w", firstNonEmpty(m.ProviderDisplayName(providerID), providerID), ErrPersonRequired)
+	}
+	return PersonSubject(orgID, userID), nil
 }
 
 // ProviderDisplayName returns the display name for a provider.

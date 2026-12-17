@@ -781,7 +781,7 @@ wheels = [
 
 [[package]]
 name = "rusticai-core"
-version = "1.5.6"
+version = "1.5.7"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "aiohttp" },
@@ -804,14 +804,14 @@ dependencies = [
     { name = "types-python-dateutil" },
     { name = "types-pyyaml" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/72/a3/251d5345821237fee2be06010504fcc0f417b6fb309017f8bdbcb84d384d/rusticai_core-1.5.6.tar.gz", hash = "sha256:f6ebfb993c7c18370ffb1a9cbc5970e09f7a5cfc84a8d95dd14d592f3f1982bb", size = 198576, upload-time = "2026-12-10T15:54:34.363Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/04/c6/54423e724c98021101bd968df9b5060c39fcd69dc287051c9db9d29bad38/rusticai_core-1.5.7.tar.gz", hash = "sha256:d6050089bf6b01f025d30cde5256f330e39b9340a13d337f388eb8d519810c6a", size = 213349, upload-time = "2026-12-17T21:45:59.874Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/6f/bf/5aa83a70fc12bfeb7b0693f675b74bcd58fa66564e214ed8a30de054cbb4/rusticai_core-1.5.6-py3-none-any.whl", hash = "sha256:f95a167fc520e10ba05d6362eb1f2e4f13169ad7de5c998ca73b89d8ac653905", size = 267073, upload-time = "2026-12-10T15:54:35.629Z" },
+    { url = "https://files.pythonhosted.org/packages/ae/e1/dc07ad44a5addc4008f10e3b88d4cee45fba173f063f0f0a79f5ed37378e/rusticai_core-1.5.7-py3-none-any.whl", hash = "sha256:7c98bc76aaeea88e7378d4abd3d6242314d8cf7cda6534e91dc8212c42692916", size = 282034, upload-time = "2026-12-17T21:46:00.878Z" },
 ]
 
 [[package]]
 name = "rusticai-forge"
-version = "0.10.4"
+version = "0.11.0"
 source = { editable = "." }
 dependencies = [
     { name = "httpx" },
@@ -839,7 +839,7 @@ requires-dist = [
     { name = "httpx", specifier = ">=0.28.1,<1.0.0" },
     { name = "nats-py", specifier = ">=2.9.0,<3.0.0" },
     { name = "pyzmq", specifier = ">=26.0.0,<28.0.0" },
-    { name = "rusticai-core", specifier = ">=1.5.6,<2.0.0" },
+    { name = "rusticai-core", specifier = ">=1.5.7,<2.0.0" },
     { name = "rusticai-redis", marker = "extra == 'redis'", specifier = ">=1.5.1,<2.0.0" },
 ]
 provides-extras = ["redis"]

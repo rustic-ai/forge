@@ -16,6 +16,7 @@ Every agent, gateway socket, and CLI client in Forge speaks one wire format: `pr
 | `message_history` | An ordered list of `ProcessEntry` records (agent tag, origin, result, processor, optional `from_topic`/`to_topics`/`reason`) describing how the message was processed as it moved through agents. |
 | `id` | The message's `GemstoneID`, described below — both an identifier and a sort key. |
 | `traceparent` | W3C trace-context string for stitching OpenTelemetry spans across the WebSocket boundary into guild execution. Falls back to the literal string `"no_tracing"` when no span is active — treat that sentinel (and empty string) as "no trace". |
+| `presentation` | Optional. `step` marks a message sent to the user as work toward a turn's answer rather than the answer; it comes from the routing rule (or its transformer) that produced the message. Written only when set, and left out of a routing rule's hash. |
 
 !!! note "format + payload, not a tagged union"
     Forge deliberately keeps `payload` as opaque JSON keyed by a `format` string rather than a typed union. This is what lets the same envelope round-trip between Go and Python without either side needing the other's type definitions.

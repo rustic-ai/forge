@@ -45,9 +45,30 @@ func LaunchFormProblems(manifest Manifest, spec map[string]interface{}) []string
 		if display.Agent != "" && !agentIDs[display.Agent] {
 			problems = append(problems, fmt.Sprintf("launch field %s: x-rustic-field.agent names %s, which is not an agent id in the blueprint", field, display.Agent))
 		}
+		if raw, ok := property["x-rustic-service"]; ok {
+			annotation, _ := raw.(map[string]interface{})
+			if appID, _ := annotation["app"].(string); strings.TrimSpace(appID) == "" {
+				problems = append(problems, fmt.Sprintf("launch field %s: x-rustic-service needs the id of the app whose services it offers, as app", field))
+			}
+			if kind, _ := property["type"].(string); kind != "string" {
+				problems = append(problems, fmt.Sprintf("launch field %s: x-rustic-service fields hold a guild id, so their type is string", field))
+			}
+		}
 		if display.DifferentFrom != "" {
 			if _, ok := properties[display.DifferentFrom]; !ok {
 				problems = append(problems, fmt.Sprintf("launch field %s: different_from names %s, which is not a launch field", field, display.DifferentFrom))
+			}
+		}
+		// A field that binds an agent's need takes its default from the
+		// organization's defaults when left empty; one the app names would
+		// be sent as a launch choice and override them
+		// (dependency-defaults.md, "Launch").
+		if isAgentDependencyField(property) {
+			if _, ok := property["default"]; ok {
+				problems = append(problems, fmt.Sprintf("launch field %s binds an agent's dependency, so it can't have a default: leave it empty and the organization's defaults apply", field))
+			}
+			if _, ok := defaults[field]; ok {
+				problems = append(problems, fmt.Sprintf("configuration sets %s, which binds an agent's dependency: leave it out and the organization's defaults apply", field))
 			}
 		}
 		if !isDependency && !fieldPattern(field).MatchString(usedText) {
@@ -63,7 +84,10 @@ func LaunchFormProblems(manifest Manifest, spec map[string]interface{}) []string
 		if !isDependency && fieldPattern(field).MatchString(routeLogic) {
 			kind := propertyType(property)
 			_, hasEnum := property["enum"]
-			if kind != "number" && kind != "integer" && kind != "boolean" && !hasEnum {
+			// A service field holds a guild id Forge sets at launch: one of
+			// the person's services, the one it starts, or empty.
+			_, isService := property["x-rustic-service"]
+			if kind != "number" && kind != "integer" && kind != "boolean" && !hasEnum && !isService {
 				problems = append(problems, fmt.Sprintf("launch field %s is used in a route's JSONata but is free text; only numbers, booleans and enums can go there", field))
 			}
 		}
@@ -141,8 +165,9 @@ func presetProblems(preset LaunchPreset, schema, properties, defaults map[string
 		merged[key] = value
 	}
 	// Fields left empty are filled in by the person: a field the preset sets
-	// to "", and a required field nothing sets. Each must be asked for.
-	var empty []string
+	// to "", and a required field nothing sets, but one that binds an
+	// agent's need, which follows the defaults. Each must be asked for.
+	var empty, followsDefault []string
 	for _, field := range sortedAnyKeys(preset.Values) {
 		if text, ok := preset.Values[field].(string); ok && text == "" {
 			empty = append(empty, field)
@@ -151,6 +176,11 @@ func presetProblems(preset LaunchPreset, schema, properties, defaults map[string
 	for _, raw := range asList(schema["required"]) {
 		field, _ := raw.(string)
 		if _, set := merged[field]; !set {
+			property, _ := properties[field].(map[string]interface{})
+			if isAgentDependencyField(property) {
+				followsDefault = append(followsDefault, field)
+				continue
+			}
 			empty = append(empty, field)
 		}
 	}
@@ -160,7 +190,7 @@ func presetProblems(preset LaunchPreset, schema, properties, defaults map[string
 			problems = append(problems, fmt.Sprintf("%s: %s is left empty, so the preset must ask for it (add it to ask)", where, field))
 		}
 	}
-	if err := launchschema.Validate(launchschema.WithoutRequired(schema, empty...), merged); err != nil {
+	if err := launchschema.Validate(launchschema.WithoutRequired(schema, append(empty, followsDefault...)...), merged); err != nil {
 		problems = append(problems, fmt.Sprintf("%s: its values don't fit the launch form: %v", where, oneLine(err)))
 	}
 
@@ -553,4 +583,13 @@ func TargetAgents(target map[string]interface{}) []string {
 		return []string{id}
 	}
 	return nil
+}
+
+// isAgentDependencyField reports whether a launch field binds an agent's
+// dependency (an x-rustic-profile field targeting agent_dependency).
+func isAgentDependencyField(property map[string]interface{}) bool {
+	annotation, _ := property["x-rustic-profile"].(map[string]interface{})
+	target, _ := annotation["target"].(map[string]interface{})
+	kind, _ := target["kind"].(string)
+	return kind == "agent_dependency"
 }

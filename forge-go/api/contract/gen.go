@@ -32,6 +32,66 @@ func (e AgentLaunchFailureLifecycle) Valid() bool {
 	}
 }
 
+// Defines values for AgentLogResponseReason.
+const (
+	NoLaunch      AgentLogResponseReason = "no_launch"
+	NodeGone      AgentLogResponseReason = "node_gone"
+	NotRetained   AgentLogResponseReason = "not_retained"
+	NotSupported  AgentLogResponseReason = "not_supported"
+	StoreMismatch AgentLogResponseReason = "store_mismatch"
+)
+
+// Valid indicates whether the value is a known member of the AgentLogResponseReason enum.
+func (e AgentLogResponseReason) Valid() bool {
+	switch e {
+	case NoLaunch:
+		return true
+	case NodeGone:
+		return true
+	case NotRetained:
+		return true
+	case NotSupported:
+		return true
+	case StoreMismatch:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for AppAgentEffectSourceKind.
+const (
+	AppAgentEffectSourceKindAgent AppAgentEffectSourceKind = "agent"
+)
+
+// Valid indicates whether the value is a known member of the AppAgentEffectSourceKind enum.
+func (e AppAgentEffectSourceKind) Valid() bool {
+	switch e {
+	case AppAgentEffectSourceKindAgent:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for AppAgentEffectWhere.
+const (
+	AppAgentEffectWhereDesktop AppAgentEffectWhere = "desktop"
+	AppAgentEffectWhereHosted  AppAgentEffectWhere = "hosted"
+)
+
+// Valid indicates whether the value is a known member of the AppAgentEffectWhere enum.
+func (e AppAgentEffectWhere) Valid() bool {
+	switch e {
+	case AppAgentEffectWhereDesktop:
+		return true
+	case AppAgentEffectWhereHosted:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for AppAgentInfoSource.
 const (
 	AppAgentInfoSourceApp    AppAgentInfoSource = "app"
@@ -122,6 +182,24 @@ func (e AppGuildUpgradeStatus) Valid() bool {
 	case AppGuildUpgradeStatusStarting:
 		return true
 	case AppGuildUpgradeStatusSwitching:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for AppInspectResponseEffectAgreementScope.
+const (
+	AppInspectResponseEffectAgreementScopeOrg  AppInspectResponseEffectAgreementScope = "org"
+	AppInspectResponseEffectAgreementScopeUser AppInspectResponseEffectAgreementScope = "user"
+)
+
+// Valid indicates whether the value is a known member of the AppInspectResponseEffectAgreementScope enum.
+func (e AppInspectResponseEffectAgreementScope) Valid() bool {
+	switch e {
+	case AppInspectResponseEffectAgreementScopeOrg:
+		return true
+	case AppInspectResponseEffectAgreementScopeUser:
 		return true
 	default:
 		return false
@@ -347,6 +425,27 @@ func (e DependencyBindingLevel) Valid() bool {
 	}
 }
 
+// Defines values for DependencyBindingMatch.
+const (
+	DependencyBindingMatchAgent DependencyBindingMatch = "agent"
+	DependencyBindingMatchKey   DependencyBindingMatch = "key"
+	DependencyBindingMatchType  DependencyBindingMatch = "type"
+)
+
+// Valid indicates whether the value is a known member of the DependencyBindingMatch enum.
+func (e DependencyBindingMatch) Valid() bool {
+	switch e {
+	case DependencyBindingMatchAgent:
+		return true
+	case DependencyBindingMatchKey:
+		return true
+	case DependencyBindingMatchType:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for DependencyBindingRequestLevel.
 const (
 	DependencyBindingRequestLevelApp DependencyBindingRequestLevel = "app"
@@ -359,6 +458,180 @@ func (e DependencyBindingRequestLevel) Valid() bool {
 	case DependencyBindingRequestLevelApp:
 		return true
 	case DependencyBindingRequestLevelOrg:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for DependencyBindingRequestMatch.
+const (
+	DependencyBindingRequestMatchAgent DependencyBindingRequestMatch = "agent"
+	DependencyBindingRequestMatchKey   DependencyBindingRequestMatch = "key"
+	DependencyBindingRequestMatchType  DependencyBindingRequestMatch = "type"
+)
+
+// Valid indicates whether the value is a known member of the DependencyBindingRequestMatch enum.
+func (e DependencyBindingRequestMatch) Valid() bool {
+	switch e {
+	case DependencyBindingRequestMatchAgent:
+		return true
+	case DependencyBindingRequestMatchKey:
+		return true
+	case DependencyBindingRequestMatchType:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for DependencyChoiceKind.
+const (
+	DependencyChoiceKindImplementation DependencyChoiceKind = "implementation"
+	DependencyChoiceKindPreset         DependencyChoiceKind = "preset"
+	DependencyChoiceKindProfile        DependencyChoiceKind = "profile"
+)
+
+// Valid indicates whether the value is a known member of the DependencyChoiceKind enum.
+func (e DependencyChoiceKind) Valid() bool {
+	switch e {
+	case DependencyChoiceKindImplementation:
+		return true
+	case DependencyChoiceKindPreset:
+		return true
+	case DependencyChoiceKindProfile:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for DependencyImplementationEffectWhere.
+const (
+	DependencyImplementationEffectWhereDesktop DependencyImplementationEffectWhere = "desktop"
+	DependencyImplementationEffectWhereHosted  DependencyImplementationEffectWhere = "hosted"
+)
+
+// Valid indicates whether the value is a known member of the DependencyImplementationEffectWhere enum.
+func (e DependencyImplementationEffectWhere) Valid() bool {
+	switch e {
+	case DependencyImplementationEffectWhereDesktop:
+		return true
+	case DependencyImplementationEffectWhereHosted:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for EffectAgreementScope.
+const (
+	EffectAgreementScopeOrg  EffectAgreementScope = "org"
+	EffectAgreementScopeUser EffectAgreementScope = "user"
+)
+
+// Valid indicates whether the value is a known member of the EffectAgreementScope enum.
+func (e EffectAgreementScope) Valid() bool {
+	switch e {
+	case EffectAgreementScopeOrg:
+		return true
+	case EffectAgreementScopeUser:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for EffectAgreementSourceKind.
+const (
+	EffectAgreementSourceKindAgent          EffectAgreementSourceKind = "agent"
+	EffectAgreementSourceKindImplementation EffectAgreementSourceKind = "implementation"
+)
+
+// Valid indicates whether the value is a known member of the EffectAgreementSourceKind enum.
+func (e EffectAgreementSourceKind) Valid() bool {
+	switch e {
+	case EffectAgreementSourceKindAgent:
+		return true
+	case EffectAgreementSourceKindImplementation:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for EffectAgreementRequestEffectId.
+const (
+	BrowserProfile EffectAgreementRequestEffectId = "browser-profile"
+	OpensWindow    EffectAgreementRequestEffectId = "opens-window"
+)
+
+// Valid indicates whether the value is a known member of the EffectAgreementRequestEffectId enum.
+func (e EffectAgreementRequestEffectId) Valid() bool {
+	switch e {
+	case BrowserProfile:
+		return true
+	case OpensWindow:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for EffectAgreementRequestScope.
+const (
+	EffectAgreementRequestScopeOrg  EffectAgreementRequestScope = "org"
+	EffectAgreementRequestScopeUser EffectAgreementRequestScope = "user"
+)
+
+// Valid indicates whether the value is a known member of the EffectAgreementRequestScope enum.
+func (e EffectAgreementRequestScope) Valid() bool {
+	switch e {
+	case EffectAgreementRequestScopeOrg:
+		return true
+	case EffectAgreementRequestScopeUser:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for EffectAgreementRequestSourceKind.
+const (
+	EffectAgreementRequestSourceKindAgent          EffectAgreementRequestSourceKind = "agent"
+	EffectAgreementRequestSourceKindImplementation EffectAgreementRequestSourceKind = "implementation"
+)
+
+// Valid indicates whether the value is a known member of the EffectAgreementRequestSourceKind enum.
+func (e EffectAgreementRequestSourceKind) Valid() bool {
+	switch e {
+	case EffectAgreementRequestSourceKindAgent:
+		return true
+	case EffectAgreementRequestSourceKindImplementation:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for EffectRefusalReason.
+const (
+	EffectRefusalReasonEffectCheckFailed     EffectRefusalReason = "effect_check_failed"
+	EffectRefusalReasonEffectNotAgreed       EffectRefusalReason = "effect_not_agreed"
+	EffectRefusalReasonEffectUnavailableHere EffectRefusalReason = "effect_unavailable_here"
+	EffectRefusalReasonUnknownResolver       EffectRefusalReason = "unknown_resolver"
+)
+
+// Valid indicates whether the value is a known member of the EffectRefusalReason enum.
+func (e EffectRefusalReason) Valid() bool {
+	switch e {
+	case EffectRefusalReasonEffectCheckFailed:
+		return true
+	case EffectRefusalReasonEffectNotAgreed:
+		return true
+	case EffectRefusalReasonEffectUnavailableHere:
+		return true
+	case EffectRefusalReasonUnknownResolver:
 		return true
 	default:
 		return false
@@ -518,6 +791,60 @@ func (e JSONataPredicatePredicateType) Valid() bool {
 	}
 }
 
+// Defines values for LaunchEffectAgreementScope.
+const (
+	LaunchEffectAgreementScopeOrg  LaunchEffectAgreementScope = "org"
+	LaunchEffectAgreementScopeUser LaunchEffectAgreementScope = "user"
+)
+
+// Valid indicates whether the value is a known member of the LaunchEffectAgreementScope enum.
+func (e LaunchEffectAgreementScope) Valid() bool {
+	switch e {
+	case LaunchEffectAgreementScopeOrg:
+		return true
+	case LaunchEffectAgreementScopeUser:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LaunchEffectSourceKind.
+const (
+	LaunchEffectSourceKindAgent          LaunchEffectSourceKind = "agent"
+	LaunchEffectSourceKindImplementation LaunchEffectSourceKind = "implementation"
+)
+
+// Valid indicates whether the value is a known member of the LaunchEffectSourceKind enum.
+func (e LaunchEffectSourceKind) Valid() bool {
+	switch e {
+	case LaunchEffectSourceKindAgent:
+		return true
+	case LaunchEffectSourceKindImplementation:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LaunchEffectWhere.
+const (
+	LaunchEffectWhereDesktop LaunchEffectWhere = "desktop"
+	LaunchEffectWhereHosted  LaunchEffectWhere = "hosted"
+)
+
+// Valid indicates whether the value is a known member of the LaunchEffectWhere enum.
+func (e LaunchEffectWhere) Valid() bool {
+	switch e {
+	case LaunchEffectWhereDesktop:
+		return true
+	case LaunchEffectWhereHosted:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for LaunchPreflightResponseStatus.
 const (
 	LaunchPreflightResponseStatusBlocked LaunchPreflightResponseStatus = "blocked"
@@ -530,6 +857,27 @@ func (e LaunchPreflightResponseStatus) Valid() bool {
 	case LaunchPreflightResponseStatusBlocked:
 		return true
 	case LaunchPreflightResponseStatusReady:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LaunchPreparationResponseKind.
+const (
+	Install LaunchPreparationResponseKind = "install"
+	Launch  LaunchPreparationResponseKind = "launch"
+	Update  LaunchPreparationResponseKind = "update"
+)
+
+// Valid indicates whether the value is a known member of the LaunchPreparationResponseKind enum.
+func (e LaunchPreparationResponseKind) Valid() bool {
+	switch e {
+	case Install:
+		return true
+	case Launch:
+		return true
+	case Update:
 		return true
 	default:
 		return false
@@ -587,6 +935,7 @@ func (e LaunchPreparationResponseStatus) Valid() bool {
 // Defines values for LaunchRequirementKind.
 const (
 	LaunchRequirementKindDependency LaunchRequirementKind = "dependency"
+	LaunchRequirementKindEffect     LaunchRequirementKind = "effect"
 	LaunchRequirementKindOauth      LaunchRequirementKind = "oauth"
 	LaunchRequirementKindSecret     LaunchRequirementKind = "secret"
 )
@@ -595,6 +944,8 @@ const (
 func (e LaunchRequirementKind) Valid() bool {
 	switch e {
 	case LaunchRequirementKindDependency:
+		return true
+	case LaunchRequirementKindEffect:
 		return true
 	case LaunchRequirementKindOauth:
 		return true
@@ -605,27 +956,57 @@ func (e LaunchRequirementKind) Valid() bool {
 	}
 }
 
+// Defines values for LaunchRequirementReason.
+const (
+	LaunchRequirementReasonEffectCheckFailed     LaunchRequirementReason = "effect_check_failed"
+	LaunchRequirementReasonEffectNotAgreed       LaunchRequirementReason = "effect_not_agreed"
+	LaunchRequirementReasonEffectUnavailableHere LaunchRequirementReason = "effect_unavailable_here"
+	LaunchRequirementReasonUnknownResolver       LaunchRequirementReason = "unknown_resolver"
+)
+
+// Valid indicates whether the value is a known member of the LaunchRequirementReason enum.
+func (e LaunchRequirementReason) Valid() bool {
+	switch e {
+	case LaunchRequirementReasonEffectCheckFailed:
+		return true
+	case LaunchRequirementReasonEffectNotAgreed:
+		return true
+	case LaunchRequirementReasonEffectUnavailableHere:
+		return true
+	case LaunchRequirementReasonUnknownResolver:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for LaunchRequirementStatus.
 const (
-	Configured          LaunchRequirementStatus = "configured"
-	Expired             LaunchRequirementStatus = "expired"
-	InsufficientScope   LaunchRequirementStatus = "insufficient_scope"
-	Missing             LaunchRequirementStatus = "missing"
-	ProviderUnavailable LaunchRequirementStatus = "provider_unavailable"
+	LaunchRequirementStatusCheckFailed         LaunchRequirementStatus = "check_failed"
+	LaunchRequirementStatusConfigured          LaunchRequirementStatus = "configured"
+	LaunchRequirementStatusExpired             LaunchRequirementStatus = "expired"
+	LaunchRequirementStatusInsufficientScope   LaunchRequirementStatus = "insufficient_scope"
+	LaunchRequirementStatusMissing             LaunchRequirementStatus = "missing"
+	LaunchRequirementStatusProviderUnavailable LaunchRequirementStatus = "provider_unavailable"
+	LaunchRequirementStatusUnavailable         LaunchRequirementStatus = "unavailable"
 )
 
 // Valid indicates whether the value is a known member of the LaunchRequirementStatus enum.
 func (e LaunchRequirementStatus) Valid() bool {
 	switch e {
-	case Configured:
+	case LaunchRequirementStatusCheckFailed:
 		return true
-	case Expired:
+	case LaunchRequirementStatusConfigured:
 		return true
-	case InsufficientScope:
+	case LaunchRequirementStatusExpired:
 		return true
-	case Missing:
+	case LaunchRequirementStatusInsufficientScope:
 		return true
-	case ProviderUnavailable:
+	case LaunchRequirementStatusMissing:
+		return true
+	case LaunchRequirementStatusProviderUnavailable:
+		return true
+	case LaunchRequirementStatusUnavailable:
 		return true
 	default:
 		return false
@@ -674,6 +1055,51 @@ func (e LaunchSectionKind) Valid() bool {
 	}
 }
 
+// Defines values for NeedResolutionLevel.
+const (
+	NeedResolutionLevelApp    NeedResolutionLevel = "app"
+	NeedResolutionLevelOrg    NeedResolutionLevel = "org"
+	NeedResolutionLevelSystem NeedResolutionLevel = "system"
+)
+
+// Valid indicates whether the value is a known member of the NeedResolutionLevel enum.
+func (e NeedResolutionLevel) Valid() bool {
+	switch e {
+	case NeedResolutionLevelApp:
+		return true
+	case NeedResolutionLevelOrg:
+		return true
+	case NeedResolutionLevelSystem:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for NeedResolutionMatch.
+const (
+	NeedResolutionMatchAgent  NeedResolutionMatch = "agent"
+	NeedResolutionMatchKey    NeedResolutionMatch = "key"
+	NeedResolutionMatchSystem NeedResolutionMatch = "system"
+	NeedResolutionMatchType   NeedResolutionMatch = "type"
+)
+
+// Valid indicates whether the value is a known member of the NeedResolutionMatch enum.
+func (e NeedResolutionMatch) Valid() bool {
+	switch e {
+	case NeedResolutionMatchAgent:
+		return true
+	case NeedResolutionMatchKey:
+		return true
+	case NeedResolutionMatchSystem:
+		return true
+	case NeedResolutionMatchType:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for PayloadTransformerStyle.
 const (
 	PayloadTransformerStyleContentBasedRouter PayloadTransformerStyle = "content_based_router"
@@ -686,6 +1112,63 @@ func (e PayloadTransformerStyle) Valid() bool {
 	case PayloadTransformerStyleContentBasedRouter:
 		return true
 	case PayloadTransformerStyleSimple:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for PersonalDependencyDefaultMatch.
+const (
+	PersonalDependencyDefaultMatchAgent PersonalDependencyDefaultMatch = "agent"
+	PersonalDependencyDefaultMatchKey   PersonalDependencyDefaultMatch = "key"
+	PersonalDependencyDefaultMatchType  PersonalDependencyDefaultMatch = "type"
+)
+
+// Valid indicates whether the value is a known member of the PersonalDependencyDefaultMatch enum.
+func (e PersonalDependencyDefaultMatch) Valid() bool {
+	switch e {
+	case PersonalDependencyDefaultMatchAgent:
+		return true
+	case PersonalDependencyDefaultMatchKey:
+		return true
+	case PersonalDependencyDefaultMatchType:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for PersonalDependencyDefaultRequestMatch.
+const (
+	PersonalDependencyDefaultRequestMatchAgent PersonalDependencyDefaultRequestMatch = "agent"
+	PersonalDependencyDefaultRequestMatchKey   PersonalDependencyDefaultRequestMatch = "key"
+	PersonalDependencyDefaultRequestMatchType  PersonalDependencyDefaultRequestMatch = "type"
+)
+
+// Valid indicates whether the value is a known member of the PersonalDependencyDefaultRequestMatch enum.
+func (e PersonalDependencyDefaultRequestMatch) Valid() bool {
+	switch e {
+	case PersonalDependencyDefaultRequestMatchAgent:
+		return true
+	case PersonalDependencyDefaultRequestMatchKey:
+		return true
+	case PersonalDependencyDefaultRequestMatchType:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for Presentation.
+const (
+	Step Presentation = "step"
+)
+
+// Valid indicates whether the value is a known member of the Presentation enum.
+func (e Presentation) Valid() bool {
+	switch e {
+	case Step:
 		return true
 	default:
 		return false
@@ -785,6 +1268,24 @@ func (e StateUpdateFormat) Valid() bool {
 	}
 }
 
+// Defines values for SystemDependencyDefaultSource.
+const (
+	SystemDependencyDefaultSourceConfig         SystemDependencyDefaultSource = "config"
+	SystemDependencyDefaultSourceImplementation SystemDependencyDefaultSource = "implementation"
+)
+
+// Valid indicates whether the value is a known member of the SystemDependencyDefaultSource enum.
+func (e SystemDependencyDefaultSource) Valid() bool {
+	switch e {
+	case SystemDependencyDefaultSourceConfig:
+		return true
+	case SystemDependencyDefaultSourceImplementation:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for TypeEqualsPredicatePredicateType.
 const (
 	TypeEquals TypeEqualsPredicatePredicateType = "type_equals"
@@ -794,6 +1295,45 @@ const (
 func (e TypeEqualsPredicatePredicateType) Valid() bool {
 	switch e {
 	case TypeEquals:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ListEffectAgreementsParamsSourceKind.
+const (
+	ListEffectAgreementsParamsSourceKindAgent          ListEffectAgreementsParamsSourceKind = "agent"
+	ListEffectAgreementsParamsSourceKindImplementation ListEffectAgreementsParamsSourceKind = "implementation"
+)
+
+// Valid indicates whether the value is a known member of the ListEffectAgreementsParamsSourceKind enum.
+func (e ListEffectAgreementsParamsSourceKind) Valid() bool {
+	switch e {
+	case ListEffectAgreementsParamsSourceKindAgent:
+		return true
+	case ListEffectAgreementsParamsSourceKindImplementation:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for DeleteDependencyBindingParamsMatch.
+const (
+	DeleteDependencyBindingParamsMatchAgent DeleteDependencyBindingParamsMatch = "agent"
+	DeleteDependencyBindingParamsMatchKey   DeleteDependencyBindingParamsMatch = "key"
+	DeleteDependencyBindingParamsMatchType  DeleteDependencyBindingParamsMatch = "type"
+)
+
+// Valid indicates whether the value is a known member of the DeleteDependencyBindingParamsMatch enum.
+func (e DeleteDependencyBindingParamsMatch) Valid() bool {
+	switch e {
+	case DeleteDependencyBindingParamsMatchAgent:
+		return true
+	case DeleteDependencyBindingParamsMatchKey:
+		return true
+	case DeleteDependencyBindingParamsMatchType:
 		return true
 	default:
 		return false
@@ -931,6 +1471,32 @@ type AgentLaunchFailure struct {
 
 // AgentLaunchFailureLifecycle defines model for AgentLaunchFailure.Lifecycle.
 type AgentLaunchFailureLifecycle string
+
+// AgentLogLine One line of an agent's log: its output, or the node's own line about its launch.
+type AgentLogLine struct {
+	At time.Time `json:"at"`
+
+	// NodeId The node that ran the attempt the line is from
+	NodeId *string `json:"node_id,omitempty"`
+
+	// Source agent_stdout, agent_stderr, or forge for the node's own line
+	Source string `json:"source"`
+	Text   string `json:"text"`
+}
+
+// AgentLogResponse An agent's recent lines, oldest first, read from the shared log store the nodes that ran its launch write, scrubbed of secrets on the node.
+type AgentLogResponse struct {
+	// Dropped Older lines not returned, of the newest segments read; older segments aren't counted
+	Dropped  *int           `json:"dropped,omitempty"`
+	LaunchId *string        `json:"launch_id,omitempty"`
+	Lines    []AgentLogLine `json:"lines"`
+
+	// Reason Why there are no lines, when there are none: no_launch, the agent has no launch in the log store; not_retained, the launch is past the store's 7-day retention; not_supported, the node running the launch writes no log store; store_mismatch, it writes another store than this server reads. node_gone is no longer sent.
+	Reason *AgentLogResponseReason `json:"reason,omitempty"`
+}
+
+// AgentLogResponseReason Why there are no lines, when there are none: no_launch, the agent has no launch in the log store; not_retained, the launch is past the store's 7-day retention; not_supported, the node running the launch writes no log store; store_mismatch, it writes another store than this server reads. node_gone is no longer sent.
+type AgentLogResponseReason string
 
 // AgentNameWithIcon defines model for AgentNameWithIcon.
 type AgentNameWithIcon struct {
@@ -1089,6 +1655,31 @@ type AppAgentChanges struct {
 	Removed []string         `json:"removed"`
 }
 
+// AppAgentEffect One effect of an app's agents, as the install and update review shows it.
+type AppAgentEffect struct {
+	AgentNames []string `json:"agent_names"`
+
+	// Agreed An agreement covers the reviewer already.
+	Agreed            bool                     `json:"agreed"`
+	ClassName         string                   `json:"class_name"`
+	DeclarationSha256 string                   `json:"declaration_sha256"`
+	Id                string                   `json:"id"`
+	SourceId          string                   `json:"source_id"`
+	SourceKind        AppAgentEffectSourceKind `json:"source_kind"`
+	Summary           string                   `json:"summary"`
+
+	// Unavailable A desktop-only effect on hosted Forge: no agreement allows it.
+	Unavailable *bool                   `json:"unavailable,omitempty"`
+	When        *map[string]interface{} `json:"when,omitempty"`
+	Where       *AppAgentEffectWhere    `json:"where,omitempty"`
+}
+
+// AppAgentEffectSourceKind defines model for AppAgentEffect.SourceKind.
+type AppAgentEffectSourceKind string
+
+// AppAgentEffectWhere defines model for AppAgentEffect.Where.
+type AppAgentEffectWhere string
+
 // AppAgentInfo defines model for AppAgentInfo.
 type AppAgentInfo struct {
 	// Args Arguments a binary agent runs with.
@@ -1139,19 +1730,25 @@ type AppFilesystemPermission struct {
 
 // AppGuildUpgrade An update's status.
 type AppGuildUpgrade struct {
-	AppId       string                `json:"app_id"`
-	Apply       AppGuildUpgradeApply  `json:"apply"`
-	CreatedAt   time.Time             `json:"created_at"`
-	CreatedBy   string                `json:"created_by"`
-	FinishedAt  *time.Time            `json:"finished_at,omitempty"`
-	FromVersion string                `json:"from_version"`
-	GuildId     string                `json:"guild_id"`
-	Id          string                `json:"id"`
-	Problem     *string               `json:"problem,omitempty"`
-	Status      AppGuildUpgradeStatus `json:"status"`
-	Step        *string               `json:"step,omitempty"`
-	ToVersion   string                `json:"to_version"`
-	UpdatedAt   time.Time             `json:"updated_at"`
+	AppId       string               `json:"app_id"`
+	Apply       AppGuildUpgradeApply `json:"apply"`
+	CreatedAt   time.Time            `json:"created_at"`
+	CreatedBy   string               `json:"created_by"`
+	FinishedAt  *time.Time           `json:"finished_at,omitempty"`
+	FromVersion string               `json:"from_version"`
+	GuildId     string               `json:"guild_id"`
+	Id          string               `json:"id"`
+
+	// Preparation The final snapshot of the update's preparation run, kept on the update when the run failed with units: its status, error and failed units, with node ids as stored. Absent for every other update, including a cancelled one and one that failed before or without a run's units. The chat's last_upgrade and the list of updates send it without the units' lines; GET /api/guilds/{guild_id}/upgrades/{upgrade_id} sends the lines too. It lasts as long as the update.
+	Preparation *LaunchPreparationResponse `json:"preparation,omitempty"`
+
+	// PreparationId The update's preparation run, once it has started: poll GET /catalog/launch-preparations/{preparation_id} for its units and failures
+	PreparationId *string               `json:"preparation_id,omitempty"`
+	Problem       *string               `json:"problem,omitempty"`
+	Status        AppGuildUpgradeStatus `json:"status"`
+	Step          *string               `json:"step,omitempty"`
+	ToVersion     string                `json:"to_version"`
+	UpdatedAt     time.Time             `json:"updated_at"`
 }
 
 // AppGuildUpgradeApply defines model for AppGuildUpgrade.Apply.
@@ -1162,11 +1759,17 @@ type AppGuildUpgradeStatus string
 
 // AppInspectResponse defines model for AppInspectResponse.
 type AppInspectResponse struct {
-	Agents           []AppAgentInfo   `json:"agents"`
-	AlreadyInstalled bool             `json:"already_installed"`
-	Conflicts        []AppConflict    `json:"conflicts"`
-	Engines          []AppEngineCheck `json:"engines"`
-	Errors           []string         `json:"errors"`
+	Agents           []AppAgentInfo `json:"agents"`
+	AlreadyInstalled bool           `json:"already_installed"`
+	Conflicts        []AppConflict  `json:"conflicts"`
+
+	// EffectAgreementScope The scope installing records the agreements in: org for an organization admin, user for anyone else.
+	EffectAgreementScope *AppInspectResponseEffectAgreementScope `json:"effect_agreement_scope,omitempty"`
+
+	// Effects What the app's agents do outside the chat window on this server, each marked agreed when an agreement covers the reviewer. Installing records the rest.
+	Effects *[]AppAgentEffect `json:"effects,omitempty"`
+	Engines []AppEngineCheck  `json:"engines"`
+	Errors  []string          `json:"errors"`
 
 	// Icon The app icon as a data URI.
 	Icon                 *string `json:"icon,omitempty"`
@@ -1191,6 +1794,9 @@ type AppInspectResponse struct {
 	Vulnerabilities *AppVulnerabilities `json:"vulnerabilities,omitempty"`
 	Warnings        []string            `json:"warnings"`
 }
+
+// AppInspectResponseEffectAgreementScope The scope installing records the agreements in: org for an organization admin, user for anyone else.
+type AppInspectResponseEffectAgreementScope string
 
 // AppInspectResponseTrustMode The app trust policy the server applied.
 type AppInspectResponseTrustMode string
@@ -1284,6 +1890,13 @@ type AppNeed struct {
 	Type string `json:"type"`
 }
 
+// AppNeedsResolution defines model for AppNeedsResolution.
+type AppNeedsResolution struct {
+	AppId   string           `json:"app_id"`
+	Needs   []NeedResolution `json:"needs"`
+	Version string           `json:"version"`
+}
+
 // AppPackageChange defines model for AppPackageChange.
 type AppPackageChange struct {
 	From string `json:"from"`
@@ -1313,6 +1926,12 @@ type AppPackageUpload struct {
 type AppPackageVersion struct {
 	Name    string `json:"name"`
 	Version string `json:"version"`
+}
+
+// AppPreparationRequest Who an install run prepares for, as the install endpoints' user_id and organization_id. Both may name only the caller (403 otherwise): in local identity mode the local user and organization, else the user and organization the front end vouches for (X-Forge-Effective-User, X-Forge-Effective-Org). Omitted, they are the caller's.
+type AppPreparationRequest struct {
+	OrganizationId *string `json:"organization_id,omitempty"`
+	UserId         *string `json:"user_id,omitempty"`
 }
 
 // AppSignatureCheck defines model for AppSignatureCheck.
@@ -1564,11 +2183,14 @@ type AppUpgradeInfo struct {
 	AccessToApprove []string `json:"access_to_approve"`
 
 	// Agents Blueprint agents compared by name.
-	Agents            AppAgentChanges `json:"agents"`
-	FromVersion       string          `json:"from_version"`
-	GuildCount        int             `json:"guild_count"`
-	ReleaseNotes      *string         `json:"release_notes,omitempty"`
-	RequirementsAdded []string        `json:"requirements_added"`
+	Agents AppAgentChanges `json:"agents"`
+
+	// EffectsToAgree The agents' effects of this version no agreement covers yet for the reviewer. Updating agrees to them.
+	EffectsToAgree    *[]AppAgentEffect `json:"effects_to_agree,omitempty"`
+	FromVersion       string            `json:"from_version"`
+	GuildCount        int               `json:"guild_count"`
+	ReleaseNotes      *string           `json:"release_notes,omitempty"`
+	RequirementsAdded []string          `json:"requirements_added"`
 
 	// Software The packages the two versions' SBOMs list.
 	Software AppSoftwareChanges `json:"software"`
@@ -1630,6 +2252,8 @@ type BaseAgentProps = map[string]interface{}
 
 // BasicGuildInfo defines model for BasicGuildInfo.
 type BasicGuildInfo struct {
+	// AppId The id of the app the guild was launched from, if any.
+	AppId       *string `json:"app_id,omitempty"`
 	BlueprintId *string `json:"blueprint_id,omitempty"`
 	CreatedBy   string  `json:"created_by"`
 	Icon        *string `json:"icon,omitempty"`
@@ -1641,7 +2265,10 @@ type BasicGuildInfo struct {
 	// LastError Why the guild's manager could not start; null unless the guild is in error.
 	LastError *AgentLaunchFailure `json:"last_error,omitempty"`
 	Name      string              `json:"name"`
-	Status    string              `json:"status"`
+
+	// Service The guild was launched as a service.
+	Service *bool  `json:"service,omitempty"`
+	Status  string `json:"status"`
 
 	// UserAgentStatus The status of the caller's own user proxy agent in the guild (listing a user's guilds only); null when it has none.
 	UserAgentStatus *string `json:"user_agent_status,omitempty"`
@@ -1685,7 +2312,12 @@ type BlueprintCreate struct {
 
 // BlueprintDetailsResponse defines model for BlueprintDetailsResponse.
 type BlueprintDetailsResponse struct {
-	AuthorId     string            `json:"author_id"`
+	// AppId The installed app the blueprint came from.
+	AppId    *string `json:"app_id,omitempty"`
+	AuthorId string  `json:"author_id"`
+
+	// CanServe The blueprint can be launched as a service: it has a gateway that takes requests from other guilds.
+	CanServe     *bool             `json:"can_serve,omitempty"`
 	CategoryId   *string           `json:"category_id"`
 	CategoryName *string           `json:"category_name"`
 	Commands     []string          `json:"commands"`
@@ -1861,6 +2493,18 @@ type CredentialNeed struct {
 // CredentialNeedKind defines model for CredentialNeed.Kind.
 type CredentialNeedKind string
 
+// CredentialSlot defines model for CredentialSlot.
+type CredentialSlot struct {
+	Env   string `json:"env"`
+	Label string `json:"label"`
+}
+
+// DeleteDependencyProfileResponse defines model for DeleteDependencyProfileResponse.
+type DeleteDependencyProfileResponse struct {
+	// PersonalDefaultsRemoved How many people's own defaults named the profile and were removed with it.
+	PersonalDefaultsRemoved int `json:"personal_defaults_removed"`
+}
+
 // DependencyAvailability defines model for DependencyAvailability.
 type DependencyAvailability struct {
 	Reasons []string                     `json:"reasons"`
@@ -1872,28 +2516,82 @@ type DependencyAvailabilityStatus string
 
 // DependencyBinding defines model for DependencyBinding.
 type DependencyBinding struct {
-	AppId        *string                `json:"app_id,omitempty"`
-	Key          string                 `json:"key"`
-	Level        DependencyBindingLevel `json:"level"`
-	ProfileId    string                 `json:"profile_id"`
-	ProvidedType *string                `json:"provided_type,omitempty"`
-	UpdatedAt    time.Time              `json:"updated_at"`
+	// AgentId The app's agent an agent default is for, by its blueprint id.
+	AgentId *string `json:"agent_id,omitempty"`
+	AppId   *string `json:"app_id,omitempty"`
+
+	// Key The need key; empty for a type default.
+	Key          string                  `json:"key"`
+	Level        DependencyBindingLevel  `json:"level"`
+	Match        *DependencyBindingMatch `json:"match,omitempty"`
+	ProfileId    string                  `json:"profile_id"`
+	ProvidedType *string                 `json:"provided_type,omitempty"`
+	UpdatedAt    time.Time               `json:"updated_at"`
 }
 
 // DependencyBindingLevel defines model for DependencyBinding.Level.
 type DependencyBindingLevel string
 
+// DependencyBindingMatch defines model for DependencyBinding.Match.
+type DependencyBindingMatch string
+
 // DependencyBindingRequest defines model for DependencyBindingRequest.
 type DependencyBindingRequest struct {
-	AppId        *string                       `json:"app_id,omitempty"`
-	Key          string                        `json:"key"`
-	Level        DependencyBindingRequestLevel `json:"level"`
-	ProfileId    string                        `json:"profile_id"`
-	ProvidedType *string                       `json:"provided_type,omitempty"`
+	// AgentId The app's agent an agent default is for, by its blueprint id.
+	AgentId *string `json:"agent_id,omitempty"`
+	AppId   *string `json:"app_id,omitempty"`
+
+	// Key The need key; empty for a type default.
+	Key   *string                       `json:"key,omitempty"`
+	Level DependencyBindingRequestLevel `json:"level"`
+
+	// Match key (the default): a key default, for needs of this key. type: a type default, naming no key, for every need of provided_type. agent: an agent default, for one agent's need of an app, naming agent_id, key and provided_type (level app).
+	Match        *DependencyBindingRequestMatch `json:"match,omitempty"`
+	ProfileId    string                         `json:"profile_id"`
+	ProvidedType *string                        `json:"provided_type,omitempty"`
 }
 
 // DependencyBindingRequestLevel defines model for DependencyBindingRequest.Level.
 type DependencyBindingRequestLevel string
+
+// DependencyBindingRequestMatch key (the default): a key default, for needs of this key. type: a type default, naming no key, for every need of provided_type. agent: an agent default, for one agent's need of an app, naming agent_id, key and provided_type (level app).
+type DependencyBindingRequestMatch string
+
+// DependencyChoice defines model for DependencyChoice.
+type DependencyChoice struct {
+	DisplayName      string               `json:"display_name"`
+	ImplementationId string               `json:"implementation_id"`
+	Kind             DependencyChoiceKind `json:"kind"`
+	Preferred        *bool                `json:"preferred,omitempty"`
+
+	// Preset The preset's profile id.
+	Preset    *string `json:"preset,omitempty"`
+	ProfileId *string `json:"profile_id,omitempty"`
+
+	// Ready A profile whose credentials are all configured.
+	Ready *bool `json:"ready,omitempty"`
+
+	// Version The implementation version a preset or implementation is set up at: the newest stored.
+	Version *string `json:"version,omitempty"`
+}
+
+// DependencyChoiceKind defines model for DependencyChoice.Kind.
+type DependencyChoiceKind string
+
+// DependencyDefaults defines model for DependencyDefaults.
+type DependencyDefaults struct {
+	// Apps Each installed app version's needs, its resolvers' included, with what each resolves to when a launch chooses nothing.
+	Apps []AppNeedsResolution `json:"apps"`
+
+	// System The system defaults, by type.
+	System []SystemDependencyDefault `json:"system"`
+
+	// Unbound Needs of the organization's installed apps that nothing binds, each with its app, agents and reasons.
+	Unbound []string `json:"unbound"`
+
+	// UnusedAgentDefaults Agent defaults no installed app version uses, each with why.
+	UnusedAgentDefaults []UnusedAgentDefault `json:"unused_agent_defaults"`
+}
 
 // DependencyFitConflict defines model for DependencyFitConflict.
 type DependencyFitConflict struct {
@@ -1919,16 +2617,25 @@ type DependencyImplementation struct {
 	AddedAt time.Time `json:"added_at"`
 
 	// BuiltIn Shared by every organization; otherwise the requesting organization added it.
-	BuiltIn      bool                 `json:"built_in"`
-	Capabilities *[]string            `json:"capabilities,omitempty"`
-	ClassName    string               `json:"class_name"`
-	Description  *string              `json:"description,omitempty"`
-	DisplayName  string               `json:"display_name"`
-	Id           string               `json:"id"`
-	Needs        []ImplementationNeed `json:"needs"`
+	BuiltIn      bool      `json:"built_in"`
+	Capabilities *[]string `json:"capabilities,omitempty"`
+	ClassName    string    `json:"class_name"`
+
+	// CredentialSlots The variables the resolver reads a credential from. A profile's own keys and sign-ins may use only these; an implementation that declares none offers none.
+	CredentialSlots *[]CredentialSlot `json:"credential_slots,omitempty"`
+	Description     *string           `json:"description,omitempty"`
+	DisplayName     string            `json:"display_name"`
+
+	// Effects The implementation's effects as the launch evaluator reads them: its id's newest stored version's declaration, those whose where is this Forge's deployment (desktop or hosted) or absent, so every version of an id lists the same. Empty when it declares none here.
+	Effects []DependencyImplementationEffect `json:"effects"`
+	Id      string                           `json:"id"`
+	Needs   []ImplementationNeed             `json:"needs"`
 
 	// Package The resolver's Python package, pinned; empty for a platform resolver.
-	Package          *string                 `json:"package,omitempty"`
+	Package *string `json:"package,omitempty"`
+
+	// PerKey The objects the resolver makes keep their storage by dependency key: a type or system default serves one key of an agent.
+	PerKey           *bool                   `json:"per_key,omitempty"`
 	Presets          []DependencyPreset      `json:"presets"`
 	PropertiesSchema *map[string]interface{} `json:"properties_schema,omitempty"`
 	ProvidedType     string                  `json:"provided_type"`
@@ -1944,6 +2651,27 @@ type DependencyImplementation struct {
 	Source  string `json:"source"`
 	Version string `json:"version"`
 }
+
+// DependencyImplementationEffect One effect a dependency implementation declares for this deployment, with the hash an agreement to it names.
+type DependencyImplementationEffect struct {
+	// DeclarationSha256 The SHA-256 of the declaration's id, where and summary: what an agreement covers (an effect agreement's declaration_sha256).
+	DeclarationSha256 string `json:"declaration_sha256"`
+
+	// Id The effect's kind: opens-window or browser-profile.
+	Id string `json:"id"`
+
+	// Summary The declaration's text.
+	Summary string `json:"summary"`
+
+	// When The property values that switch the effect on; absent for always.
+	When *map[string]interface{} `json:"when,omitempty"`
+
+	// Where Where the declaration applies; absent for both.
+	Where *DependencyImplementationEffectWhere `json:"where,omitempty"`
+}
+
+// DependencyImplementationEffectWhere Where the declaration applies; absent for both.
+type DependencyImplementationEffectWhere string
 
 // DependencyPreset defines model for DependencyPreset.
 type DependencyPreset struct {
@@ -1961,13 +2689,14 @@ type DependencyPreset struct {
 
 // DependencyProfile defines model for DependencyProfile.
 type DependencyProfile struct {
-	Aliases               []string `json:"aliases"`
-	Capabilities          []string `json:"capabilities"`
-	Description           *string  `json:"description,omitempty"`
-	DisplayName           string   `json:"display_name"`
-	Id                    string   `json:"id"`
-	ImplementationId      string   `json:"implementation_id"`
-	ImplementationVersion string   `json:"implementation_version"`
+	Aliases               []string                `json:"aliases"`
+	Capabilities          []string                `json:"capabilities"`
+	Description           *string                 `json:"description,omitempty"`
+	DisplayName           string                  `json:"display_name"`
+	Id                    string                  `json:"id"`
+	ImplementationId      string                  `json:"implementation_id"`
+	ImplementationVersion string                  `json:"implementation_version"`
+	OwnRequirements       *map[string]interface{} `json:"own_requirements,omitempty"`
 
 	// Problem Why the profile can't be used, when it can't.
 	Problem      *string                `json:"problem,omitempty"`
@@ -1995,12 +2724,13 @@ type DependencyProfileListItem struct {
 	Capabilities []string `json:"capabilities"`
 
 	// ChatCount Chats whose agents were launched with the profile or whose configuration offers it.
-	ChatCount             int     `json:"chat_count"`
-	Description           *string `json:"description,omitempty"`
-	DisplayName           string  `json:"display_name"`
-	Id                    string  `json:"id"`
-	ImplementationId      string  `json:"implementation_id"`
-	ImplementationVersion string  `json:"implementation_version"`
+	ChatCount             int                     `json:"chat_count"`
+	Description           *string                 `json:"description,omitempty"`
+	DisplayName           string                  `json:"display_name"`
+	Id                    string                  `json:"id"`
+	ImplementationId      string                  `json:"implementation_id"`
+	ImplementationVersion string                  `json:"implementation_version"`
+	OwnRequirements       *map[string]interface{} `json:"own_requirements,omitempty"`
 
 	// Problem Why the profile can't be used, when it can't.
 	Problem      *string                `json:"problem,omitempty"`
@@ -2025,6 +2755,73 @@ type DependencySpec struct {
 	ClassName  string                `json:"class_name"`
 	Properties *map[string]JsonValue `json:"properties,omitempty"`
 }
+
+// EffectAgreement An agreement to an effect, active until withdrawn.
+type EffectAgreement struct {
+	AgreedAt          time.Time                 `json:"agreed_at"`
+	AgreedBy          string                    `json:"agreed_by"`
+	DeclarationSha256 string                    `json:"declaration_sha256"`
+	EffectId          string                    `json:"effect_id"`
+	Id                string                    `json:"id"`
+	OrgId             string                    `json:"org_id"`
+	Scope             EffectAgreementScope      `json:"scope"`
+	SourceId          string                    `json:"source_id"`
+	SourceKind        EffectAgreementSourceKind `json:"source_kind"`
+
+	// UserId The user it covers, for scope user; empty for scope org.
+	UserId      string     `json:"user_id"`
+	WithdrawnAt *time.Time `json:"withdrawn_at,omitempty"`
+	WithdrawnBy *string    `json:"withdrawn_by,omitempty"`
+}
+
+// EffectAgreementScope defines model for EffectAgreement.Scope.
+type EffectAgreementScope string
+
+// EffectAgreementSourceKind defines model for EffectAgreement.SourceKind.
+type EffectAgreementSourceKind string
+
+// EffectAgreementRequest An agreement to one effect of one source, as an effect requirement's allow_effect action sends it.
+type EffectAgreementRequest struct {
+	DeclarationSha256 string                         `json:"declaration_sha256"`
+	EffectId          EffectAgreementRequestEffectId `json:"effect_id"`
+
+	// OrgId The caller's organization, for older clients; another is refused with 403.
+	OrgId *string `json:"org_id,omitempty"`
+
+	// Scope user covers the caller's own guilds; org, which needs an organization admin, every guild of the organization.
+	Scope      EffectAgreementRequestScope      `json:"scope"`
+	SourceId   string                           `json:"source_id"`
+	SourceKind EffectAgreementRequestSourceKind `json:"source_kind"`
+}
+
+// EffectAgreementRequestEffectId defines model for EffectAgreementRequest.EffectId.
+type EffectAgreementRequestEffectId string
+
+// EffectAgreementRequestScope user covers the caller's own guilds; org, which needs an organization admin, every guild of the organization.
+type EffectAgreementRequestScope string
+
+// EffectAgreementRequestSourceKind defines model for EffectAgreementRequest.SourceKind.
+type EffectAgreementRequestSourceKind string
+
+// EffectAgreementsResponse A source's active agreements: the organization's, the caller's own, and whether the caller may give or withdraw the organization's.
+type EffectAgreementsResponse struct {
+	// CanManage Whether the caller holds org.effects.manage. Read GET /api/me/permissions instead; kept for one release.
+	// Deprecated: this property has been marked as deprecated upstream, but no `x-deprecated-reason` was set
+	CanManage    bool              `json:"can_manage"`
+	Organization []EffectAgreement `json:"organization"`
+	Own          []EffectAgreement `json:"own"`
+}
+
+// EffectRefusal A launch refused for its agents' effects: those not agreed (effect_not_agreed, effect_unavailable_here, unknown_resolver), or a check that couldn't run (effect_check_failed).
+type EffectRefusal struct {
+	// Detail Names each effect and its source.
+	Detail       string              `json:"detail"`
+	Reason       EffectRefusalReason `json:"reason"`
+	Requirements []LaunchRequirement `json:"requirements"`
+}
+
+// EffectRefusalReason defines model for EffectRefusal.Reason.
+type EffectRefusalReason string
 
 // ForwardHeader Represents the header for a forwarded message.
 //
@@ -2073,7 +2870,8 @@ type GuildApp struct {
 	AppId       string  `json:"app_id"`
 	BlueprintId *string `json:"blueprint_id,omitempty"`
 
-	// CanUpdate Whether the caller may update it (the chat's creator).
+	// CanUpdate Whether the caller holds guild.update. Read the guild's permissions instead; kept for one release.
+	// Deprecated: this property has been marked as deprecated upstream, but no `x-deprecated-reason` was set
 	CanUpdate            bool `json:"can_update"`
 	FixesVulnerabilities bool `json:"fixes_vulnerabilities"`
 
@@ -2150,9 +2948,12 @@ type GuildSpecResponse struct {
 	Id            *string                    `json:"id,omitempty"`
 
 	// LastError Why the guild's manager could not start; null unless the guild is in error.
-	LastError  *AgentLaunchFailure     `json:"last_error,omitempty"`
-	Name       string                  `json:"name"`
-	Properties *map[string]interface{} `json:"properties,omitempty"`
+	LastError *AgentLaunchFailure `json:"last_error,omitempty"`
+	Name      string              `json:"name"`
+
+	// Permissions The guild permissions the caller holds that this Forge accepts now: guild.open, guild.files.write, guild.boards.write, guild.relaunch, guild.retry, guild.stop, guild.agents.manage, guild.update, guild.members.manage, guild.delete. Ignore a name you don't know. Absent from a Forge without the permissions_v1 capability.
+	Permissions *[]string               `json:"permissions,omitempty"`
+	Properties  *map[string]interface{} `json:"properties,omitempty"`
 
 	// Routes Represents a routing slip for a message.
 	//
@@ -2266,6 +3067,13 @@ type JSONataPredicatePredicateType string
 // JsonValue defines model for JsonValue.
 type JsonValue = interface{}
 
+// LaunchDependencyChoice A profile chosen for one launch, for every need of a key and type.
+type LaunchDependencyChoice struct {
+	Key          string `json:"key"`
+	ProfileId    string `json:"profile_id"`
+	ProvidedType string `json:"provided_type"`
+}
+
 // LaunchDependencyNeed defines model for LaunchDependencyNeed.
 type LaunchDependencyNeed struct {
 	AgentIds   []string `json:"agent_ids"`
@@ -2273,10 +3081,16 @@ type LaunchDependencyNeed struct {
 	AppId      *string  `json:"app_id,omitempty"`
 
 	// Capabilities What the bound profile must be able to do; a profile lacking one doesn't satisfy the need.
-	Capabilities            *[]string `json:"capabilities,omitempty"`
-	Key                     string    `json:"key"`
-	PreferredImplementation *string   `json:"preferred_implementation,omitempty"`
-	ProvidedType            *string   `json:"provided_type,omitempty"`
+	Capabilities *[]string `json:"capabilities,omitempty"`
+
+	// Choices What the need can be bound to, in the order to offer them: the app's preferred implementation, the organization's profiles that are ready, those missing credentials, then presets and implementations not set up yet, each by name. Implementations an app store offers aren't among them.
+	Choices *[]DependencyChoice `json:"choices,omitempty"`
+	Key     string              `json:"key"`
+
+	// NoFittingVersion Present when the need is unbound because its profile has no stored version that fits the agent's lock.
+	NoFittingVersion        *LaunchNoFittingVersion `json:"no_fitting_version,omitempty"`
+	PreferredImplementation *string                 `json:"preferred_implementation,omitempty"`
+	ProvidedType            *string                 `json:"provided_type,omitempty"`
 
 	// Reasons Why bindings that exist for the key don't satisfy it.
 	Reasons *[]string `json:"reasons,omitempty"`
@@ -2292,13 +3106,75 @@ type LaunchDependencyNeed struct {
 	ViaNames *[]string `json:"via_names,omitempty"`
 }
 
+// LaunchEffect The effect of an effect requirement: what an agent or a dependency implementation does outside the chat window, who declares it and who uses it.
+type LaunchEffect struct {
+	AgentClass *string `json:"agent_class,omitempty"`
+
+	// AgreementId The agreement that covers it, on a configured row.
+	AgreementId    *string                     `json:"agreement_id,omitempty"`
+	AgreementScope *LaunchEffectAgreementScope `json:"agreement_scope,omitempty"`
+	AppId          *string                     `json:"app_id,omitempty"`
+
+	// DeclarationSha256 The SHA-256 of the declaration's id, where and summary: what an agreement covers.
+	DeclarationSha256 string `json:"declaration_sha256"`
+
+	// Guild A binding in the guild's dependency map, which every agent may use.
+	Guild bool `json:"guild"`
+
+	// Id The effect's kind: opens-window or browser-profile. Empty on an unknown_resolver row, whose source_id is the resolver class.
+	Id               string  `json:"id"`
+	ImplementationId *string `json:"implementation_id,omitempty"`
+
+	// ImplementationVersion The newest version, whose declaration is evaluated.
+	ImplementationVersion *string `json:"implementation_version,omitempty"`
+
+	// NeedKeys The dependency keys the profile is bound to: what Change profile rebinds.
+	NeedKeys *[]string `json:"need_keys,omitempty"`
+
+	// ProfileId The dependency profile that causes it, when one does.
+	ProfileId *string `json:"profile_id,omitempty"`
+
+	// ProvidedType The type those keys need.
+	ProvidedType *string `json:"provided_type,omitempty"`
+
+	// SourceId The implementation id, or <app id>:<class> (platform:<class> for a platform class) for an agent's class.
+	SourceId   string                 `json:"source_id"`
+	SourceKind LaunchEffectSourceKind `json:"source_kind"`
+
+	// SourceName The profile's or the agent's name, which the row names the cause by.
+	SourceName string `json:"source_name"`
+
+	// Summary The declaration's text, shown as the row's label.
+	Summary string `json:"summary"`
+
+	// When The property values that switch the effect on; absent for always.
+	When *map[string]interface{} `json:"when,omitempty"`
+
+	// Where Where the declaration applies; absent for both.
+	Where *LaunchEffectWhere `json:"where,omitempty"`
+}
+
+// LaunchEffectAgreementScope defines model for LaunchEffect.AgreementScope.
+type LaunchEffectAgreementScope string
+
+// LaunchEffectSourceKind defines model for LaunchEffect.SourceKind.
+type LaunchEffectSourceKind string
+
+// LaunchEffectWhere Where the declaration applies; absent for both.
+type LaunchEffectWhere string
+
 // LaunchGuildFromBlueprintRequest Request to launch a guild from a blueprint.
 type LaunchGuildFromBlueprintRequest struct {
+	// AsService Launch the app as a service: listed apart from chats, and usable by other apps' chats. Only for a blueprint that can serve.
+	AsService     *bool                   `json:"as_service,omitempty"`
 	Configuration *map[string]interface{} `json:"configuration,omitempty"`
-	Description   *string                 `json:"description,omitempty"`
-	Fingerprint   string                  `json:"fingerprint"`
-	GuildId       *string                 `json:"guild_id,omitempty"`
-	GuildName     string                  `json:"guild_name"`
+
+	// DependencyChoices The profiles chosen for this launch in its requirements step, as the preflight was sent them.
+	DependencyChoices *[]LaunchDependencyChoice `json:"dependency_choices,omitempty"`
+	Description       *string                   `json:"description,omitempty"`
+	Fingerprint       string                    `json:"fingerprint"`
+	GuildId           *string                   `json:"guild_id,omitempty"`
+	GuildName         string                    `json:"guild_name"`
 
 	// LaunchPreset The id of the preset the chat starts from, recorded on the guild's app record.
 	LaunchPreset  *string `json:"launch_preset,omitempty"`
@@ -2326,6 +3202,25 @@ type LaunchGuildReq struct {
 	UserId string    `json:"user_id"`
 }
 
+// LaunchNoFittingVersion A profile none of whose stored implementation versions fits an app version's lock.
+type LaunchNoFittingVersion struct {
+	AppId string `json:"app_id"`
+
+	// AppVersion The app version whose lock no version fits.
+	AppVersion       string `json:"app_version"`
+	ImplementationId string `json:"implementation_id"`
+	ProfileId        string `json:"profile_id"`
+
+	// ProfileName The profile's display name, else its id.
+	ProfileName string `json:"profile_name"`
+
+	// SavedVersion The implementation version the profile names.
+	SavedVersion string `json:"saved_version"`
+
+	// VersionsConsidered Every stored version of the implementation, oldest first.
+	VersionsConsidered []string `json:"versions_considered"`
+}
+
 // LaunchOAuthActionRequest defines model for LaunchOAuthActionRequest.
 type LaunchOAuthActionRequest struct {
 	ClientId     *string `json:"clientId,omitempty"`
@@ -2334,10 +3229,15 @@ type LaunchOAuthActionRequest struct {
 
 // LaunchPreflightRequest Request to evaluate the exact blueprint launch plan before launch.
 type LaunchPreflightRequest struct {
+	// AsService Launch the app as a service: listed apart from chats, and usable by other apps' chats. Only for a blueprint that can serve.
+	AsService     *bool                   `json:"as_service,omitempty"`
 	Configuration *map[string]interface{} `json:"configuration,omitempty"`
-	Description   *string                 `json:"description,omitempty"`
-	GuildId       string                  `json:"guild_id"`
-	GuildName     string                  `json:"guild_name"`
+
+	// DependencyChoices Profiles chosen for this launch in its requirements step, each for every need of a key and type, by someone who may not set a default. Send the same ones at launch.
+	DependencyChoices *[]LaunchDependencyChoice `json:"dependency_choices,omitempty"`
+	Description       *string                   `json:"description,omitempty"`
+	GuildId           string                    `json:"guild_id"`
+	GuildName         string                    `json:"guild_name"`
 
 	// LaunchPreset The id of the preset the chat starts from. Send the same id at launch.
 	LaunchPreset *string `json:"launch_preset,omitempty"`
@@ -2361,14 +3261,20 @@ type LaunchPreflightResponse struct {
 // LaunchPreflightResponseStatus defines model for LaunchPreflightResponse.Status.
 type LaunchPreflightResponseStatus string
 
-// LaunchPreparationError defines model for LaunchPreparationError.
+// LaunchPreparationError Why a preparation failed. A failure of its units lists them: message is the first failed unit's, and terminal is true when every failed unit's cause is final. Units appear while the run continues, without their lines; lines are sent once the status is failed.
 type LaunchPreparationError struct {
 	Code    string `json:"code"`
 	Message string `json:"message"`
+
+	// Terminal True when every failed unit's cause is final, so retrying won't help; set when units are listed
+	Terminal *bool                     `json:"terminal,omitempty"`
+	Units    *[]PreparationUnitFailure `json:"units,omitempty"`
 }
 
 // LaunchPreparationRequest Exact blueprint launch intent to prepare before launch.
 type LaunchPreparationRequest struct {
+	// AsService Launch the app as a service: listed apart from chats, and usable by other apps' chats. Only for a blueprint that can serve.
+	AsService     *bool                   `json:"as_service,omitempty"`
 	Configuration *map[string]interface{} `json:"configuration,omitempty"`
 	Description   *string                 `json:"description,omitempty"`
 	Fingerprint   string                  `json:"fingerprint"`
@@ -2381,21 +3287,40 @@ type LaunchPreparationRequest struct {
 
 // LaunchPreparationResponse defines model for LaunchPreparationResponse.
 type LaunchPreparationResponse struct {
-	CachedUnits    int                             `json:"cached_units"`
-	CompletedUnits int                             `json:"completed_units"`
-	Error          *LaunchPreparationError         `json:"error,omitempty"`
-	ExpiresAt      time.Time                       `json:"expires_at"`
-	Fingerprint    string                          `json:"fingerprint"`
-	Id             string                          `json:"id"`
-	Phase          LaunchPreparationResponsePhase  `json:"phase"`
-	Status         LaunchPreparationResponseStatus `json:"status"`
-	TotalUnits     int                             `json:"total_units"`
+	CachedUnits    int `json:"cached_units"`
+	CompletedUnits int `json:"completed_units"`
+
+	// Error Why a preparation failed. A failure of its units lists them: message is the first failed unit's, and terminal is true when every failed unit's cause is final. Units appear while the run continues, without their lines; lines are sent once the status is failed.
+	Error     *LaunchPreparationError `json:"error,omitempty"`
+	ExpiresAt time.Time               `json:"expires_at"`
+
+	// FailedUnits Units that failed, blocked ones included; with completed_units, the run's progress
+	FailedUnits *int   `json:"failed_units,omitempty"`
+	Fingerprint string `json:"fingerprint"`
+
+	// GeneratedAt When the server produced this response; retrying.retry_in_s counts from it
+	GeneratedAt *time.Time `json:"generated_at,omitempty"`
+	Id          string     `json:"id"`
+
+	// Kind What the run prepares for: a launch, which reserves its placements, or an app's install or update, which reserves nothing
+	Kind  *LaunchPreparationResponseKind `json:"kind,omitempty"`
+	Phase LaunchPreparationResponsePhase `json:"phase"`
+
+	// Retrying A unit waiting to be tried again after a temporary failure.
+	Retrying *PreparationRetrying `json:"retrying,omitempty"`
+
+	// Status Stays preparing while failed units are recorded and the others continue; failed once the run ends with any unit failed
+	Status     LaunchPreparationResponseStatus `json:"status"`
+	TotalUnits int                             `json:"total_units"`
 }
+
+// LaunchPreparationResponseKind What the run prepares for: a launch, which reserves its placements, or an app's install or update, which reserves nothing
+type LaunchPreparationResponseKind string
 
 // LaunchPreparationResponsePhase defines model for LaunchPreparationResponse.Phase.
 type LaunchPreparationResponsePhase string
 
-// LaunchPreparationResponseStatus defines model for LaunchPreparationResponse.Status.
+// LaunchPreparationResponseStatus Stays preparing while failed units are recorded and the others continue; failed once the run ends with any unit failed
 type LaunchPreparationResponseStatus string
 
 // LaunchPreset A named set of launch values an app offers when a chat starts.
@@ -2410,30 +3335,47 @@ type LaunchPreset struct {
 
 // LaunchRequirement defines model for LaunchRequirement.
 type LaunchRequirement struct {
-	Action        *LaunchRequirementAction  `json:"action,omitempty"`
-	Dependency    *LaunchDependencyNeed     `json:"dependency,omitempty"`
-	Id            string                    `json:"id"`
-	Kind          LaunchRequirementKind     `json:"kind"`
-	Label         string                    `json:"label"`
-	MissingScopes *[]string                 `json:"missing_scopes,omitempty"`
-	Optional      bool                      `json:"optional"`
-	Scopes        *[]string                 `json:"scopes,omitempty"`
-	Sources       []LaunchRequirementSource `json:"sources"`
-	Status        LaunchRequirementStatus   `json:"status"`
+	Action *LaunchRequirementAction `json:"action,omitempty"`
+
+	// Actions Every action that resolves the requirement, action first: an effect's allow_effect, then bind_dependency (Change profile) when a profile causes it on a new launch.
+	Actions    *[]LaunchRequirementAction `json:"actions,omitempty"`
+	Dependency *LaunchDependencyNeed      `json:"dependency,omitempty"`
+
+	// Detail Why a sign-in is unavailable, when Forge can say: a per-person sign-in a launch no one started can't use.
+	Detail *string `json:"detail,omitempty"`
+
+	// Effect The effect of an effect requirement: what an agent or a dependency implementation does outside the chat window, who declares it and who uses it.
+	Effect        *LaunchEffect         `json:"effect,omitempty"`
+	Id            string                `json:"id"`
+	Kind          LaunchRequirementKind `json:"kind"`
+	Label         string                `json:"label"`
+	MissingScopes *[]string             `json:"missing_scopes,omitempty"`
+	Optional      bool                  `json:"optional"`
+
+	// Reason Why an effect requirement isn't met.
+	Reason  *LaunchRequirementReason  `json:"reason,omitempty"`
+	Scopes  *[]string                 `json:"scopes,omitempty"`
+	Sources []LaunchRequirementSource `json:"sources"`
+	Status  LaunchRequirementStatus   `json:"status"`
 }
 
 // LaunchRequirementKind defines model for LaunchRequirement.Kind.
 type LaunchRequirementKind string
+
+// LaunchRequirementReason Why an effect requirement isn't met.
+type LaunchRequirementReason string
 
 // LaunchRequirementStatus defines model for LaunchRequirement.Status.
 type LaunchRequirementStatus string
 
 // LaunchRequirementAction defines model for LaunchRequirementAction.
 type LaunchRequirementAction struct {
-	Href                      string `json:"href"`
-	Kind                      string `json:"kind"`
-	Method                    string `json:"method"`
-	RequiresClientCredentials *bool  `json:"requires_client_credentials,omitempty"`
+	// Body What the action sends: the agreement an allow_effect action records.
+	Body                      *EffectAgreementRequest `json:"body,omitempty"`
+	Href                      string                  `json:"href"`
+	Kind                      string                  `json:"kind"`
+	Method                    string                  `json:"method"`
+	RequiresClientCredentials *bool                   `json:"requires_client_credentials,omitempty"`
 }
 
 // LaunchRequirementConfiguredResponse defines model for LaunchRequirementConfiguredResponse.
@@ -2540,6 +3482,9 @@ type Message struct {
 	OriginGuildStack *[]GuildStackEntry   `json:"origin_guild_stack,omitempty"`
 	Payload          map[string]JsonValue `json:"payload"`
 
+	// Presentation How Studio shows the message: step marks work toward a turn's answer. Omitted when unset.
+	Presentation *Presentation `json:"presentation,omitempty"`
+
 	// Priority Read-only property to get the priority of the message.
 	//
 	// Returns:
@@ -2586,6 +3531,46 @@ type Message_Topics struct {
 	union json.RawMessage
 }
 
+// NeedResolution defines model for NeedResolution.
+type NeedResolution struct {
+	// AgentDefaultIds The row's agents an agent default can be set for: named by an explicit id, for a need they don't share.
+	AgentDefaultIds []string `json:"agent_default_ids"`
+
+	// AgentIds The row's agents, as agent_names names them. A need whose agents resolve differently has a row per agent.
+	AgentIds   []string             `json:"agent_ids"`
+	AgentNames []string             `json:"agent_names"`
+	Key        string               `json:"key"`
+	Level      *NeedResolutionLevel `json:"level,omitempty"`
+	Match      *NeedResolutionMatch `json:"match,omitempty"`
+
+	// ProfileId The profile it gets; empty when nothing binds it.
+	ProfileId    *string `json:"profile_id,omitempty"`
+	ProfileName  *string `json:"profile_name,omitempty"`
+	ProvidedType string  `json:"provided_type"`
+
+	// Reasons Why bindings were passed over.
+	Reasons *[]string `json:"reasons,omitempty"`
+
+	// Shared The agents share the need: no agent default sets it.
+	Shared *bool `json:"shared,omitempty"`
+
+	// Via The profiles whose resolvers need it.
+	Via []string `json:"via"`
+}
+
+// NeedResolutionLevel defines model for NeedResolution.Level.
+type NeedResolutionLevel string
+
+// NeedResolutionMatch defines model for NeedResolution.Match.
+type NeedResolutionMatch string
+
+// NodeVersion A node's Forge and uv versions, from its record.
+type NodeVersion struct {
+	ForgeVersion string  `json:"forge_version"`
+	NodeId       string  `json:"node_id"`
+	UvVersion    *string `json:"uv_version,omitempty"`
+}
+
 // OAuthDisconnectResponse defines model for OAuthDisconnectResponse.
 type OAuthDisconnectResponse struct {
 	Disconnected bool   `json:"disconnected"`
@@ -2619,6 +3604,108 @@ type PayloadTransformer struct {
 
 // PayloadTransformerStyle defines model for PayloadTransformer.Style.
 type PayloadTransformerStyle string
+
+// PermissionRefused A 403 for a permission the caller lacks. Fetch the caller's permissions again on it: a member may have been removed, or a role changed.
+type PermissionRefused struct {
+	Detail string `json:"detail"`
+
+	// Permission The permission the route needs, such as guild.retry.
+	Permission string `json:"permission"`
+}
+
+// PermissionsResponse The organization permissions the caller holds that this Forge accepts now.
+type PermissionsResponse struct {
+	// Permissions Today only org.effects.manage, held by an organization admin. Ignore a name you don't know.
+	Permissions []string `json:"permissions"`
+}
+
+// PersonalDependencyDefault defines model for PersonalDependencyDefault.
+type PersonalDependencyDefault struct {
+	AgentId *string `json:"agent_id,omitempty"`
+
+	// AgentName The agent's name, as the app's blueprint gives it, for an agent's default.
+	AgentName *string                        `json:"agent_name,omitempty"`
+	AppId     string                         `json:"app_id"`
+	Key       *string                        `json:"key,omitempty"`
+	Match     PersonalDependencyDefaultMatch `json:"match"`
+	ProfileId string                         `json:"profile_id"`
+
+	// ProfileName The profile's display name, when it can be used.
+	ProfileName  *string   `json:"profile_name,omitempty"`
+	ProvidedType *string   `json:"provided_type,omitempty"`
+	UpdatedAt    time.Time `json:"updated_at"`
+}
+
+// PersonalDependencyDefaultMatch defines model for PersonalDependencyDefault.Match.
+type PersonalDependencyDefaultMatch string
+
+// PersonalDependencyDefaultRequest defines model for PersonalDependencyDefaultRequest.
+type PersonalDependencyDefaultRequest struct {
+	AgentId *string `json:"agent_id,omitempty"`
+	AppId   string  `json:"app_id"`
+	Key     *string `json:"key,omitempty"`
+
+	// Match agent: one agent's need, naming agent_id, key and provided_type. key: the app's needs of key. type: the app's needs of provided_type, naming no key.
+	Match        PersonalDependencyDefaultRequestMatch `json:"match"`
+	ProfileId    string                                `json:"profile_id"`
+	ProvidedType *string                               `json:"provided_type,omitempty"`
+}
+
+// PersonalDependencyDefaultRequestMatch agent: one agent's need, naming agent_id, key and provided_type. key: the app's needs of key. type: the app's needs of provided_type, naming no key.
+type PersonalDependencyDefaultRequestMatch string
+
+// PreparationRetrying A unit waiting to be tried again after a temporary failure.
+type PreparationRetrying struct {
+	Agents []PreparationUnitAgent `json:"agents"`
+
+	// Attempt The attempt that comes next
+	Attempt int     `json:"attempt"`
+	Cause   *string `json:"cause,omitempty"`
+
+	// Kind python_runtime or agent_environment
+	Kind        string `json:"kind"`
+	MaxAttempts int    `json:"max_attempts"`
+	Reason      string `json:"reason"`
+
+	// RetryInS Seconds from generated_at until the next attempt
+	RetryInS int `json:"retry_in_s"`
+}
+
+// PreparationUnitAgent An agent a preparation unit prepares for.
+type PreparationUnitAgent struct {
+	AgentId   string `json:"agent_id"`
+	AgentName string `json:"agent_name"`
+}
+
+// PreparationUnitFailure A failed unit of a launch preparation: Python on a node, or an agent environment shared by every agent with its key.
+type PreparationUnitFailure struct {
+	// Agents Empty for Python
+	Agents []PreparationUnitAgent `json:"agents"`
+
+	// Blocked Not tried: its node's Python failed
+	Blocked *bool `json:"blocked,omitempty"`
+
+	// Cause The launch failure cause, such as dependency_unresolvable or forge_misconfigured
+	Cause  *string `json:"cause,omitempty"`
+	EnvKey *string `json:"env_key,omitempty"`
+
+	// Kind python_runtime or agent_environment
+	Kind string `json:"kind"`
+
+	// Lines The tail of the tool's output, scrubbed of secrets; sent once the preparation has failed
+	Lines *[]string `json:"lines,omitempty"`
+
+	// Message The stage and the line naming the problem
+	Message string `json:"message"`
+	NodeId  string `json:"node_id"`
+
+	// Reason The launch failure reason, such as dependency_install_failed
+	Reason   string `json:"reason"`
+	Terminal bool   `json:"terminal"`
+}
+
+// Presentation How Studio shows a message sent to the user. step marks work toward a turn's answer, not the answer.
+type Presentation string
 
 // Priority Priority levels for messages.
 type Priority int
@@ -2779,19 +3866,22 @@ type RoutingOrigin struct {
 //	guild_state_update (Optional[StateTransformer]): The state update request to be applied to the guild.
 //	process_status (Optional[ProcessStatus]): The status of message processing.
 type RoutingRuleInput struct {
-	Agent            *AgentTag                     `json:"agent,omitempty"`
-	AgentStateUpdate *StateTransformer             `json:"agent_state_update,omitempty"`
-	AgentType        *string                       `json:"agent_type,omitempty"`
-	Destination      *RoutingDestination           `json:"destination,omitempty"`
-	GuildStateUpdate *StateTransformer             `json:"guild_state_update,omitempty"`
-	MarkForwarded    *bool                         `json:"mark_forwarded,omitempty"`
-	MessageFormat    *string                       `json:"message_format,omitempty"`
-	MethodName       *string                       `json:"method_name,omitempty"`
-	OriginFilter     *RoutingOrigin                `json:"origin_filter,omitempty"`
-	ProcessStatus    *ProcessStatus                `json:"process_status,omitempty"`
-	Reason           *string                       `json:"reason,omitempty"`
-	RouteTimes       *int                          `json:"route_times,omitempty"`
-	Transformer      *RoutingRuleInput_Transformer `json:"transformer,omitempty"`
+	Agent            *AgentTag           `json:"agent,omitempty"`
+	AgentStateUpdate *StateTransformer   `json:"agent_state_update,omitempty"`
+	AgentType        *string             `json:"agent_type,omitempty"`
+	Destination      *RoutingDestination `json:"destination,omitempty"`
+	GuildStateUpdate *StateTransformer   `json:"guild_state_update,omitempty"`
+	MarkForwarded    *bool               `json:"mark_forwarded,omitempty"`
+	MessageFormat    *string             `json:"message_format,omitempty"`
+	MethodName       *string             `json:"method_name,omitempty"`
+	OriginFilter     *RoutingOrigin      `json:"origin_filter,omitempty"`
+
+	// Presentation How Studio shows the messages this rule produces: step marks work toward a turn's answer. Omitted when unset.
+	Presentation  *Presentation                 `json:"presentation,omitempty"`
+	ProcessStatus *ProcessStatus                `json:"process_status,omitempty"`
+	Reason        *string                       `json:"reason,omitempty"`
+	RouteTimes    *int                          `json:"route_times,omitempty"`
+	Transformer   *RoutingRuleInput_Transformer `json:"transformer,omitempty"`
 }
 
 // RoutingRuleInput_Transformer defines model for RoutingRuleInput.Transformer.
@@ -2816,19 +3906,22 @@ type RoutingRuleInput_Transformer struct {
 //	guild_state_update (Optional[StateTransformer]): The state update request to be applied to the guild.
 //	process_status (Optional[ProcessStatus]): The status of message processing.
 type RoutingRuleOutput struct {
-	Agent            *AgentTag                      `json:"agent,omitempty"`
-	AgentStateUpdate *StateTransformer              `json:"agent_state_update,omitempty"`
-	AgentType        *string                        `json:"agent_type,omitempty"`
-	Destination      *RoutingDestination            `json:"destination,omitempty"`
-	GuildStateUpdate *StateTransformer              `json:"guild_state_update,omitempty"`
-	MarkForwarded    *bool                          `json:"mark_forwarded,omitempty"`
-	MessageFormat    *string                        `json:"message_format,omitempty"`
-	MethodName       *string                        `json:"method_name,omitempty"`
-	OriginFilter     *RoutingOrigin                 `json:"origin_filter,omitempty"`
-	ProcessStatus    *ProcessStatus                 `json:"process_status,omitempty"`
-	Reason           *string                        `json:"reason,omitempty"`
-	RouteTimes       *int                           `json:"route_times,omitempty"`
-	Transformer      *RoutingRuleOutput_Transformer `json:"transformer,omitempty"`
+	Agent            *AgentTag           `json:"agent,omitempty"`
+	AgentStateUpdate *StateTransformer   `json:"agent_state_update,omitempty"`
+	AgentType        *string             `json:"agent_type,omitempty"`
+	Destination      *RoutingDestination `json:"destination,omitempty"`
+	GuildStateUpdate *StateTransformer   `json:"guild_state_update,omitempty"`
+	MarkForwarded    *bool               `json:"mark_forwarded,omitempty"`
+	MessageFormat    *string             `json:"message_format,omitempty"`
+	MethodName       *string             `json:"method_name,omitempty"`
+	OriginFilter     *RoutingOrigin      `json:"origin_filter,omitempty"`
+
+	// Presentation How Studio shows the messages this rule produces: step marks work toward a turn's answer. Omitted when unset.
+	Presentation  *Presentation                  `json:"presentation,omitempty"`
+	ProcessStatus *ProcessStatus                 `json:"process_status,omitempty"`
+	Reason        *string                        `json:"reason,omitempty"`
+	RouteTimes    *int                           `json:"route_times,omitempty"`
+	Transformer   *RoutingRuleOutput_Transformer `json:"transformer,omitempty"`
 }
 
 // RoutingRuleOutput_Transformer defines model for RoutingRuleOutput.Transformer.
@@ -2857,7 +3950,13 @@ type RoutingSlipOutput struct {
 // RusticCapabilitiesResponse defines model for RusticCapabilitiesResponse.
 type RusticCapabilitiesResponse struct {
 	Capabilities []string `json:"capabilities"`
-	Version      string   `json:"version"`
+
+	// ForgeVersion This Forge's version
+	ForgeVersion *string `json:"forge_version,omitempty"`
+
+	// Nodes The versions of the nodes with a live record
+	Nodes   *[]NodeVersion `json:"nodes,omitempty"`
+	Version string         `json:"version"`
 }
 
 // SaveDependencyProfileRequest defines model for SaveDependencyProfileRequest.
@@ -2964,6 +4063,29 @@ type StopGuildReq struct {
 	UserId string `json:"user_id"`
 }
 
+// SystemDependencyDefault defines model for SystemDependencyDefault.
+type SystemDependencyDefault struct {
+	ImplementationId *string `json:"implementation_id,omitempty"`
+	Preset           *string `json:"preset,omitempty"`
+
+	// Problem Why the default doesn't apply.
+	Problem *string `json:"problem,omitempty"`
+
+	// ProfileId The profile the default binds; empty when it doesn't apply.
+	ProfileId    *string `json:"profile_id,omitempty"`
+	ProfileName  *string `json:"profile_name,omitempty"`
+	ProvidedType string  `json:"provided_type"`
+
+	// Source Forge's configuration (dependency-defaults.yaml), or an implementation's preset marked default.
+	Source SystemDependencyDefaultSource `json:"source"`
+
+	// Stored Whether the profile is stored; a profile not yet stored is created by the first launch that uses it.
+	Stored *bool `json:"stored,omitempty"`
+}
+
+// SystemDependencyDefaultSource Forge's configuration (dependency-defaults.yaml), or an implementation's preset marked default.
+type SystemDependencyDefaultSource string
+
 // TypeEqualsPredicate defines model for TypeEqualsPredicate.
 type TypeEqualsPredicate struct {
 	ExpectedType  string                            `json:"expected_type"`
@@ -2972,6 +4094,19 @@ type TypeEqualsPredicate struct {
 
 // TypeEqualsPredicatePredicateType defines model for TypeEqualsPredicate.PredicateType.
 type TypeEqualsPredicatePredicateType string
+
+// UnusedAgentDefault defines model for UnusedAgentDefault.
+type UnusedAgentDefault struct {
+	AgentId string `json:"agent_id"`
+
+	// AgentName The agent's name, when an installed version of the app has it.
+	AgentName    *string `json:"agent_name,omitempty"`
+	AppId        string  `json:"app_id"`
+	Key          string  `json:"key"`
+	ProfileId    string  `json:"profile_id"`
+	ProvidedType string  `json:"provided_type"`
+	Reason       string  `json:"reason"`
+}
 
 // UpdateProfileImplementationRequest defines model for UpdateProfileImplementationRequest.
 type UpdateProfileImplementationRequest struct {
@@ -3091,11 +4226,28 @@ type RemoveMessageFromBoardParams struct {
 	Sqldb *string `form:"sqldb,omitempty" json:"sqldb,omitempty"`
 }
 
+// ListEffectAgreementsParams defines parameters for ListEffectAgreements.
+type ListEffectAgreementsParams struct {
+	SourceKind ListEffectAgreementsParamsSourceKind `form:"source_kind" json:"source_kind"`
+	SourceId   string                               `form:"source_id" json:"source_id"`
+}
+
+// ListEffectAgreementsParamsSourceKind defines parameters for ListEffectAgreements.
+type ListEffectAgreementsParamsSourceKind string
+
+// CreateGuild422JSONResponseBody defines parameters for CreateGuild.
+type CreateGuild422JSONResponseBody struct {
+	union json.RawMessage
+}
+
 // DeleteGuildParams defines parameters for DeleteGuild.
 type DeleteGuildParams struct {
-	UserId string `form:"user_id" json:"user_id"`
-	OrgId  string `form:"org_id" json:"org_id"`
-	Force  *bool  `form:"force,omitempty" json:"force,omitempty"`
+	// UserId Deprecated: the caller. May name only the caller.
+	UserId *string `form:"user_id,omitempty" json:"user_id,omitempty"`
+
+	// OrgId Deprecated: the caller's organization. May name only it.
+	OrgId *string `form:"org_id,omitempty" json:"org_id,omitempty"`
+	Force *bool   `form:"force,omitempty" json:"force,omitempty"`
 }
 
 // GetGuildDetailsByIdParams defines parameters for GetGuildDetailsById.
@@ -3122,6 +4274,12 @@ type DeleteAgentFileParams struct {
 type GetFileForAgentParams struct {
 	Download *bool   `form:"download,omitempty" json:"download,omitempty"`
 	Sqldb    *string `form:"sqldb,omitempty" json:"sqldb,omitempty"`
+}
+
+// GetAgentLogParams defines parameters for GetAgentLog.
+type GetAgentLogParams struct {
+	LaunchId *string `form:"launch_id,omitempty" json:"launch_id,omitempty"`
+	Limit    *int    `form:"limit,omitempty" json:"limit,omitempty"`
 }
 
 // GetGuildAppParams defines parameters for GetGuildApp.
@@ -3218,6 +4376,26 @@ type GetHistoricalUserMessagesParams struct {
 	Sqldb *string `form:"sqldb,omitempty" json:"sqldb,omitempty"`
 }
 
+// DeleteMyDependencyDefaultParams defines parameters for DeleteMyDependencyDefault.
+type DeleteMyDependencyDefaultParams struct {
+	OrganizationId *string `form:"organization_id,omitempty" json:"organization_id,omitempty"`
+	AppId          string  `form:"app_id" json:"app_id"`
+	Match          string  `form:"match" json:"match"`
+	AgentId        *string `form:"agent_id,omitempty" json:"agent_id,omitempty"`
+	Key            *string `form:"key,omitempty" json:"key,omitempty"`
+	ProvidedType   *string `form:"provided_type,omitempty" json:"provided_type,omitempty"`
+}
+
+// ListMyDependencyDefaultsParams defines parameters for ListMyDependencyDefaults.
+type ListMyDependencyDefaultsParams struct {
+	OrganizationId *string `form:"organization_id,omitempty" json:"organization_id,omitempty"`
+}
+
+// SaveMyDependencyDefaultParams defines parameters for SaveMyDependencyDefault.
+type SaveMyDependencyDefaultParams struct {
+	OrganizationId *string `form:"organization_id,omitempty" json:"organization_id,omitempty"`
+}
+
 // GetAgentsByClassParams defines parameters for GetAgentsByClass.
 type GetAgentsByClassParams struct {
 	AgentClass *string `form:"agent_class,omitempty" json:"agent_class,omitempty"`
@@ -3230,7 +4408,7 @@ type GetMessageSchemaByClassParams struct {
 
 // DeleteAgentOverrideParams defines parameters for DeleteAgentOverride.
 type DeleteAgentOverrideParams struct {
-	// OrganizationId The organization. Defaults to Forge's local organization; a front end's X-Forge-Effective-Org wins, and naming another is refused.
+	// OrganizationId The organization. It may name only the caller's (403 otherwise): Forge's local organization in local identity mode, else the front end's X-Forge-Effective-Org.
 	OrganizationId *string `form:"organization_id,omitempty" json:"organization_id,omitempty"`
 
 	// AppId The app; empty for a global override.
@@ -3242,7 +4420,7 @@ type DeleteAgentOverrideParams struct {
 
 // ListAgentOverridesParams defines parameters for ListAgentOverrides.
 type ListAgentOverridesParams struct {
-	// OrganizationId The organization. Defaults to Forge's local organization; a front end's X-Forge-Effective-Org wins, and naming another is refused.
+	// OrganizationId The organization. It may name only the caller's (403 otherwise): Forge's local organization in local identity mode, else the front end's X-Forge-Effective-Org.
 	OrganizationId *string `form:"organization_id,omitempty" json:"organization_id,omitempty"`
 
 	// AppId An app the organization installed: list only the overrides that apply to it.
@@ -3251,7 +4429,7 @@ type ListAgentOverridesParams struct {
 
 // SaveAgentOverrideParams defines parameters for SaveAgentOverride.
 type SaveAgentOverrideParams struct {
-	// OrganizationId The organization. Defaults to Forge's local organization; a front end's X-Forge-Effective-Org wins, and naming another is refused.
+	// OrganizationId The organization. It may name only the caller's (403 otherwise): Forge's local organization in local identity mode, else the front end's X-Forge-Effective-Org.
 	OrganizationId *string `form:"organization_id,omitempty" json:"organization_id,omitempty"`
 }
 
@@ -3369,6 +4547,14 @@ type LaunchGuildFromBlueprintParams struct {
 	Sqldb *string `form:"sqldb,omitempty" json:"sqldb,omitempty"`
 }
 
+// CreateLaunchPreparation503JSONResponseBody1 defines parameters for CreateLaunchPreparation.
+type CreateLaunchPreparation503JSONResponseBody1 map[string]interface{}
+
+// CreateLaunchPreparation503JSONResponseBody defines parameters for CreateLaunchPreparation.
+type CreateLaunchPreparation503JSONResponseBody struct {
+	union json.RawMessage
+}
+
 // GetBlueprintAgentIconsParams defines parameters for GetBlueprintAgentIcons.
 type GetBlueprintAgentIconsParams struct {
 	Sqldb *string `form:"sqldb,omitempty" json:"sqldb,omitempty"`
@@ -3457,12 +4643,21 @@ type DeleteDependencyBindingParams struct {
 	// AppId The app, for an app binding.
 	AppId *string `form:"app_id,omitempty" json:"app_id,omitempty"`
 
-	// Key The need key.
-	Key string `form:"key" json:"key"`
+	// Match key (the default), type, or agent (with agent_id).
+	Match *DeleteDependencyBindingParamsMatch `form:"match,omitempty" json:"match,omitempty"`
+
+	// AgentId The agent of an agent default (match agent).
+	AgentId *string `form:"agent_id,omitempty" json:"agent_id,omitempty"`
+
+	// Key The need key; omitted for a type default.
+	Key *string `form:"key,omitempty" json:"key,omitempty"`
 
 	// ProvidedType The need type.
 	ProvidedType *string `form:"provided_type,omitempty" json:"provided_type,omitempty"`
 }
+
+// DeleteDependencyBindingParamsMatch defines parameters for DeleteDependencyBinding.
+type DeleteDependencyBindingParamsMatch string
 
 // ListDependencyBindingsParams defines parameters for ListDependencyBindings.
 type ListDependencyBindingsParams struct {
@@ -3471,10 +4666,19 @@ type ListDependencyBindingsParams struct {
 
 	// AppId Only this app's bindings.
 	AppId *string `form:"app_id,omitempty" json:"app_id,omitempty"`
+
+	// AgentDefaults Include agent defaults (match agent). Left out, the list has only key and type defaults, as before agent defaults.
+	AgentDefaults *bool `form:"agent_defaults,omitempty" json:"agent_defaults,omitempty"`
 }
 
 // SaveDependencyBindingParams defines parameters for SaveDependencyBinding.
 type SaveDependencyBindingParams struct {
+	// OrganizationId The organization. Defaults to Forge's local organization.
+	OrganizationId *string `form:"organization_id,omitempty" json:"organization_id,omitempty"`
+}
+
+// ListDependencyDefaultsParams defines parameters for ListDependencyDefaults.
+type ListDependencyDefaultsParams struct {
 	// OrganizationId The organization. Defaults to Forge's local organization.
 	OrganizationId *string `form:"organization_id,omitempty" json:"organization_id,omitempty"`
 }
@@ -3490,6 +4694,12 @@ type ListDependencyImplementationsParams struct {
 
 // AddDependencyImplementationParams defines parameters for AddDependencyImplementation.
 type AddDependencyImplementationParams struct {
+	// OrganizationId The organization. Defaults to Forge's local organization.
+	OrganizationId *string `form:"organization_id,omitempty" json:"organization_id,omitempty"`
+}
+
+// GetDependencyProfileSchemaParams defines parameters for GetDependencyProfileSchema.
+type GetDependencyProfileSchemaParams struct {
 	// OrganizationId The organization. Defaults to Forge's local organization.
 	OrganizationId *string `form:"organization_id,omitempty" json:"organization_id,omitempty"`
 }
@@ -3598,6 +4808,9 @@ type RegisterNodeJSONBody struct {
 		Gpus   *int `json:"gpus,omitempty"`
 		Memory int  `json:"memory"`
 	} `json:"capacity"`
+
+	// ForgeVersion The node binary's Forge version. A server refuses a node that sends none or an older one.
+	ForgeVersion            *string   `json:"forge_version,omitempty"`
 	NodeId                  string    `json:"node_id"`
 	ReadyDependencyProfiles *[]string `json:"ready_dependency_profiles,omitempty"`
 }
@@ -3619,6 +4832,9 @@ type CreateBoardJSONRequestBody = CreateBoardRequest
 
 // AddMessageToBoardJSONRequestBody defines body for AddMessageToBoard for application/json ContentType.
 type AddMessageToBoardJSONRequestBody = AddMessageToBoardRequest
+
+// RecordEffectAgreementJSONRequestBody defines body for RecordEffectAgreement for application/json ContentType.
+type RecordEffectAgreementJSONRequestBody = EffectAgreementRequest
 
 // CreateGuildJSONRequestBody defines body for CreateGuild for application/json ContentType.
 type CreateGuildJSONRequestBody = LaunchGuildReq
@@ -3644,6 +4860,9 @@ type StartGuildUpgradeJSONRequestBody = StartUpgradeRequest
 // PlanGuildUpgradeJSONRequestBody defines body for PlanGuildUpgrade for application/json ContentType.
 type PlanGuildUpgradeJSONRequestBody = UpgradePlanRequest
 
+// SaveMyDependencyDefaultJSONRequestBody defines body for SaveMyDependencyDefault for application/json ContentType.
+type SaveMyDependencyDefaultJSONRequestBody = PersonalDependencyDefaultRequest
+
 // SaveAgentOverrideJSONRequestBody defines body for SaveAgentOverride for application/json ContentType.
 type SaveAgentOverrideJSONRequestBody = AgentOverrideRequest
 
@@ -3664,6 +4883,9 @@ type InstallAppMultipartRequestBody = AppPackageUpload
 
 // InspectAppMultipartRequestBody defines body for InspectApp for multipart/form-data ContentType.
 type InspectAppMultipartRequestBody = AppPackageUpload
+
+// CreateAppPreparationJSONRequestBody defines body for CreateAppPreparation for application/json ContentType.
+type CreateAppPreparationJSONRequestBody = AppPreparationRequest
 
 // CreateBlueprintJSONRequestBody defines body for CreateBlueprint for application/json ContentType.
 type CreateBlueprintJSONRequestBody = BlueprintCreate
@@ -4682,6 +5904,130 @@ func (t *ValidationError_Loc_Item) UnmarshalJSON(b []byte) error {
 	return err
 }
 
+// AsHTTPValidationError returns the union data inside the CreateGuild422JSONResponseBody as a HTTPValidationError
+func (t CreateGuild422JSONResponseBody) AsHTTPValidationError() (HTTPValidationError, error) {
+	var body HTTPValidationError
+	err := json.Unmarshal(t.union, &body)
+	return body, err
+}
+
+// FromHTTPValidationError overwrites any union data inside the CreateGuild422JSONResponseBody as the provided HTTPValidationError
+func (t *CreateGuild422JSONResponseBody) FromHTTPValidationError(v HTTPValidationError) error {
+	b, err := json.Marshal(v)
+	t.union = b
+	return err
+}
+
+// MergeHTTPValidationError performs a merge with any union data inside the CreateGuild422JSONResponseBody, using the provided HTTPValidationError
+func (t *CreateGuild422JSONResponseBody) MergeHTTPValidationError(v HTTPValidationError) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
+// AsEffectRefusal returns the union data inside the CreateGuild422JSONResponseBody as a EffectRefusal
+func (t CreateGuild422JSONResponseBody) AsEffectRefusal() (EffectRefusal, error) {
+	var body EffectRefusal
+	err := json.Unmarshal(t.union, &body)
+	return body, err
+}
+
+// FromEffectRefusal overwrites any union data inside the CreateGuild422JSONResponseBody as the provided EffectRefusal
+func (t *CreateGuild422JSONResponseBody) FromEffectRefusal(v EffectRefusal) error {
+	b, err := json.Marshal(v)
+	t.union = b
+	return err
+}
+
+// MergeEffectRefusal performs a merge with any union data inside the CreateGuild422JSONResponseBody, using the provided EffectRefusal
+func (t *CreateGuild422JSONResponseBody) MergeEffectRefusal(v EffectRefusal) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
+func (t CreateGuild422JSONResponseBody) MarshalJSON() ([]byte, error) {
+	b, err := t.union.MarshalJSON()
+	return b, err
+}
+
+func (t *CreateGuild422JSONResponseBody) UnmarshalJSON(b []byte) error {
+	err := t.union.UnmarshalJSON(b)
+	return err
+}
+
+// AsLaunchPreparationResponse returns the union data inside the CreateLaunchPreparation503JSONResponseBody as a LaunchPreparationResponse
+func (t CreateLaunchPreparation503JSONResponseBody) AsLaunchPreparationResponse() (LaunchPreparationResponse, error) {
+	var body LaunchPreparationResponse
+	err := json.Unmarshal(t.union, &body)
+	return body, err
+}
+
+// FromLaunchPreparationResponse overwrites any union data inside the CreateLaunchPreparation503JSONResponseBody as the provided LaunchPreparationResponse
+func (t *CreateLaunchPreparation503JSONResponseBody) FromLaunchPreparationResponse(v LaunchPreparationResponse) error {
+	b, err := json.Marshal(v)
+	t.union = b
+	return err
+}
+
+// MergeLaunchPreparationResponse performs a merge with any union data inside the CreateLaunchPreparation503JSONResponseBody, using the provided LaunchPreparationResponse
+func (t *CreateLaunchPreparation503JSONResponseBody) MergeLaunchPreparationResponse(v LaunchPreparationResponse) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
+// AsCreateLaunchPreparation503JSONResponseBody1 returns the union data inside the CreateLaunchPreparation503JSONResponseBody as a CreateLaunchPreparation503JSONResponseBody1
+func (t CreateLaunchPreparation503JSONResponseBody) AsCreateLaunchPreparation503JSONResponseBody1() (CreateLaunchPreparation503JSONResponseBody1, error) {
+	var body CreateLaunchPreparation503JSONResponseBody1
+	err := json.Unmarshal(t.union, &body)
+	return body, err
+}
+
+// FromCreateLaunchPreparation503JSONResponseBody1 overwrites any union data inside the CreateLaunchPreparation503JSONResponseBody as the provided CreateLaunchPreparation503JSONResponseBody1
+func (t *CreateLaunchPreparation503JSONResponseBody) FromCreateLaunchPreparation503JSONResponseBody1(v CreateLaunchPreparation503JSONResponseBody1) error {
+	b, err := json.Marshal(v)
+	t.union = b
+	return err
+}
+
+// MergeCreateLaunchPreparation503JSONResponseBody1 performs a merge with any union data inside the CreateLaunchPreparation503JSONResponseBody, using the provided CreateLaunchPreparation503JSONResponseBody1
+func (t *CreateLaunchPreparation503JSONResponseBody) MergeCreateLaunchPreparation503JSONResponseBody1(v CreateLaunchPreparation503JSONResponseBody1) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
+func (t CreateLaunchPreparation503JSONResponseBody) MarshalJSON() ([]byte, error) {
+	b, err := t.union.MarshalJSON()
+	return b, err
+}
+
+func (t *CreateLaunchPreparation503JSONResponseBody) UnmarshalJSON(b []byte) error {
+	err := t.union.UnmarshalJSON(b)
+	return err
+}
+
 // ServerInterface represents all server handlers.
 type ServerInterface interface {
 	// HealthCheckHealthGet Health Check
@@ -4702,6 +6048,15 @@ type ServerInterface interface {
 	// RemoveMessageFromBoard Remove Message From Board
 	// (DELETE /addons/boards/{board_id}/messages/{message_id})
 	RemoveMessageFromBoard(c *gin.Context, boardId string, messageId string, params RemoveMessageFromBoardParams)
+	// ListEffectAgreements List Effect Agreements
+	// (GET /api/effect-agreements)
+	ListEffectAgreements(c *gin.Context, params ListEffectAgreementsParams)
+	// RecordEffectAgreement Record Effect Agreement
+	// (POST /api/effect-agreements)
+	RecordEffectAgreement(c *gin.Context)
+	// WithdrawEffectAgreement Withdraw Effect Agreement
+	// (DELETE /api/effect-agreements/{agreement_id})
+	WithdrawEffectAgreement(c *gin.Context, agreementId string)
 	// CreateGuild Create Guild
 	// (POST /api/guilds)
 	CreateGuild(c *gin.Context)
@@ -4723,6 +6078,9 @@ type ServerInterface interface {
 	// GetFileForAgent Get File For Agent
 	// (GET /api/guilds/{guild_id}/agents/{agent_id}/files/{filename})
 	GetFileForAgent(c *gin.Context, guildId string, agentId string, filename string, params GetFileForAgentParams)
+	// GetAgentLog Get Agent Log
+	// (GET /api/guilds/{guild_id}/agents/{agent_id}/log)
+	GetAgentLog(c *gin.Context, guildId string, agentId string, params GetAgentLogParams)
 	// RemoveGuildAgent Remove Guild Agent
 	// (POST /api/guilds/{guild_id}/agents/{agent_id}/remove)
 	RemoveGuildAgent(c *gin.Context, guildId string, agentId string)
@@ -4774,6 +6132,18 @@ type ServerInterface interface {
 	// GetHistoricalUserMessages Get Historical User Notifications
 	// (GET /api/guilds/{guild_id}/{user_id}/messages)
 	GetHistoricalUserMessages(c *gin.Context, guildId string, userId string, params GetHistoricalUserMessagesParams)
+	// DeleteMyDependencyDefault Delete My Dependency Default
+	// (DELETE /api/me/dependency-defaults)
+	DeleteMyDependencyDefault(c *gin.Context, params DeleteMyDependencyDefaultParams)
+	// ListMyDependencyDefaults List My Dependency Defaults
+	// (GET /api/me/dependency-defaults)
+	ListMyDependencyDefaults(c *gin.Context, params ListMyDependencyDefaultsParams)
+	// SaveMyDependencyDefault Save My Dependency Default
+	// (PUT /api/me/dependency-defaults)
+	SaveMyDependencyDefault(c *gin.Context, params SaveMyDependencyDefaultParams)
+	// GetMyPermissions Get My Permissions
+	// (GET /api/me/permissions)
+	GetMyPermissions(c *gin.Context)
 	// GetAgentsByClass Get Agents
 	// (GET /api/registry/agents/)
 	GetAgentsByClass(c *gin.Context, params GetAgentsByClassParams)
@@ -4843,6 +6213,9 @@ type ServerInterface interface {
 	// UninstallApp Uninstall App
 	// (DELETE /catalog/apps/{app_id}/{version})
 	UninstallApp(c *gin.Context, appId string, version string, params UninstallAppParams)
+	// CreateAppPreparation Prepare an Installed App
+	// (POST /catalog/apps/{app_id}/{version}/preparations)
+	CreateAppPreparation(c *gin.Context, appId string, version string)
 	// ListBlueprints List Blueprints
 	// (GET /catalog/blueprints/)
 	ListBlueprints(c *gin.Context, params ListBlueprintsParams)
@@ -4918,12 +6291,18 @@ type ServerInterface interface {
 	// SaveDependencyBinding Save Dependency Binding
 	// (PUT /catalog/dependency-bindings)
 	SaveDependencyBinding(c *gin.Context, params SaveDependencyBindingParams)
+	// ListDependencyDefaults List Dependency Defaults
+	// (GET /catalog/dependency-defaults)
+	ListDependencyDefaults(c *gin.Context, params ListDependencyDefaultsParams)
 	// ListDependencyImplementations List Dependency Implementations
 	// (GET /catalog/dependency-implementations)
 	ListDependencyImplementations(c *gin.Context, params ListDependencyImplementationsParams)
 	// AddDependencyImplementation Add Dependency Implementation
 	// (POST /catalog/dependency-implementations)
 	AddDependencyImplementation(c *gin.Context, params AddDependencyImplementationParams)
+	// GetDependencyProfileSchema Get Dependency Profile Schema
+	// (GET /catalog/dependency-implementations/{implementation_id}/versions/{version}/profile-schema)
+	GetDependencyProfileSchema(c *gin.Context, implementationId string, version string, params GetDependencyProfileSchemaParams)
 	// ListDependencyProfiles List Dependency Profiles
 	// (GET /catalog/dependency-profiles)
 	ListDependencyProfiles(c *gin.Context, params ListDependencyProfilesParams)
@@ -5241,6 +6620,79 @@ func (siw *ServerInterfaceWrapper) RemoveMessageFromBoard(c *gin.Context) {
 	siw.Handler.RemoveMessageFromBoard(c, boardId, messageId, params)
 }
 
+// ListEffectAgreements operation middleware
+func (siw *ServerInterfaceWrapper) ListEffectAgreements(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params ListEffectAgreementsParams
+
+	// ------------- Required query parameter "source_kind" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, true, "source_kind", c.Request.URL.Query(), &params.SourceKind, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter source_kind: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// ------------- Required query parameter "source_id" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, true, "source_id", c.Request.URL.Query(), &params.SourceId, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter source_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.ListEffectAgreements(c, params)
+}
+
+// RecordEffectAgreement operation middleware
+func (siw *ServerInterfaceWrapper) RecordEffectAgreement(c *gin.Context) {
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.RecordEffectAgreement(c)
+}
+
+// WithdrawEffectAgreement operation middleware
+func (siw *ServerInterfaceWrapper) WithdrawEffectAgreement(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "agreement_id" -------------
+	var agreementId string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "agreement_id", c.Param("agreement_id"), &agreementId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter agreement_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.WithdrawEffectAgreement(c, agreementId)
+}
+
 // CreateGuild operation middleware
 func (siw *ServerInterfaceWrapper) CreateGuild(c *gin.Context) {
 
@@ -5272,17 +6724,17 @@ func (siw *ServerInterfaceWrapper) DeleteGuild(c *gin.Context) {
 	// Parameter object where we will unmarshal all parameters from the context
 	var params DeleteGuildParams
 
-	// ------------- Required query parameter "user_id" -------------
+	// ------------- Optional query parameter "user_id" -------------
 
-	err = runtime.BindQueryParameterWithOptions("form", true, true, "user_id", c.Request.URL.Query(), &params.UserId, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "user_id", c.Request.URL.Query(), &params.UserId, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
 	if err != nil {
 		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter user_id: %w", err), http.StatusBadRequest)
 		return
 	}
 
-	// ------------- Required query parameter "org_id" -------------
+	// ------------- Optional query parameter "org_id" -------------
 
-	err = runtime.BindQueryParameterWithOptions("form", true, true, "org_id", c.Request.URL.Query(), &params.OrgId, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "org_id", c.Request.URL.Query(), &params.OrgId, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
 	if err != nil {
 		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter org_id: %w", err), http.StatusBadRequest)
 		return
@@ -5546,6 +6998,59 @@ func (siw *ServerInterfaceWrapper) GetFileForAgent(c *gin.Context) {
 	}
 
 	siw.Handler.GetFileForAgent(c, guildId, agentId, filename, params)
+}
+
+// GetAgentLog operation middleware
+func (siw *ServerInterfaceWrapper) GetAgentLog(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "guild_id" -------------
+	var guildId string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "guild_id", c.Param("guild_id"), &guildId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter guild_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// ------------- Path parameter "agent_id" -------------
+	var agentId string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "agent_id", c.Param("agent_id"), &agentId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter agent_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params GetAgentLogParams
+
+	// ------------- Optional query parameter "launch_id" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "launch_id", c.Request.URL.Query(), &params.LaunchId, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter launch_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// ------------- Optional query parameter "limit" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "limit", c.Request.URL.Query(), &params.Limit, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter limit: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.GetAgentLog(c, guildId, agentId, params)
 }
 
 // RemoveGuildAgent operation middleware
@@ -6241,6 +7746,140 @@ func (siw *ServerInterfaceWrapper) GetHistoricalUserMessages(c *gin.Context) {
 	}
 
 	siw.Handler.GetHistoricalUserMessages(c, guildId, userId, params)
+}
+
+// DeleteMyDependencyDefault operation middleware
+func (siw *ServerInterfaceWrapper) DeleteMyDependencyDefault(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params DeleteMyDependencyDefaultParams
+
+	// ------------- Optional query parameter "organization_id" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "organization_id", c.Request.URL.Query(), &params.OrganizationId, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter organization_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// ------------- Required query parameter "app_id" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, true, "app_id", c.Request.URL.Query(), &params.AppId, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter app_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// ------------- Required query parameter "match" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, true, "match", c.Request.URL.Query(), &params.Match, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter match: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// ------------- Optional query parameter "agent_id" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "agent_id", c.Request.URL.Query(), &params.AgentId, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter agent_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// ------------- Optional query parameter "key" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "key", c.Request.URL.Query(), &params.Key, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter key: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// ------------- Optional query parameter "provided_type" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "provided_type", c.Request.URL.Query(), &params.ProvidedType, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter provided_type: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.DeleteMyDependencyDefault(c, params)
+}
+
+// ListMyDependencyDefaults operation middleware
+func (siw *ServerInterfaceWrapper) ListMyDependencyDefaults(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params ListMyDependencyDefaultsParams
+
+	// ------------- Optional query parameter "organization_id" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "organization_id", c.Request.URL.Query(), &params.OrganizationId, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter organization_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.ListMyDependencyDefaults(c, params)
+}
+
+// SaveMyDependencyDefault operation middleware
+func (siw *ServerInterfaceWrapper) SaveMyDependencyDefault(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params SaveMyDependencyDefaultParams
+
+	// ------------- Optional query parameter "organization_id" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "organization_id", c.Request.URL.Query(), &params.OrganizationId, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter organization_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.SaveMyDependencyDefault(c, params)
+}
+
+// GetMyPermissions operation middleware
+func (siw *ServerInterfaceWrapper) GetMyPermissions(c *gin.Context) {
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.GetMyPermissions(c)
 }
 
 // GetAgentsByClass operation middleware
@@ -6993,6 +8632,40 @@ func (siw *ServerInterfaceWrapper) UninstallApp(c *gin.Context) {
 	}
 
 	siw.Handler.UninstallApp(c, appId, version, params)
+}
+
+// CreateAppPreparation operation middleware
+func (siw *ServerInterfaceWrapper) CreateAppPreparation(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "app_id" -------------
+	var appId string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "app_id", c.Param("app_id"), &appId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter app_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// ------------- Path parameter "version" -------------
+	var version string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "version", c.Param("version"), &version, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter version: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.CreateAppPreparation(c, appId, version)
 }
 
 // ListBlueprints operation middleware
@@ -7794,9 +9467,25 @@ func (siw *ServerInterfaceWrapper) DeleteDependencyBinding(c *gin.Context) {
 		return
 	}
 
-	// ------------- Required query parameter "key" -------------
+	// ------------- Optional query parameter "match" -------------
 
-	err = runtime.BindQueryParameterWithOptions("form", true, true, "key", c.Request.URL.Query(), &params.Key, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "match", c.Request.URL.Query(), &params.Match, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter match: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// ------------- Optional query parameter "agent_id" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "agent_id", c.Request.URL.Query(), &params.AgentId, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter agent_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// ------------- Optional query parameter "key" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "key", c.Request.URL.Query(), &params.Key, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
 	if err != nil {
 		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter key: %w", err), http.StatusBadRequest)
 		return
@@ -7845,6 +9534,14 @@ func (siw *ServerInterfaceWrapper) ListDependencyBindings(c *gin.Context) {
 		return
 	}
 
+	// ------------- Optional query parameter "agent_defaults" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "agent_defaults", c.Request.URL.Query(), &params.AgentDefaults, runtime.BindQueryParameterOptions{Type: "boolean", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter agent_defaults: %w", err), http.StatusBadRequest)
+		return
+	}
+
 	for _, middleware := range siw.HandlerMiddlewares {
 		middleware(c)
 		if c.IsAborted() {
@@ -7880,6 +9577,33 @@ func (siw *ServerInterfaceWrapper) SaveDependencyBinding(c *gin.Context) {
 	}
 
 	siw.Handler.SaveDependencyBinding(c, params)
+}
+
+// ListDependencyDefaults operation middleware
+func (siw *ServerInterfaceWrapper) ListDependencyDefaults(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params ListDependencyDefaultsParams
+
+	// ------------- Optional query parameter "organization_id" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "organization_id", c.Request.URL.Query(), &params.OrganizationId, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter organization_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.ListDependencyDefaults(c, params)
 }
 
 // ListDependencyImplementations operation middleware
@@ -7942,6 +9666,51 @@ func (siw *ServerInterfaceWrapper) AddDependencyImplementation(c *gin.Context) {
 	}
 
 	siw.Handler.AddDependencyImplementation(c, params)
+}
+
+// GetDependencyProfileSchema operation middleware
+func (siw *ServerInterfaceWrapper) GetDependencyProfileSchema(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "implementation_id" -------------
+	var implementationId string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "implementation_id", c.Param("implementation_id"), &implementationId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter implementation_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// ------------- Path parameter "version" -------------
+	var version string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "version", c.Param("version"), &version, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter version: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params GetDependencyProfileSchemaParams
+
+	// ------------- Optional query parameter "organization_id" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "organization_id", c.Request.URL.Query(), &params.OrganizationId, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter organization_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.GetDependencyProfileSchema(c, implementationId, version, params)
 }
 
 // ListDependencyProfiles operation middleware
@@ -9151,6 +10920,9 @@ func RegisterHandlersWithOptions(router gin.IRouter, si ServerInterface, options
 	router.GET(options.BaseURL+"/addons/boards/:board_id/messages", wrapper.GetBoardMessageIds)
 	router.POST(options.BaseURL+"/addons/boards/:board_id/messages", wrapper.AddMessageToBoard)
 	router.DELETE(options.BaseURL+"/addons/boards/:board_id/messages/:message_id", wrapper.RemoveMessageFromBoard)
+	router.GET(options.BaseURL+"/api/effect-agreements", wrapper.ListEffectAgreements)
+	router.POST(options.BaseURL+"/api/effect-agreements", wrapper.RecordEffectAgreement)
+	router.DELETE(options.BaseURL+"/api/effect-agreements/:agreement_id", wrapper.WithdrawEffectAgreement)
 	router.POST(options.BaseURL+"/api/guilds", wrapper.CreateGuild)
 	router.DELETE(options.BaseURL+"/api/guilds/:guild_id", wrapper.DeleteGuild)
 	router.GET(options.BaseURL+"/api/guilds/:guild_id", wrapper.GetGuildDetailsById)
@@ -9158,6 +10930,7 @@ func RegisterHandlersWithOptions(router gin.IRouter, si ServerInterface, options
 	router.POST(options.BaseURL+"/api/guilds/:guild_id/agents/:agent_id/files/", wrapper.UploadFileForAgent)
 	router.DELETE(options.BaseURL+"/api/guilds/:guild_id/agents/:agent_id/files/:filename", wrapper.DeleteAgentFile)
 	router.GET(options.BaseURL+"/api/guilds/:guild_id/agents/:agent_id/files/:filename", wrapper.GetFileForAgent)
+	router.GET(options.BaseURL+"/api/guilds/:guild_id/agents/:agent_id/log", wrapper.GetAgentLog)
 	router.POST(options.BaseURL+"/api/guilds/:guild_id/agents/:agent_id/remove", wrapper.RemoveGuildAgent)
 	router.GET(options.BaseURL+"/api/guilds/:guild_id/app", wrapper.GetGuildApp)
 	router.GET(options.BaseURL+"/api/guilds/:guild_id/files/", wrapper.ListFilesForGuild)
@@ -9175,6 +10948,10 @@ func RegisterHandlersWithOptions(router gin.IRouter, si ServerInterface, options
 	router.GET(options.BaseURL+"/api/guilds/:guild_id/upgrades/:upgrade_id", wrapper.GetGuildUpgrade)
 	router.POST(options.BaseURL+"/api/guilds/:guild_id/upgrades/:upgrade_id/apply", wrapper.ApplyGuildUpgrade)
 	router.GET(options.BaseURL+"/api/guilds/:guild_id/:user_id/messages", wrapper.GetHistoricalUserMessages)
+	router.DELETE(options.BaseURL+"/api/me/dependency-defaults", wrapper.DeleteMyDependencyDefault)
+	router.GET(options.BaseURL+"/api/me/dependency-defaults", wrapper.ListMyDependencyDefaults)
+	router.PUT(options.BaseURL+"/api/me/dependency-defaults", wrapper.SaveMyDependencyDefault)
+	router.GET(options.BaseURL+"/api/me/permissions", wrapper.GetMyPermissions)
 	router.GET(options.BaseURL+"/api/registry/agents/", wrapper.GetAgentsByClass)
 	router.GET(options.BaseURL+"/api/registry/message_schema/", wrapper.GetMessageSchemaByClass)
 	router.GET(options.BaseURL+"/capabilities", wrapper.GetForgeCapabilities)
@@ -9198,6 +10975,7 @@ func RegisterHandlersWithOptions(router gin.IRouter, si ServerInterface, options
 	router.POST(options.BaseURL+"/catalog/apps", wrapper.InstallApp)
 	router.POST(options.BaseURL+"/catalog/apps/inspect", wrapper.InspectApp)
 	router.DELETE(options.BaseURL+"/catalog/apps/:app_id/:version", wrapper.UninstallApp)
+	router.POST(options.BaseURL+"/catalog/apps/:app_id/:version/preparations", wrapper.CreateAppPreparation)
 	router.GET(options.BaseURL+"/catalog/blueprints/", wrapper.ListBlueprints)
 	router.POST(options.BaseURL+"/catalog/blueprints/", wrapper.CreateBlueprint)
 	router.GET(options.BaseURL+"/catalog/blueprints/:blueprint_id", wrapper.GetBlueprintById)
@@ -9223,8 +11001,10 @@ func RegisterHandlersWithOptions(router gin.IRouter, si ServerInterface, options
 	router.DELETE(options.BaseURL+"/catalog/dependency-bindings", wrapper.DeleteDependencyBinding)
 	router.GET(options.BaseURL+"/catalog/dependency-bindings", wrapper.ListDependencyBindings)
 	router.PUT(options.BaseURL+"/catalog/dependency-bindings", wrapper.SaveDependencyBinding)
+	router.GET(options.BaseURL+"/catalog/dependency-defaults", wrapper.ListDependencyDefaults)
 	router.GET(options.BaseURL+"/catalog/dependency-implementations", wrapper.ListDependencyImplementations)
 	router.POST(options.BaseURL+"/catalog/dependency-implementations", wrapper.AddDependencyImplementation)
+	router.GET(options.BaseURL+"/catalog/dependency-implementations/:implementation_id/versions/:version/profile-schema", wrapper.GetDependencyProfileSchema)
 	router.GET(options.BaseURL+"/catalog/dependency-profiles", wrapper.ListDependencyProfiles)
 	router.DELETE(options.BaseURL+"/catalog/dependency-profiles/:profile_id", wrapper.DeleteDependencyProfile)
 	router.PUT(options.BaseURL+"/catalog/dependency-profiles/:profile_id", wrapper.SaveDependencyProfile)

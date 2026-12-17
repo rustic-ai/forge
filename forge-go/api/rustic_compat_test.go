@@ -113,6 +113,36 @@ func TestRusticMessagesRoute_ShapesStudioEnvelope(t *testing.T) {
 	require.Len(t, body, 1)
 	require.Equal(t, "999", body[0]["id"])
 	require.Equal(t, "MarkdownFormat", body[0]["format"])
+	require.NotContains(t, body[0], "presentation")
+	require.NotContains(t, body[0], "isError")
+
+	// History replay carries a step's presentation and the error mark.
+	step := protocol.PresentationStep
+	marked := protocol.NewMessage()
+	marked.ID = 1000
+	marked.Format = "Text"
+	marked.Payload = json.RawMessage(`{"text":"searching"}`)
+	marked.Topics = protocol.TopicsFromString("user_notifications:local-user-123")
+	marked.Thread = []uint64{1000}
+	marked.Presentation = &step
+	marked.IsErrorMessage = true
+	marked.Normalize()
+	require.NoError(t, msgClient.PublishMessage(context.Background(), "g1", "user_notifications:local-user-123", &marked))
+
+	rr = httptest.NewRecorder()
+	router.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/rustic/api/guilds/g1/local-user-123/messages", nil))
+	require.Equal(t, http.StatusOK, rr.Code)
+	body = nil
+	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &body))
+	var replayed map[string]interface{}
+	for _, entry := range body {
+		if entry["id"] == "1000" {
+			replayed = entry
+		}
+	}
+	require.NotNil(t, replayed, "the marked message was not replayed: %v", body)
+	require.Equal(t, "step", replayed["presentation"])
+	require.Equal(t, true, replayed["isError"])
 }
 
 func TestRusticFileRoutes_ProxyStyleRewrite(t *testing.T) {

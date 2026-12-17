@@ -20,24 +20,81 @@ import (
 // agent's needs (launch profiles, then app, then organization defaults). Of
 // the caller's dependency_map it keeps only the specs of profiles chosen at
 // launch (guild.AgentBindingPlan). It returns the profiles bound to the
-// agent, which its credentials follow.
+// agent, which its credentials follow. An agent with an effect its guild's
+// owner hasn't agreed to is refused, 422 effect_not_agreed, and so is one
+// whose effects can't be checked, 422 effect_check_failed: neither is created
+// (effect-consent.md, "Every path reaches it").
 func (s *Server) prepareAddedAgent(guildModel *store.GuildModel, agent *protocol.AgentSpec, launchProfiles []string) ([]string, int, error) {
 	if status, err := s.pinAddedAgent(guildModel, agent); err != nil {
 		return nil, status, err
 	}
 	guildSpec := store.ToGuildSpec(guildModel)
 	plan, err := guild.AgentBindingPlan(agent, guildSpec, s.store, guildModel.OrganizationID, launchProfiles)
+	if guild.IsLockUnreadable(err) {
+		// A misconfiguration (forge_misconfigured), never another version.
+		return nil, http.StatusInternalServerError, err
+	}
 	if err != nil {
 		return nil, http.StatusUnprocessableEntity, err
 	}
 	if err := plan.Error(); err != nil {
 		return nil, http.StatusUnprocessableEntity, err
 	}
+	if err := dependencies.StoreVirtualProfiles(s.store, guildModel.OrganizationID, plan); err != nil {
+		return nil, http.StatusInternalServerError, err
+	}
 	plan.ApplyToAgent(agent, guildSpec.DependencyMap)
 	dependencies.AddAgentResolverPackages(agent, plan.PackagesByAgent()[agent.ID])
 	bound := plan.ProfilesByAgent()[agent.ID]
 	sort.Strings(bound)
+	if err := s.checkAddedAgentEffects(guildModel, agent, appendProfiles(launchProfiles, bound)); err != nil {
+		return nil, http.StatusUnprocessableEntity, err
+	}
 	return bound, http.StatusOK, nil
+}
+
+// effectRefusalError refuses an added agent for its effects: those not
+// agreed, or a check that couldn't run.
+type effectRefusalError struct {
+	unmet    []LaunchRequirement
+	checkErr error
+}
+
+func (e *effectRefusalError) Error() string {
+	if e.checkErr != nil {
+		return "Forge couldn't check what the agent does outside the chat window: " + e.checkErr.Error()
+	}
+	return effectRefusalDetail(e.unmet)
+}
+
+// checkAddedAgentEffects evaluates an added agent's effects, with the
+// guild's map, for the guild's owner from the database. The guild's map
+// keeps its bindings, so once its effects are agreed the agent is asked only
+// about its own.
+func (s *Server) checkAddedAgentEffects(guildModel *store.GuildModel, agent *protocol.AgentSpec, profiles []string) error {
+	reg, err := s.agentRegistry()
+	if err != nil {
+		return &effectRefusalError{checkErr: err}
+	}
+	guildSpec := store.ToGuildSpec(guildModel)
+	guildSpec.Agents = []protocol.AgentSpec{*agent}
+	requirements, err := launchEffectRequirements(s.store, reg, s.Deployment(), guildSpec, map[string][]string{agent.ID: profiles},
+		[]string{agent.ID}, guildModel.OrganizationID, storedEffectContext(guildModel))
+	if err != nil {
+		return &effectRefusalError{checkErr: err}
+	}
+	if unmet := unmetEffects(requirements); len(unmet) > 0 {
+		return &effectRefusalError{unmet: unmet}
+	}
+	return nil
+}
+
+func appendProfiles(profiles, more []string) []string {
+	out := append([]string(nil), profiles...)
+	for _, id := range more {
+		out = appendUniqueProfileKey(out, id)
+	}
+	return out
 }
 
 // pinAddedAgent sets an added agent's app and lock from the guild's app

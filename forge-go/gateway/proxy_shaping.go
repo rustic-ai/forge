@@ -377,6 +377,10 @@ func proxyApplyAdditionalTransforms(guildID, baseOrigin, format string, raw inte
 		transformedData = proxyTransformAnomaly(msgData)
 	case "AgentsHealthReport":
 		transformedFormat = "healthReport"
+	case "AgentActivityUpdate":
+		// The manager's activity map, passed unchanged (launch-verdicts-and-agent-status.md,
+		// "How the manager publishes it").
+		transformedFormat = "agentActivity"
 	case "StopGuildResponse":
 		transformedFormat = "stoppingChat"
 	case "ParticipantList":
@@ -482,6 +486,12 @@ func proxyMarshalOutgoingMessage(msg protocol.Message, guildID, baseOrigin strin
 	}
 	if msg.ProcessStatus != nil {
 		out["processStatus"] = string(*msg.ProcessStatus)
+	}
+	if msg.Presentation != nil {
+		out["presentation"] = string(*msg.Presentation)
+	}
+	if msg.IsErrorMessage {
+		out["isError"] = true
 	}
 	if msg.ForwardHeader != nil {
 		out["sender"] = msg.ForwardHeader.OnBehalfOf

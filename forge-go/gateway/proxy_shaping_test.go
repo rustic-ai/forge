@@ -242,3 +242,57 @@ func TestStopGuildRequestAliasExpands(t *testing.T) {
 	require.Equal(t, stopFmt, proxyNormalizeIncomingFormat("stopGuildRequest"))
 	require.Equal(t, stopFmt, normalizeIncomingFormat("stopGuildRequest"))
 }
+
+// The manager's activity map reaches Studio as agentActivity with its data unchanged
+// (launch-verdicts-and-agent-status.md, "How the manager publishes it").
+func TestProxyMarshalOutgoingMessage_AgentActivityUpdatePassesDataUnchanged(t *testing.T) {
+	payload := `{"activity":{"agent-1":{"kind":"working","since":"2026-12-14T10:00:00.123Z","reason":null},` +
+		`"agent-2":{"kind":"waiting_for_user","since":"2026-12-14T09:59:00Z","reason":"Solve it in the Chrome window to continue."},` +
+		`"agent-3":{"kind":"idle","since":"2026-12-14T09:58:00Z","reason":null}},` +
+		`"generated_at":"2026-12-14T10:00:01.000Z"}`
+	msg := protocol.NewMessage()
+	msg.ID = 12347
+	msg.Format = agentActivityUpdateFmt
+	msg.Topics = protocol.TopicsFromString(guildActivityTopic)
+	msg.Priority = int(protocol.PriorityNormal)
+	msg.Payload = json.RawMessage(payload)
+
+	raw, err := proxyMarshalOutgoingMessage(msg, "g1", "http://localhost:3001")
+	require.NoError(t, err)
+
+	var out map[string]interface{}
+	require.NoError(t, json.Unmarshal(raw, &out))
+	require.Equal(t, "agentActivity", out["format"])
+	require.Nil(t, out["payload"])
+
+	var want interface{}
+	require.NoError(t, json.Unmarshal([]byte(payload), &want))
+	require.Equal(t, want, out["data"])
+}
+
+func TestProxyMarshalOutgoingMessage_PresentationAndIsErrorOnlyWhenSet(t *testing.T) {
+	shape := func(msg protocol.Message) map[string]interface{} {
+		t.Helper()
+		raw, err := proxyMarshalOutgoingMessage(msg, "g1", "http://localhost:3001")
+		require.NoError(t, err)
+		var out map[string]interface{}
+		require.NoError(t, json.Unmarshal(raw, &out))
+		return out
+	}
+
+	plain := protocol.NewMessage()
+	plain.ID = 1
+	plain.Format = "Text"
+	plain.Payload = json.RawMessage(`{"text":"answer"}`)
+	out := shape(plain)
+	require.NotContains(t, out, "presentation")
+	require.NotContains(t, out, "isError")
+
+	step := protocol.PresentationStep
+	marked := plain
+	marked.Presentation = &step
+	marked.IsErrorMessage = true
+	out = shape(marked)
+	require.Equal(t, "step", out["presentation"])
+	require.Equal(t, true, out["isError"])
+}

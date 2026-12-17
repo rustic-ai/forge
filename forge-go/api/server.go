@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -19,8 +20,8 @@ import (
 	"github.com/rustic-ai/forge/forge-go/infraevents"
 	"github.com/rustic-ai/forge/forge-go/keychain"
 	"github.com/rustic-ai/forge/forge-go/launchevents"
+	"github.com/rustic-ai/forge/forge-go/logstore"
 	"github.com/rustic-ai/forge/forge-go/messaging"
-	"github.com/rustic-ai/forge/forge-go/modelfit"
 	"github.com/rustic-ai/forge/forge-go/oauth"
 	"github.com/rustic-ai/forge/forge-go/protocol"
 	"github.com/rustic-ai/forge/forge-go/registry"
@@ -29,6 +30,12 @@ import (
 )
 
 type Server struct {
+	// builtInNode is set when this server runs a built-in node (--with-client).
+	builtInNode bool
+	// leadership, when set, is the leader lease: endpoints that decide a placement go to the leader.
+	leadership Leadership
+	// decisions, when set, is the leader's reconciler: Relaunch and Retry decide from it.
+	decisions LeaderDecisions
 	// dependencyWrites runs an organization's dependency profile and
 	// binding changes one at a time: each checks the others' results.
 	dependencyWrites orgLocks
@@ -42,7 +49,6 @@ type Server struct {
 	fileStore          *filesystem.LocalFileStore
 	localUI            *localUIState
 	observeService     *observeService
-	modelFit           *modelFitService
 	oauthManager       *oauth.Manager
 	oauthTokens        *oauth.CachedTokenStore
 	oauthClients       *oauth.CachedClientCredentialsStore
@@ -51,6 +57,13 @@ type Server struct {
 	launchPreflights   *launchPreflightCache
 	launchPreparations *launchPreparationStore
 	preparationControl control.ControlPlane
+	// liveRecords, when set, are the node records the agent log endpoint reads a running launch's
+	// node from.
+	liveRecords LiveRecords
+	// logStore is the shared log store the nodes write and this server reads (WithAgentLog);
+	// logStoreMismatches the nodes writing another store, logged once each.
+	logStore           *logstore.Store
+	logStoreMismatches sync.Map
 	upgradePlanStore   *upgradePlanCache
 	// upgradeOwner names this server when it claims a chat update.
 	upgradeOwner string
@@ -153,14 +166,20 @@ func (s *Server) WithSecureStores(provider *secrets.CachedProvider) error {
 	if err != nil {
 		return err
 	}
-	if err := validateCredentialCatalog(credentialRegistry, profiles); err != nil {
-		return fmt.Errorf("validate credential declarations: %w", err)
+	// Labels are checked per organization, and a clash no longer stops Forge
+	// (profile-schema.md, "Labels at startup"): an agent whose own
+	// requirements merge two labels is refused when it is resolved.
+	for orgID, err := range validateCredentialCatalogByOrg(credentialRegistry, profiles) {
+		slog.Warn("an organization's credential labels clash; launches that need both are refused", "org_id", orgID, "error", err)
 	}
 	for key, profile := range profiles {
 		if err := s.activateProfileOAuth(key, profile.Requirements); err != nil {
 			return err
 		}
 	}
+	// The other versions a profile may be bound to bring their own
+	// (implementation-version-per-launch.md).
+	s.activateAllVersionsOAuth()
 	s.credentialRegistry = credentialRegistry
 	keychain.SetOAuthManager(s.oauthManager)
 	secretStore := secrets.NewKeychainSecretStore()
@@ -175,11 +194,11 @@ func (s *Server) WithSecureStores(provider *secrets.CachedProvider) error {
 // ResolveAgentCredentialRequirements recomputes the exact Forge-owned
 // credential declaration for one persisted agent. The result is carried only
 // in the internal spawn envelope and is never written into AgentSpec.
-func (s *Server) ResolveAgentCredentialRequirements(agent *protocol.AgentSpec, dependencyProfiles []string, orgID string) (protocol.CredentialRequirements, error) {
+func (s *Server) ResolveAgentCredentialRequirements(agent *protocol.AgentSpec, guildMap map[string]protocol.DependencySpec, dependencyProfiles []string, orgID string) (protocol.CredentialRequirements, error) {
 	if s.credentialRegistry == nil {
 		return protocol.CredentialRequirements{}, fmt.Errorf("credential registry is not configured")
 	}
-	return ResolveAgentCredentialRequirements(agent, dependencyProfiles, s.credentialRegistry, s.store, orgID)
+	return ResolveAgentCredentialRequirements(agent, guildMap, dependencyProfiles, s.credentialRegistry, s.store, orgID)
 }
 
 // activateProfileOAuth lets the OAuth manager request the scopes a
@@ -231,17 +250,6 @@ func (s *Server) WithObservability(mode, sqliteDBPath string) *Server {
 	return s
 }
 
-func (s *Server) WithModelFit(catalogPath string, profiler modelfit.Profiler) *Server {
-	if profiler == nil {
-		profiler = modelfit.DefaultProfiler{}
-	}
-	if strings.TrimSpace(catalogPath) == "" {
-		catalogPath = forgepath.LocalModelCatalogPath()
-	}
-	s.modelFit = newModelFitService(catalogPath, profiler)
-	return s
-}
-
 func (s *Server) Start(ctx context.Context) error {
 	if err := s.ValidateConfiguration(); err != nil {
 		return err
@@ -251,14 +259,17 @@ func (s *Server) Start(ctx context.Context) error {
 
 	s.server = &http.Server{
 		Addr:    s.listenAddr,
-		Handler: WithLogging(WithRecovery(WithCORS(WithJSONResponse(WithTelemetry("forge.http", router))))),
+		Handler: WithLogging(WithRecovery(WithCORS(WithJSONResponse(WithTelemetry("forge.http", WithLeaderForwarding(s.leadership, router)))))),
 	}
 
 	// Settle chat updates a stopped server left half done.
 	if s.store != nil {
 		s.StartAppUpgradeRecovery(ctx)
 		s.StartAppStoreRefresh(ctx)
+		s.StartImplementationVersionChecks(ctx)
+		s.StartDependencyIntegrityCheck(ctx)
 	}
+	s.StartLogStoreSweep(ctx)
 
 	errChan := make(chan error, 1)
 	go func() {
@@ -311,8 +322,8 @@ func (s *Server) buildRouter() *gin.Engine {
 		router.GET("/dependencies", wrapHTTP(handleListConfiguredDependencies(s.store, s.dependencyOrgID)))
 		router.GET("/dependencies/provided-type/:provided_type", wrapHTTPWithPathValues(handleListConfiguredDependencies(s.store, s.dependencyOrgID), "provided_type"))
 		router.GET("/catalog/agents/:class_name/dependencies", wrapHTTPWithPathValues(handleGetCatalogAgentDependenciesByClassName(s.store), "class_name"))
-		router.GET("/ws/guilds/:id/usercomms/:user_id/:user_name", wrapHTTPWithPathValues(gateway.UserCommsHandler(s.msgClient, s.store, gemGen), "id", "user_id", "user_name"))
-		router.GET("/ws/guilds/:id/syscomms/:user_id", wrapHTTPWithPathValues(gateway.SysCommsHandler(s.msgClient, s.store, gemGen), "id", "user_id"))
+		router.GET("/ws/guilds/:id/usercomms/:user_id/:user_name", wrapHTTPWithPathValues(s.guildRoute(PermissionGuildOpen, "id", s.onlyTheCaller(gateway.UserCommsHandler(s.msgClient, s.store, gemGen))), "id", "user_id", "user_name"))
+		router.GET("/ws/guilds/:id/syscomms/:user_id", wrapHTTPWithPathValues(s.guildRoute(PermissionGuildOpen, "id", s.onlyTheCaller(gateway.SysCommsHandler(s.msgClient, s.store, gemGen))), "id", "user_id"))
 
 		// Contract-first REST surface. Secrets and OAuth are part of this
 		// generated surface too; their handlers guard on the relevant manager
@@ -332,9 +343,7 @@ func (s *Server) buildRouter() *gin.Engine {
 	}
 	if enableUI {
 		s.registerRusticUIRoutes(router, gemGen)
-		router.GET("/rustic/modelfit/local-models", wrapHTTP(s.handleListLocalModelFits()))
-		router.GET("/rustic/modelfit/capabilities", wrapHTTP(s.handleGetModelFitCapabilities()))
-		router.GET("/rustic/observe/guilds/:guild_id/messages/:msg_id/spans", wrapHTTPWithPathValues(s.handleObserveMessageSpans(), "guild_id", "msg_id"))
+		router.GET("/rustic/observe/guilds/:guild_id/messages/:msg_id/spans", wrapHTTPWithPathValues(s.guildRoute(PermissionGuildOpen, "guild_id", s.handleObserveMessageSpans()), "guild_id", "msg_id"))
 		router.GET("/rustic/catalog/blueprints/:blueprint_id/dependencies", wrapHTTPWithPathValues(handleGetBlueprintDependencies(s.store), "blueprint_id"))
 		router.GET("/rustic/dependencies", wrapHTTP(handleListConfiguredDependencies(s.store, s.dependencyOrgID)))
 		router.GET("/rustic/dependencies/provided-type/:provided_type", wrapHTTPWithPathValues(handleListConfiguredDependencies(s.store, s.dependencyOrgID), "provided_type"))

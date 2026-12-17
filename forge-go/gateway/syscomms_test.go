@@ -114,6 +114,16 @@ func TestSysCommsConnectionAnnounce(t *testing.T) {
 		assert.Equal(t, "sys_comms_socket:u1", *msg.Sender.ID)
 		assert.Equal(t, "rustic_ai.core.guild.agent_ext.mixins.health.HealthCheckRequest", msg.Format)
 		assert.Contains(t, string(msg.Payload), "checktime")
+		// The time is aware UTC, never naive local time (agent-state-authority.md, "Times").
+		var check struct {
+			Checktime string `json:"checktime"`
+		}
+		require.NoError(t, json.Unmarshal(msg.Payload, &check))
+		parsed, err := time.Parse(time.RFC3339Nano, check.Checktime)
+		require.NoError(t, err, "checktime %q must carry an offset", check.Checktime)
+		_, offset := parsed.Zone()
+		assert.Equal(t, 0, offset, "checktime %q must be UTC", check.Checktime)
+		assert.WithinDuration(t, time.Now(), parsed, time.Minute)
 
 	case <-time.After(2 * time.Second):
 		t.Fatal("Timeout waiting for HealthCheckRequest announcement")
@@ -270,6 +280,57 @@ func TestSysCommsEgressPassthrough(t *testing.T) {
 	assert.Equal(t, id3.ToInt(), readMsg3.ID)
 	assert.Equal(t, infraevents.Format, readMsg3.Format)
 	assert.Equal(t, `{"kind":"agent.process.started"}`, string(readMsg3.Payload))
+}
+
+// The socket subscribes to guild_activity_topic, guild-namespaced like guild_status_topic,
+// and delivers the manager's AgentActivityUpdate (launch-verdicts-and-agent-status.md,
+// "How the manager publishes it").
+func TestSysCommsDeliversAgentActivity(t *testing.T) {
+	ts, mr, msgClient, _, cleanup := setupSysTestServer(t)
+	defer cleanup()
+
+	conn, _ := connectSysWS(t, ts, "g1", "u1")
+	defer func() { _ = conn.Close() }()
+
+	// The initial HealthCheckRequest also proves the subscription is attached.
+	require.NoError(t, conn.SetReadDeadline(time.Now().Add(2*time.Second)))
+	_, initialPayload, err := conn.ReadMessage()
+	require.NoError(t, err)
+	var initialMsg protocol.Message
+	require.NoError(t, json.Unmarshal(initialPayload, &initialMsg))
+	require.Equal(t, "rustic_ai.core.guild.agent_ext.mixins.health.HealthCheckRequest", initialMsg.Format)
+
+	// The subscription is on the guild's namespaced channel.
+	channels := mr.PubSubChannels("g1:guild_activity_topic")
+	assert.Contains(t, channels, "g1:guild_activity_topic")
+
+	gen, _ := protocol.NewGemstoneGenerator(0)
+	id, _ := gen.Generate(protocol.PriorityNormal)
+	payload := `{"activity":{"agent-1":{"kind":"working","since":"2026-12-14T10:00:00.123Z","reason":null}},"generated_at":"2026-12-14T10:00:01.000Z"}`
+	update := &protocol.Message{
+		ID:      id.ToInt(),
+		Format:  "rustic_ai.core.guild.agent_ext.mixins.health.AgentActivityUpdate",
+		Payload: json.RawMessage(payload),
+	}
+	require.NoError(t, msgClient.PublishMessage(context.Background(), "g1", "guild_activity_topic", update))
+
+	require.NoError(t, conn.SetReadDeadline(time.Now().Add(2*time.Second)))
+	_, p, err := conn.ReadMessage()
+	require.NoError(t, err)
+	var got protocol.Message
+	require.NoError(t, json.Unmarshal(p, &got))
+	assert.Equal(t, id.ToInt(), got.ID)
+	assert.Equal(t, "rustic_ai.core.guild.agent_ext.mixins.health.AgentActivityUpdate", got.Format)
+	assert.JSONEq(t, payload, string(got.Payload))
+
+	// Another guild's activity never reaches this socket.
+	other, _ := gen.Generate(protocol.PriorityNormal)
+	require.NoError(t, msgClient.PublishMessage(context.Background(), "g2", "guild_activity_topic", &protocol.Message{
+		ID: other.ToInt(), Format: update.Format, Payload: json.RawMessage(payload),
+	}))
+	require.NoError(t, conn.SetReadDeadline(time.Now().Add(300*time.Millisecond)))
+	_, _, err = conn.ReadMessage()
+	assert.Error(t, err, "a message from another guild was delivered")
 }
 
 func TestSysCommsIngressDropsMessagesMissingFormatOrPayload(t *testing.T) {

@@ -11,6 +11,7 @@ import (
 	"github.com/rustic-ai/forge/forge-go/api/contract"
 	"github.com/rustic-ai/forge/forge-go/guild/store"
 	"github.com/rustic-ai/forge/forge-go/scheduler"
+	"github.com/rustic-ai/forge/forge-go/version"
 	"github.com/stretchr/testify/require"
 )
 
@@ -92,7 +93,7 @@ func TestContractRouterNodeHeartbeatRouteUsesPathParam(t *testing.T) {
 	require.NoError(t, err)
 	router := buildContractTestRouter(t, db)
 
-	registerBody := []byte(`{"node_id":"node-1","capacity":{"cpus":2,"memory":1024,"gpus":0}}`)
+	registerBody := []byte(`{"node_id":"node-1","capacity":{"cpus":2,"memory":1024,"gpus":0},"forge_version":"` + version.Version + `"}`)
 	registerReq := httptest.NewRequest(http.MethodPost, "/nodes/register", bytes.NewReader(registerBody))
 	registerReq.Header.Set("Content-Type", "application/json")
 	registerRec := httptest.NewRecorder()

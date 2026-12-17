@@ -89,7 +89,8 @@ func TestAPIDTOs_JSONRoundTrip_FullMatrix(t *testing.T) {
 		{
 			name: "NodeRegistrationRequest",
 			v: NodeRegistrationRequest{
-				NodeID: "node-1",
+				NodeID:       "node-1",
+				ForgeVersion: "0.11.0",
 				Capacity: scheduler.ResourceCapacity{
 					CPUs: 8, Memory: 16384, GPUs: 1,
 				},

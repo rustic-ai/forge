@@ -47,6 +47,9 @@ type DepManifest struct {
 	ProvidedType string            `json:"provided_type"`
 	Publisher    string            `json:"publisher,omitempty"`
 	Files        map[string]string `json:"files"`
+	// Engines repeats implementation.yaml's engines, so a store reads them
+	// from the manifest. Written only when the implementation has any.
+	Engines map[string]string `json:"engines,omitempty"`
 }
 
 // DepPackage is a .rdep package in memory.
@@ -69,6 +72,7 @@ func NewDepPackage(implementationYAML []byte, publisher string) (*DepPackage, er
 			Schema: DepSchemaVersion, Kind: "dependency", ID: impl.ID, Version: impl.Version, ProvidedType: impl.ProvidedType,
 			Publisher: strings.TrimSpace(publisher),
 			Files:     map[string]string{DepImplementationFile: depSHA256(implementationYAML)},
+			Engines:   copyEngines(impl.Engines),
 		},
 		Implementation: impl,
 		implementation: append([]byte(nil), implementationYAML...),
@@ -237,7 +241,7 @@ func ReadDepPackage(data []byte) (*DepPackage, error) {
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&manifest); err != nil {
-		return nil, fmt.Errorf("manifest.json: %w", err)
+		return nil, fmt.Errorf("manifest.json: %w%s", err, needsNewerForge(lenientEngines(raw)))
 	}
 	if manifest.Schema != DepSchemaVersion || manifest.Kind != "dependency" {
 		return nil, fmt.Errorf("manifest.json is not a schema %d dependency manifest", DepSchemaVersion)
@@ -256,10 +260,36 @@ func ReadDepPackage(data []byte) (*DepPackage, error) {
 	if impl.ID != manifest.ID || impl.Version != manifest.Version || impl.ProvidedType != manifest.ProvidedType {
 		return nil, errors.New("manifest.json and implementation.yaml name different implementations")
 	}
+	if !sameEngines(impl.Engines, manifest.Engines) {
+		return nil, errors.New("manifest.json and implementation.yaml list different engines")
+	}
 	return &DepPackage{
 		Manifest: manifest, Implementation: impl, implementation: implementation,
 		manifestRaw: append([]byte(nil), raw...), signatures: signatures,
 	}, nil
+}
+
+func copyEngines(engines map[string]string) map[string]string {
+	if len(engines) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(engines))
+	for engine, constraint := range engines {
+		out[engine] = constraint
+	}
+	return out
+}
+
+func sameEngines(a, b map[string]string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for engine, constraint := range a {
+		if other, ok := b[engine]; !ok || other != constraint {
+			return false
+		}
+	}
+	return true
 }
 
 func depSHA256(data []byte) string {

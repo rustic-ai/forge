@@ -9,6 +9,9 @@ import (
 
 	"github.com/alicebob/miniredis/v2"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/rustic-ai/forge/forge-go/guild/store"
 )
 
 func TestServerE2E_Redis_Disconnection(t *testing.T) {
@@ -26,11 +29,10 @@ func TestServerE2E_Redis_Disconnection(t *testing.T) {
 	}
 
 	cfg := &ServerConfig{
-		DatabaseURL:        "file:testnodedisco?mode=memory&cache=shared",
-		RedisURL:           s.Addr(),
-		ListenAddress:      getTestPort(9400, 0),
-		DataDir:            dataDir,
-		LeaderElectionMode: "redis",
+		DatabaseURL:   "file:testnodedisco?mode=memory&cache=shared",
+		RedisURL:      s.Addr(),
+		ListenAddress: getTestPort(9400, 0),
+		DataDir:       dataDir,
 	}
 
 	go func() {
@@ -42,17 +44,20 @@ func TestServerE2E_Redis_Disconnection(t *testing.T) {
 
 	time.Sleep(3 * time.Second)
 
-	leaderKey, err := s.Get("forge:control:leader")
-	assert.NoError(t, err)
-	assert.Contains(t, leaderKey, "server-")
-	t.Logf("Leader elected: %s", leaderKey)
+	// The database makes the leader; Redis carries messages and node records only.
+	db, err := store.NewGormStore(store.DriverSQLite, cfg.DatabaseURL)
+	require.NoError(t, err)
+	row, err := db.GetLeader()
+	require.NoError(t, err)
+	assert.Contains(t, row.Holder, "server-")
+	t.Logf("Leader elected: %s", row.Holder)
 
-	// Simulate catastrophic backend Redis failure (network partition or DB crash)
+	// Simulate catastrophic backend Redis failure (network partition or crash).
 	s.Close()
-
-	// Wait for the heartbeat ticker in RedisElector (runs every TTL/3, so ~1.6s for 5s TTL)
-	// to fail and step down.
 	time.Sleep(3 * time.Second)
 
-	// Since go tests capture output, this test primarily ensures that the disconnection doesn't panic the Server.
+	// A Redis outage stops neither the server nor its leadership: the lease is in the database.
+	again, err := db.GetLeader()
+	require.NoError(t, err)
+	assert.Equal(t, row.Token, again.Token)
 }

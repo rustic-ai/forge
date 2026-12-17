@@ -192,3 +192,14 @@ func processExists(pid int) bool {
 	err := syscall.Kill(pid, 0)
 	return err == nil || err == syscall.EPERM
 }
+
+// killProcessGroup kills every process of a group.
+func killProcessGroup(pgid int) error {
+	if err := syscall.Kill(-pgid, syscall.SIGKILL); err != nil && err != syscall.ESRCH {
+		return err
+	}
+	return nil
+}
+
+// processGroupExists reports whether a process group still has a live member.
+func processGroupExists(pgid int) bool { return unixProcessGroupExists(pgid) }

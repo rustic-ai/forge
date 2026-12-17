@@ -15,9 +15,11 @@ const (
 // MaxBackoff is the longest delay ComputeBackoff returns: MaxDelay plus its +25% jitter.
 const MaxBackoff = MaxDelay + MaxDelay/4
 
-// RestartingStatusTTL keeps a "restarting" status alive through the longest backoff before the
-// restart, with margin for the relaunch itself to write its next status.
-const RestartingStatusTTL = MaxBackoff + 15*time.Second
+// StatusTTL is the one TTL of every status (agent-state-authority.md, "The node keeps the status").
+// The node writes the status of every launch in its inventory again on each lease renewal
+// (nodestate.RenewEvery), so a status lives as long as its launch is listed; it is below
+// nodestate.LeaseTTL, so a fenced node's statuses are gone before its launches are re-placed.
+const StatusTTL = 20 * time.Second
 
 // ComputeBackoff returns an exponential backoff duration with ±25% jitter.
 // Returns 0 when max retries are exceeded.

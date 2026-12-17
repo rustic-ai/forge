@@ -1,12 +1,21 @@
 # Reconciler & Recovery Internals
 
-The Reconciler is Forge's self-healing loop: it is the only component allowed to evict dead nodes, retry stuck dispatches, and re-place orphaned agents, and it only runs on whichever server instance currently holds cluster leadership.
+The Reconciler is Forge's self-healing loop: it compares what each node reports it runs with the placements the leader holds, retries stuck dispatches, and re-places launches whose node lost them. It acts only on the server replica that holds the [leader lease](leader-election/), and only once that replica's term has started.
 
-## Leader-gated tick
+## Tickers and leader gating
 
-`NewReconciler(registry, placementMap, transport, elector, statusStore, config)` starts a ticker at `ReconcileInterval` (default 15s). On every tick it checks `elector.IsLeader()` before doing anything:
+`NewReconciler(registry, placementMap, transport, elector, statusStore, config, opts...)` runs three tickers (`scheduler/reconciler.go`):
+
+| Ticker | Period | Runs on | Does |
+|---|---|---|---|
+| Record poll | `RecordPollInterval` (5s) | Every replica | Reads every node record into its `NodeRegistry`; on the leader, reconciles the nodes whose record changed and those whose lease expired |
+| Full pass | `ReconcileInterval` (15s) | Leader only | The ordered passes below |
+| Retry check | `RetryCheckInterval` (1s) | Leader only | `processDueRetries` |
 
 ```go
+case <-recordTicker.C:
+    // Every replica reads the records into its registry; only the leader acts on them.
+    r.pollRecords(ctx, false)
 case <-ticker.C:
     if r.elector != nil && !r.elector.IsLeader() {
         continue
@@ -14,163 +23,182 @@ case <-ticker.C:
     r.reconcile(ctx)
 ```
 
-Non-leader replicas tick the same clock but do no work — they simply wait to be promoted. This is what makes reconciliation safe to run on every server process: at most one of them ever mutates `NodeRegistry` or `PlacementMap` state at a time. See [Leader Election](leader-election/) for how `RedisElector`, `RaftElector`, and `SingleNodeElector` decide who that is.
+The server wraps the elector so `IsLeader()` is false until the new term has loaded the placements table (`termElector`, `agent/leader_term.go`). So the reconciler never judges an empty cache. Every placement write it makes is also fenced by the leader token, so a deposed leader's late write is refused by the database.
 
-!!! note "Why leader-gating matters here specifically"
-    The Reconciler deregisters nodes, removes placements, and re-pushes spawn requests onto the global queue. If two servers ran this concurrently against a split view of `NodeRegistry`, you'd get duplicate re-enqueues and double-scheduled agents. Gating the entire `reconcile()` call behind `IsLeader()` — not just individual mutations — removes that class of bug entirely.
+## The ordered passes
 
-## The five ordered phases
-
-Each leader tick runs exactly five phases, always in this order:
+Each full pass runs, in order:
 
 ```go
-r.reconcileDeadNodes(ctx)
+r.pollRecords(ctx, true)      // every record, changed or not
+r.reconcileStatuses(ctx)
 r.reconcileAccepted(ctx)
 r.reconcileStaleDispatches(ctx)
 r.reconcileStaleAcks(ctx)
+r.processDueRetries(ctx)
 r.cleanupFailedPlacements()
 ```
 
-```mermaid
-flowchart TD
-    T[Tick: ReconcileInterval] --> L{elector.IsLeader?}
-    L -- no --> T
-    L -- yes --> A[1. reconcileDeadNodes]
-    A --> B[2. reconcileAccepted]
-    B --> C[3. reconcileStaleDispatches]
-    C --> D[4. reconcileStaleAcks]
-    D --> E[5. cleanupFailedPlacements]
-    E --> T
-```
-
-The order is deliberate. Dead-node eviction runs first so that orphaned placements are freed and re-enqueued before the later phases evaluate timeouts against them — an agent that was on a node that just died should be re-queued as a fresh spawn, not aged through the stale-dispatch/stale-ack machinery. `reconcileAccepted` retries placements that never made it past `MarkAccepted` (the server reverts here on scheduling/push failure). `reconcileStaleDispatches` and `reconcileStaleAcks` then handle the two points where a spawn can silently stall in flight. `cleanupFailedPlacements` runs last because it only removes placements the earlier phases have already marked terminal.
-
-| Phase | Looks at | Triggers on |
+| Pass | Looks at | Triggers on |
 |---|---|---|
-| `reconcileDeadNodes` | `NodeRegistry` heartbeats | `time.Since(LastHeartbeat) > DeadNodeTimeout` |
-| `reconcileAccepted` | Placements stuck in `accepted` | Retry of failed schedule/push |
-| `reconcileStaleDispatches` | Placements in `dispatched` | Older than `AckTimeout`, cross-checked against `AgentStatusStore` |
-| `reconcileStaleAcks` | Placements in `acknowledged` | Older than `LaunchTimeout`, never reached `running` |
-| `cleanupFailedPlacements` | Placements in `failed` | Older than `FailedCleanupAge` |
+| `pollRecords` | Node records (lease and inventory) | The rows of the table below; expired leases |
+| `reconcileStatuses` | In-flight placements | A `failed` status of the placement's launch and generation (the inventory decides everything else) |
+| `reconcileAccepted` | Placements in `accepted` | `RetryAt` has passed |
+| `reconcileStaleDispatches` | Placements in `dispatched` | Older than `AckTimeout` and not listed in any inventory |
+| `reconcileStaleAcks` | Placements in `acknowledged` | Older than `LaunchTimeout`, whose acknowledgement no inventory renewed |
+| `processDueRetries` | Placements in `retry_wait` | `RetryAt` has passed |
+| `cleanupFailedPlacements` | Placements in `failed` | Older than `FailedCleanupAge` and listed by no inventory |
 
-## Dead-node reconciliation
+## Node records
 
-A node is declared dead — and evicted — the moment its heartbeat silence exceeds `DeadNodeTimeout` (15s):
+Each node writes one record to the store its statuses use: NATS KV bucket `forge-nodes` (key `KVSanitize(node_id)`) or Redis key `forge:node:{node_id}`, with a TTL the store enforces (`nodestate/`). The record carries the node's incarnation (fresh at every start), a sequence number, an epoch, capacity, capabilities, ready dependency profiles, the launches it holds (`running`) and the launches it refused (`refused`).
 
-```go
-for nodeID, state := range r.registry.nodes {
-    if now.Sub(state.LastHeartbeat) > r.config.DeadNodeTimeout { // 15s
-        deadNodes = append(deadNodes, nodeID)
-    }
-}
-// ...
-orphans := r.placementMap.AgentsOnNode(nodeID)
-r.registry.Deregister(nodeID)
-for _, o := range orphans {
-    r.placementMap.Remove(o.GuildID, o.AgentID)
-    r.reenqueue(ctx, o) // Push {command:spawn,payload} to forge:control:requests
-}
-```
+| Setting | Value | Meaning |
+|---|---|---|
+| `LeaseTTL` | 50s | How long the store keeps a record after the node wrote it |
+| `RenewEvery` | 5s | How often the node writes it (a compare-and-swap) |
+| `FenceTimeout` | 30s | A node that has not renewed for this long fences |
+| `FenceKillBound` | 3s | The most time fencing takes to kill every launch |
 
-For each dead node the Reconciler logs `Detected dead node, reconciling orphaned agents`, then:
+A node's inventory (`control/inventory.go`) is the launches it is preparing, plus each supervisor's `ListManaged`, plus its refusals. A node that cannot renew within `FenceTimeout`, or finds its key taken, **fences**: it kills every launch, abandons preparations, and lists those launches as `fenced` until it receives their stop. Because `LeaseTTL` exceeds the fence timeout plus the kill bound, a node has killed its launches before the leader re-places them. **Epoch and stamps.** The epoch rises once when the node fences or loses its lease, and every claim after that carries the same value; a new incarnation starts at zero. Every spawn and prepare command the leader sends, resends included, is stamped beside its payload with the incarnation and epoch of the record it last read, and the placement records the stamp it was sent under. A node takes a spawn only while it holds its lease and the stamp is its own; otherwise it drops it as `stale_epoch`, having started nothing ([Control Plane internals](control-plane/#handlespawn)). So a spawn that waited in the node's queue across a fence or a restart never starts a second copy, or a stopped chat. Row 16a resends it; row 1 re-places one sent to an incarnation that is gone.
 
-1. **Gather orphans** — `AgentsOnNode(nodeID)` returns every `AgentPlacement` currently bound to that node.
-2. **Deregister** — removing the node from `NodeRegistry` immediately stops the `Scheduler` from placing anything new on it, and its `UsedCapacity` disappears with it (no manual capacity accounting needed).
-3. **Remove + re-enqueue** — each orphan's placement is deleted from `PlacementMap`, then handed to `reenqueue`.
+A server's built-in node is exempt from the lease while that server leads (`ClientConfig.LeaseExempt`, set to the elector's `IsLeader`): it never fences then, since its liveness is the leader's own.
 
-!!! warning "Two different unhealthy thresholds"
-    The `NodeRegistry`'s `IsHealthy`/`ListHealthy` (consulted by the `Scheduler`) treat a node unhealthy after **10s** of heartbeat silence. The Reconciler doesn't evict until **15s** (`DeadNodeTimeout`). In that 5-second window a node is invisible to new placements but not yet reclaimed — its existing agents are still tracked, just not receiving new work. This gap is intentional slack against transient heartbeat delays, but it means "unhealthy" and "dead" are not the same predicate; don't conflate them when reasoning about failover latency.
+**Registry.** Every replica registers each node with a record and deregisters a node whose record expired, except its own built-in node. There is no heartbeat-based eviction: the `DeadNodeTimeout` field remains in `ReconcilerConfig` but nothing reads it.
 
-### reenqueue mechanics
+**Takeover wait.** A new leader acts on a node's record only after the node has written one since the takeover (a higher sequence or a new incarnation), or after `LeaseTTL` has passed since the takeover. Until then it neither re-places that node's launches nor removes its tombstones.
 
-`reenqueue` is what turns cluster-failure recovery into "just another spawn":
+**Used capacity.** Before acting, the leader rebuilds every node's used capacity from the in-flight placements and the launch-preparation reservations (`rebuildUsedCapacity`), so admission never reads a count that drifted across a takeover.
 
-```go
-// reenqueue(ctx, placement):
-//  1. unmarshal placement.Payload back into the original SpawnRequest bytes
-//  2. re-wrap as a ControlMessageWrapper: {"command":"spawn","payload":<payload>}
-//  3. Push(ctx, control.ControlQueueRequestKey, wrapped) // forge:control:requests
-```
+## The reconcile rows
 
-Because `AgentPlacement.Payload` stores the byte-for-byte original `SpawnRequest`, re-enqueuing never has to reconstruct agent specs, guild config, or resource requests from partial state — it replays exactly what the client originally sent. The message lands back on the **global** queue (`forge:control:requests`), so it re-enters the normal `ControlQueueListener.OnSpawn` path: fresh idempotency gate, fresh `Scheduler.Schedule` (which will naturally skip the now-deregistered dead node), fresh `MarkAccepted`/`MarkDispatched`. Recovery is indistinguishable from a brand-new spawn request.
+`reconcileNode` and `reconcileEntry` (`scheduler/inventory.go`) apply these rows, in order, to each inventory entry and each placement on the node:
+
+| Row | Situation | Action |
+|---|---|---|
+| 1 | A dispatched, acknowledged or running placement the node's **new incarnation** doesn't list | Re-place as `node_lost` |
+| 2 | The listed launch is `fenced` | Stop it, and re-place an in-flight placement as `node_lost` |
+| 3 | The node **refused** the dispatched launch because it runs another launch of the agent | Adopt the running launch: raise the agent's generation counter to it, point the placement at it, publish an `adopted` event with `replaced_launch_id` |
+| 4 | The refusal names a launch the node lists as fenced or failed | Wait for an inventory that settles it |
+| 5 | A higher generation exists for the agent | Stop the listed launch |
+| 6 | The same launch, listed on a node other than the placement's | Stop it there |
+| 7 | A stopped launch (a tombstone) still listed | Stop it again, on every reconcile while it is listed |
+| 8 | A tombstone no inventory lists | Remove it |
+| 9 | The placement failed from an observation | It stays failed; stop the listed launch |
+| 10 | The node lists the launch as `failed` | An observed failure with the listed reason: terminal reasons fail the launch, others retry |
+| 11 | Listed `running` or `restarting` | Mark the placement running and record the node's incarnation |
+| 12 | Listed `preparing` or `starting` | Mark it acknowledged; a launch still preparing within `MaxPrepare` (30 min) renews its acknowledgement |
+| 13 | A running placement, listed | Stays running; the incarnation is recorded once |
+| 14 | The placement failed or waits for a retry because of **silence** (`dispatch_timeout`, `launch_timeout`, `node_lost`), and the node lists it | Recover: back to running, a `recovered` event naming the withdrawn reason, and, for a guild manager, the guild's launch error cleared (`ClearGuildLaunchError`) |
+| 15 | A placement waiting for an observed-failure retry | The retry decides |
+| 16a | Dispatched under an older epoch of the incarnation the node's record names, and not listed | Resend at once with the record's stamp and the same generation; no attempt is counted |
+| 16–17 | Dispatched or acknowledged and not listed | The dispatch and launch timeouts decide |
+| 18 | A running placement the node no longer lists | Crashed |
+| 19 | A launch no placement holds, of a live guild's agent | Adopt it, with a minimal payload `{organization_id, guild_id, agent_spec: {id}, launch_id, generation}`; intake's rebuild fills the rest if it is ever dispatched again |
+| 20 | Any other launch no placement holds | Stop it |
+
+A launch is "of a live guild's agent" when its guild exists and is neither stopping nor stopped, and the agent is the guild manager or an agent row that isn't deleted.
+
+### Node loss
+
+A node whose record expired, and an in-flight placement on a node with no record once `LeaseTTL` has passed since the takeover, are re-placed as `node_lost` (`replaceLost`). Re-placements are paced at 20 a second, guild managers first. The built-in node is never judged this way.
+
+### Silence and observation
+
+Failure reasons are of two kinds (`launchevents.IsSilence`):
+
+- **Silence** — `dispatch_timeout`, `launch_timeout` and `node_lost`: the leader inferred the failure from what it did not hear. Evidence that the launch runs withdraws it (row 14).
+- **Observation** — any reason a node reported, such as `crashed`, `exec_failed` or `agent_import_failed`. It stands.
+
+Each placement keeps the last observed reason among its attempts (`LastObservedReason`). When a launch finally fails from silence after an earlier observed failure, the final failure names the observed reason.
+
+The guild manager uses the same rule. A `dispatch_timeout` it records itself, when forge-python's engine hears no answer to a spawn within 60 s, is withdrawn by the launch's own heartbeat, or by a `started` or `ready` event of that launch, as well as by a `recovered` event. A Retry withdraws a silence failure, stopping and starting nothing, only when the failed launch itself runs: the status Forge stores for the agent names that launch, running or starting. An observed failure, `launch_deadline_exceeded` included, still rejects the launch's heartbeats until a Retry.
+
+## Stops and tombstones
+
+A stop taken from intake goes through `Reconciler.ApplyStop`:
+
+- With a placement, the placement becomes a **stopping tombstone** (a row with `state = 'stopping'`, `store.PlacementStopping`) and the stop is sent to its node, naming the launch and generation. A placement never dispatched leaves no tombstone.
+- With no placement, every inventory listing of the agent is tombstoned and stopped, so no later reconcile adopts it.
+- A stop with no launch id (an older caller; forge-python's `stop_agent` names the launch it tracks) stops the placement the leader holds for the agent, accepted before the stop in queue order, never a launch accepted after it; with no placement, every listing of the agent.
+- A refused tombstone write returns an error, and intake redelivers the stop.
+
+A tombstone coexists with a new launch of the same agent. Rows 7 and 8 keep re-sending its stop until an inventory read in this term omits the launch, or the node's lease expires.
+
+On the node, a `StopRequest` carrying `launch_id` and `generation` covers a lower generation, and at the same generation only the same launch (`stopCovers`). A stop with no generation covers every launch of the agent.
+
+## Generations and re-placement
+
+Nothing the Reconciler does goes back through the intake queue. A launch keeps its placement row, launch id and attempt count for its whole life. What changes when it is placed again is its **generation**, a per-agent counter in `agent_generations` that only grows. The leader mints it with `NextAgentGenerationFenced` and raises it to an adopted launch's with `RaiseAgentGenerationFenced`, both under its token.
+
+A new generation is minted when a launch is placed again:
+
+- after an observed failure;
+- as `node_lost`;
+- on an untried node after `agent_class_not_found` (`placeOnUntriedNode`).
+
+Because `AgentPlacement.Payload` stores the `SpawnRequest`, re-placement only rewrites its `attempt` and `generation` fields. The new generation makes the old launch harmless if it comes back: row 5 stops it, a node drops a spawn whose generation has been overtaken, and status writes are guarded so the higher generation wins the key.
 
 ## Stale-dispatch and stale-ack recovery
 
-Two more failure modes don't involve a dead node at all: the dispatch message was delivered, but the worker never confirmed progress. The Reconciler resolves both by cross-checking the distributed `AgentStatusStore` rather than assuming failure.
+**`reconcileStaleDispatches`** handles placements stuck in `dispatched` for longer than `AckTimeout` (30s). The inventory decides: a launch listed in any record was acknowledged (the record poll marks it), and one listed nowhere is retried as `dispatch_timeout`.
 
-```go
-stale := r.placementMap.GetStaleDispatches(r.config.AckTimeout) // 30s
-for _, p := range stale {
-    status, err := r.statusStore.GetStatus(ctx, p.GuildID, p.AgentID)
-    if err == nil && status != nil {
-        if status.State == "starting" { r.placementMap.MarkAcknowledged(p.GuildID, p.AgentID); continue }
-        if status.State == "running"  { r.placementMap.MarkRunning(p.GuildID, p.AgentID); continue }
-    }
-    if p.Attempts >= r.config.MaxAttempts { r.placementMap.MarkFailed(p.GuildID, p.AgentID); continue }
-    r.placementMap.Remove(p.GuildID, p.AgentID)
-    r.reenqueue(ctx, p)
-}
-```
+**`reconcileStaleAcks`** handles placements in `acknowledged` for longer than `LaunchTimeout` (120s). A launch still preparing within `MaxPrepare` renews its acknowledgement through row 12. One still listed past that, or not listed, is retried as `launch_timeout`.
 
-**`reconcileStaleDispatches`** — placements stuck in `dispatched` for longer than `AckTimeout` (30s). The worker's `ControlQueueHandler.handleSpawn` writes `state="starting"` to the `AgentStatusStore` (TTL 120s) as soon as it accepts the launch, and `state="running"` once the process is confirmed alive. So before assuming loss, the Reconciler asks the store:
-
-- Store says `"starting"` → promote the placement to `Acknowledged` in place. No re-send; the worker is just slow to report back through the placement map (the store is the faster, cross-node-visible signal).
-- Store says `"running"` → promote straight to `Running`.
-- Store has nothing (or an error) → the dispatch genuinely never landed. Fall through to attempt accounting.
-
-**`reconcileStaleAcks`** — the same shape, one stage later: placements in `acknowledged` for longer than `LaunchTimeout` (120s) that never transitioned to `running`. This covers the gap where a worker accepted the spawn and wrote `"starting"`, but crashed or hung before the process actually came up — delivery succeeded, launch didn't.
+Agent statuses no longer move a placement to running or acknowledged when node records are on. A `failed` status of the placement's launch and generation is still acted on (`reconcileStatuses`). Without records (a reconciler built without `WithNodeRecords`), the status store decides as before.
 
 ## Attempt counting and terminal failure
 
-Both stale-recovery phases fall back to the same attempt-counting logic when the status store can't vouch for progress:
+Both stale checks, node loss and every observed failure go through `retryOrFailFrom`:
 
-- **`Attempts >= MaxAttempts` (5)** → `MarkFailed`. The placement moves to the terminal `failed` state and is no longer retried.
-- **Otherwise** → `Remove` + `reenqueue`. The orphaned spawn goes back through the global queue exactly as in dead-node recovery, and `MarkDispatched` increments `Attempts` on the next placement attempt (resetting to 1 only if the prior state was `failed`).
+- **`Attempts >= MaxAttempts` (5)** → `failLaunch`: the placement moves to the terminal `failed` state.
+- **`dispatch_timeout` / `launch_timeout`** → the placement waits out its backoff in `retry_wait`, then `processDueRetries` resends the same payload (same launch, same generation) to the node the placement names. A node already running that launch answers it as already running. If the node is no longer registered, the launch is placed again with a new generation.
+- **Observed failure or `node_lost`** → a new generation, and the placement goes back to `accepted` in the same row, to be placed on any node once its backoff (`RetryBackoff`: 5s, 15s, 45s, 2m) has passed.
 
-This means every re-enqueue — whether from a dead node, a stale dispatch, or a stale ack — is bounded: an agent that can't successfully launch after 5 attempts stops consuming cluster resources and surfaces as a durable `failed` placement instead of looping forever.
+`MarkDispatched` increments `Attempts` on every placement attempt, so every retry is bounded.
 
-## FailedCleanupAge lingering
+## Failed placements
 
-`cleanupFailedPlacements` is deliberately the last phase and the least urgent one. It calls `GetFailedOlderThan(FailedCleanupAge)` (default 5m) and only then deletes the placement from `PlacementMap`.
+`cleanupFailedPlacements` removes a `failed` placement once it is older than `FailedCleanupAge` (5m), unless an inventory still lists the launch. A listed failed launch keeps its placement so row 19 never adopts it.
 
-!!! tip "Failed placements are observability, not just garbage"
-    A `failed` placement is left in place for `FailedCleanupAge` before removal specifically so operators and telemetry have a window to see it — via metrics, logs, or direct inspection — before it disappears. If you tune `FailedCleanupAge` down to near-zero, you lose that visibility window entirely; if you tune it very high, expect `PlacementMap` (in-memory, unbounded) to accumulate dead entries under sustained failure.
+## Placements survive the leader
+
+Placements live in the database, in the `placements` table, and the leader's `PlacementMap` is a write-through cache of it. A new leader loads the table at the start of its term, restarts every placement's timers from the takeover, then reads the node records under the takeover wait above. So a failover loses neither in-flight launches nor tombstones; see [Scheduler internals](scheduler-placement/#durable-placements).
 
 ## ReconcilerConfig defaults
 
 ```go
 ReconcilerConfig{
-    ReconcileInterval: 15 * time.Second,
-    AckTimeout:        30 * time.Second,
-    LaunchTimeout:     120 * time.Second,
-    MaxAttempts:       5,
-    DeadNodeTimeout:   15 * time.Second,
-    FailedCleanupAge:  5 * time.Minute,
+    ReconcileInterval:  15 * time.Second,
+    AckTimeout:         30 * time.Second,
+    LaunchTimeout:      120 * time.Second,
+    MaxAttempts:        5,
+    DeadNodeTimeout:    15 * time.Second, // unused
+    FailedCleanupAge:   5 * time.Minute,
+    RetryBackoff:       []time.Duration{5 * time.Second, 15 * time.Second, 45 * time.Second, 2 * time.Minute},
+    RetryCheckInterval: time.Second,
 }
 ```
 
 | Field | Default | Governs |
 |---|---|---|
-| `ReconcileInterval` | 15s | How often the leader evaluates all five phases. |
-| `AckTimeout` | 30s | Max time a placement may sit `dispatched` before being treated as stale. |
-| `LaunchTimeout` | 120s | Max time a placement may sit `acknowledged` before being treated as stale. |
-| `MaxAttempts` | 5 | Re-enqueue attempts allowed before a placement is marked terminally `failed`. |
-| `DeadNodeTimeout` | 15s | Heartbeat silence after which a node is evicted and its agents orphaned. |
+| `ReconcileInterval` | 15s | How often the leader runs the full pass. |
+| `AckTimeout` | 30s | Max time a placement may sit `dispatched`, unlisted, before it is stale. |
+| `LaunchTimeout` | 120s | Max time a placement may sit `acknowledged` before it is stale. |
+| `MaxAttempts` | 5 | Placement attempts allowed before a placement is terminally `failed`. |
+| `DeadNodeTimeout` | 15s | Unused: node loss is decided by the node's lease. |
 | `FailedCleanupAge` | 5m | How long a `failed` placement lingers before removal. |
+| `RetryBackoff` | 5s, 15s, 45s, 2m | Least time between the starts of consecutive attempts of one launch (the last entry repeats). |
+| `RetryCheckInterval` | 1s | Period of the leader-gated ticker that runs `processDueRetries`. |
 
 ### Reasoning about tuning
 
-- **`ReconcileInterval` vs. the timeouts it evaluates** — there's no point setting `ReconcileInterval` below a few seconds; every timeout (`AckTimeout`, `LaunchTimeout`, `DeadNodeTimeout`) is only checked once per tick, so the interval is your recovery-detection granularity, not a rate limiter on retries.
-- **`DeadNodeTimeout` vs. the registry's 10s health threshold** — lowering `DeadNodeTimeout` closer to 10s shrinks the "invisible but not reclaimed" window (see the warning above) at the cost of evicting nodes more aggressively on transient network blips. Raising it widens that window and increases mean-time-to-recovery for a genuinely dead node.
-- **`AckTimeout` / `LaunchTimeout` against real launch latency** — these should comfortably exceed your slowest expected `sup.Launch` path (image pulls, `uvx` package resolution, cold starts). Setting them too tight causes the Reconciler to re-enqueue spawns that were simply slow, which under load can compound into duplicate scheduling pressure even though the cross-node idempotency gate in `handleSpawn` prevents duplicate execution.
-- **`MaxAttempts`** — this is your circuit breaker against unschedulable or permanently broken agent specs (bad `ClassName`, missing secrets, unsatisfiable resource requests). Raising it delays surfacing a real configuration problem as `failed`; lowering it risks marking an agent failed during a transient cluster-wide event (e.g., a rolling restart of worker nodes).
-- **`FailedCleanupAge`** — purely an observability/memory tradeoff, since `PlacementMap` is in-memory only (see below). Tune it to match your alerting/scrape interval for failed-placement metrics, not any correctness concern.
-
-!!! warning "PlacementMap is not persisted"
-    `GlobalPlacementMap` lives only in the leader server's memory. A control-plane restart or leadership handover loses all `accepted`/`dispatched`/`acknowledged` tracking — there is no replay log. Recovery after such an event leans entirely on the `AgentStatusStore` (Redis/NATS, TTL'd) and the worker-side idempotency gate in `handleSpawn`, not on replaying the placement map. Keep this in mind when reasoning about worst-case recovery time after a leader crash: it's bounded by status-store TTLs and client-driven retries, not by Reconciler config.
+- **Failover latency for a node** is bounded by the node lease: a dead node's record expires `LeaseTTL` (50s) after its last write, and the next record poll (5s) re-places its launches.
+- **`AckTimeout` / `LaunchTimeout`** should exceed your slowest launch path (image pulls, package resolution, cold starts). A launch that is preparing renews its acknowledgement for up to `MaxPrepare`, so a long dependency install does not time out.
+- **`MaxAttempts`** is the circuit breaker against permanently broken agent specs.
 
 ## Related pages
 
-- [Leader Election](leader-election/) — how `IsLeader()` is determined across Redis, Raft, and single-node modes.
-- [Scheduling & Placement](scheduler-placement/) — `NodeRegistry`, `Scheduler.Schedule`, and the `SpawnState` machine that the Reconciler operates on.
-- [Control Plane Transports](control-plane/) — Redis list and NATS JetStream queue mechanics behind `Push`/`Pop`.
+- [Leader Election](leader-election/) — the database lease and its token.
+- [Scheduling & Placement](scheduler-placement/) — `NodeRegistry`, `Scheduler.Schedule`, durable placements and the `SpawnState` machine.
+- [Control Plane Transports](control-plane/) — intake and node queues on Redis and NATS.

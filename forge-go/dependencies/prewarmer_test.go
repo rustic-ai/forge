@@ -393,3 +393,64 @@ func testRegistry(t *testing.T) *registry.Registry {
 	}
 	return reg
 }
+
+// An agent's environment that can't be prepared with its guild manager doesn't fail the manager:
+// the agent's own launch prepares it and fails in its own row (launch-verdicts-and-agent-status.md,
+// "A package failure belongs to its agent").
+func TestPrepareGuildAnAgentsFailureDoesNotFailTheManager(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	reg := testRegistry(t)
+	c := testCoordinator(t, ctx, reg, 2, func(_ context.Context, _ string, args, _ []string) error {
+		if strings.Contains(strings.Join(args, " "), "static-package") {
+			return errors.New("static-package was not found in the package registry")
+		}
+		return nil
+	})
+	managerEntry, _ := reg.Lookup("rustic_ai.forge.manager.Agent")
+	spec := &protocol.GuildSpec{Agents: []protocol.AgentSpec{
+		{ID: "static", ClassName: "rustic_ai.core.static.Agent"},
+		{ID: "missing", ClassName: "no.such.Agent"},
+	}}
+	if err := c.PrepareGuild(ctx, Metadata{GuildID: "g", AgentID: "g#manager_agent"}, managerEntry, nil, spec); err != nil {
+		t.Fatalf("the manager failed with an agent's preparation: %v", err)
+	}
+}
+
+// The manager's own environment still fails the manager.
+func TestPrepareGuildTheManagersOwnFailureFailsIt(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	reg := testRegistry(t)
+	c := testCoordinator(t, ctx, reg, 2, func(_ context.Context, _ string, args, _ []string) error {
+		if !strings.Contains(strings.Join(args, " "), "static-package") {
+			return errors.New("manager package missing")
+		}
+		return nil
+	})
+	managerEntry, _ := reg.Lookup("rustic_ai.forge.manager.Agent")
+	spec := &protocol.GuildSpec{Agents: []protocol.AgentSpec{{ID: "static", ClassName: "rustic_ai.core.static.Agent"}}}
+	if err := c.PrepareGuild(ctx, Metadata{GuildID: "g", AgentID: "g#manager_agent"}, managerEntry, nil, spec); err == nil {
+		t.Fatal("the manager's own failure was not returned")
+	}
+}
+
+// A node reports uv's version, not the whole line `uvx --version` prints.
+func TestUVVersionNumber(t *testing.T) {
+	for line, want := range map[string]string{
+		"uvx 0.12.6 (7938ca5d5 2026-08-25 aarch64-apple-darwin)": "0.12.6",
+		"uv 0.9.1":  "0.9.1",
+		"0.8.0":     "0.8.0",
+		"unknown":   "unknown",
+		"":          "",
+		"  uvx 1\n": "1",
+	} {
+		if got := uvVersionNumber(line); got != want {
+			t.Errorf("uvVersionNumber(%q) = %q, want %q", line, got, want)
+		}
+	}
+	c := &Coordinator{uvVersion: "uvx 0.12.6 (7938ca5d5 2026-08-25 aarch64-apple-darwin)"}
+	if got := c.UVVersion(); got != "0.12.6" {
+		t.Errorf("UVVersion() = %q", got)
+	}
+}

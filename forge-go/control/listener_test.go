@@ -110,3 +110,33 @@ func TestListener_CustomQueueKey(t *testing.T) {
 
 	listener.Stop()
 }
+
+// The stamp travels beside the payload; the listener hands it to the handler with the command.
+func TestListener_HandsTheStampToTheHandler(t *testing.T) {
+	mr, err := miniredis.Run()
+	require.NoError(t, err)
+	defer mr.Close()
+	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	defer func() { _ = rdb.Close() }()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	listener := NewControlQueueListener(NewRedisControlTransport(rdb))
+	got := make(chan *protocol.CommandStamp, 2)
+	listener.OnSpawn = func(ctx context.Context, _ *protocol.SpawnRequest) { got <- stampOf(ctx) }
+	listener.OnStop = func(ctx context.Context, _ *protocol.StopRequest) { got <- stampOf(ctx) }
+	go listener.Start(ctx)
+
+	stamp := &protocol.CommandStamp{Token: 4, NodeIncarnation: "inc", NodeEpoch: 1}
+	for _, command := range []string{"spawn", "stop"} {
+		payload, _ := json.Marshal(map[string]any{"guild_id": "g", "agent_id": "a", "agent_spec": map[string]any{"id": "a"}})
+		wb, _ := json.Marshal(ControlMessageWrapper{Command: command, Payload: payload, Stamp: stamp})
+		rdb.LPush(context.Background(), ControlQueueRequestKey, wb)
+		select {
+		case s := <-got:
+			assert.Equal(t, stamp, s, command)
+		case <-time.After(3 * time.Second):
+			t.Fatal("the command was not handled")
+		}
+	}
+}

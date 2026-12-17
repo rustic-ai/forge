@@ -80,3 +80,32 @@ func TestResponder_SendError(t *testing.T) {
 	assert.False(t, out.Success)
 	assert.Equal(t, "test failure", out.Error)
 }
+
+func TestResponder_SendRefusalTypesTheError(t *testing.T) {
+	mr, err := miniredis.Run()
+	require.NoError(t, err)
+	defer mr.Close()
+	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	defer func() { _ = rdb.Close() }()
+	ctx := context.Background()
+	responder := NewControlQueueResponder(NewRedisControlTransport(rdb))
+
+	require.NoError(t, responder.SendRefusal(ctx, "consent-req", "This chat needs your agreement: Keeps cookies (browser-profile, from Browser search)",
+		"spawn_rejected", "consent_required"))
+	raw, err := rdb.LPop(ctx, "forge:control:response:consent-req").Result()
+	require.NoError(t, err)
+	var wire map[string]interface{}
+	require.NoError(t, json.Unmarshal([]byte(raw), &wire))
+	assert.Equal(t, map[string]interface{}{
+		"request_id": "consent-req", "success": false,
+		"error":  "This chat needs your agreement: Keeps cookies (browser-profile, from Browser search)",
+		"reason": "spawn_rejected", "cause": "consent_required",
+	}, wire, "the shape forge-python reads")
+
+	// An untyped error leaves reason and cause out.
+	require.NoError(t, responder.SendError(ctx, "plain-req", "failed"))
+	raw, err = rdb.LPop(ctx, "forge:control:response:plain-req").Result()
+	require.NoError(t, err)
+	assert.NotContains(t, raw, "reason")
+	assert.NotContains(t, raw, "cause")
+}

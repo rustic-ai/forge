@@ -9,6 +9,10 @@ import (
 	"github.com/rustic-ai/forge/forge-go/telemetry"
 )
 
+// healthWindow is how long a node stays healthy after its last record was read: two record polls,
+// so one missed poll doesn't take a node out of placement.
+const healthWindow = 2 * RecordPollInterval
+
 type ResourceCapacity struct {
 	CPUs   int `json:"cpus"`
 	Memory int `json:"memory"`
@@ -69,7 +73,7 @@ func (r *NodeRegistry) Supports(nodeID, capability string) bool {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	state := r.nodes[nodeID]
-	if state == nil || time.Since(state.LastHeartbeat) >= 10*time.Second {
+	if state == nil || time.Since(state.LastHeartbeat) >= healthWindow {
 		return false
 	}
 	for _, value := range state.Capabilities {
@@ -148,7 +152,7 @@ func (r *NodeRegistry) AnyHealthyNodeReadyFor(required []string) bool {
 	defer r.mu.RUnlock()
 	now := time.Now()
 	for _, state := range r.nodes {
-		if now.Sub(state.LastHeartbeat) < 10*time.Second && nodeReadyFor(state, required) {
+		if now.Sub(state.LastHeartbeat) < healthWindow && nodeReadyFor(state, required) {
 			return true
 		}
 	}
@@ -178,6 +182,14 @@ func (r *NodeRegistry) recordMetricsLocked() {
 	telemetry.SetAvailableAgentSlots(availableSlots)
 }
 
+// IsRegistered reports whether the node is registered: it has not been deregistered as dead.
+func (r *NodeRegistry) IsRegistered(nodeID string) bool {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	_, exists := r.nodes[nodeID]
+	return exists
+}
+
 func (r *NodeRegistry) IsHealthy(nodeID string) bool {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
@@ -187,7 +199,7 @@ func (r *NodeRegistry) IsHealthy(nodeID string) bool {
 		return false
 	}
 
-	return time.Since(state.LastHeartbeat) < 10*time.Second
+	return time.Since(state.LastHeartbeat) < healthWindow
 }
 
 func (r *NodeRegistry) ListHealthy() []NodeState {
@@ -197,7 +209,7 @@ func (r *NodeRegistry) ListHealthy() []NodeState {
 	var healthy []NodeState
 	now := time.Now()
 	for _, state := range r.nodes {
-		if now.Sub(state.LastHeartbeat) < 10*time.Second {
+		if now.Sub(state.LastHeartbeat) < healthWindow {
 			healthy = append(healthy, *state)
 		}
 	}

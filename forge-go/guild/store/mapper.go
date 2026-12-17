@@ -133,10 +133,14 @@ func FromGuildSpec(spec *protocol.GuildSpec, organizationID, createdBy string) *
 
 	deps := make(JSONB)
 	for k, v := range spec.DependencyMap {
-		deps[k] = map[string]interface{}{
+		entry := map[string]interface{}{
 			"class_name": v.ClassName,
 			"properties": v.Properties,
 		}
+		if v.ImplementationVersion != "" {
+			entry["implementation_version"] = v.ImplementationVersion
+		}
+		deps[k] = entry
 	}
 	model.DependencyMap = deps
 
@@ -156,6 +160,11 @@ func FromGuildSpec(spec *protocol.GuildSpec, organizationID, createdBy string) *
 
 	return model
 }
+
+// DependencyDefaultsOfProperty names, in a guild spec's properties, the
+// person whose own defaults its needs are resolved with
+// (agent-and-personal-defaults.md, "Whose defaults a resolution reads").
+const DependencyDefaultsOfProperty = "forge_dependency_defaults_of"
 
 func ToGuildSpec(model *GuildModel) *protocol.GuildSpec {
 	properties := map[string]interface{}{}
@@ -186,6 +195,7 @@ func ToGuildSpec(model *GuildModel) *protocol.GuildSpec {
 				if props, _ := vm["properties"].(map[string]interface{}); props != nil {
 					ds.Properties = props
 				}
+				ds.ImplementationVersion, _ = vm["implementation_version"].(string)
 				spec.DependencyMap[k] = ds
 			}
 		}
@@ -239,11 +249,15 @@ func FromAgentSpec(spec *protocol.AgentSpec, guildID string) *AgentModel {
 
 	agentDeps := make(JSONB)
 	for k, v := range spec.DependencyMap {
-		agentDeps[k] = map[string]interface{}{
+		entry := map[string]interface{}{
 			"class_name":    v.ClassName,
 			"provided_type": v.ProvidedType,
 			"properties":    v.Properties,
 		}
+		if v.ImplementationVersion != "" {
+			entry["implementation_version"] = v.ImplementationVersion
+		}
+		agentDeps[k] = entry
 	}
 	m.DependencyMap = agentDeps
 
@@ -302,6 +316,7 @@ func ToAgentSpec(model *AgentModel) *protocol.AgentSpec {
 				if props, ok := vm["properties"].(map[string]interface{}); ok {
 					ds.Properties = props
 				}
+				ds.ImplementationVersion, _ = vm["implementation_version"].(string)
 				spec.DependencyMap[k] = ds
 			}
 		}
@@ -395,6 +410,7 @@ func ToRoutingRule(model *GuildRoutes) *protocol.RoutingRule {
 		Reason:           model.Reason,
 		MarkForwarded:    model.MarkForwarded,
 		MessageFormat:    model.CurrentMessageFormat,
+		Presentation:     presentationFromSpecData(model.SpecData),
 	}
 
 	if model.AgentName != nil || model.AgentID != nil {
@@ -442,6 +458,21 @@ func ToRoutingRule(model *GuildRoutes) *protocol.RoutingRule {
 
 	rule.Normalize()
 	return rule
+}
+
+// presentationFromSpecData reads a rule's presentation from the stored rule:
+// it has no column of its own.
+func presentationFromSpecData(raw RawJSON) *protocol.Presentation {
+	if len(raw) == 0 {
+		return nil
+	}
+	var rule struct {
+		Presentation *protocol.Presentation `json:"presentation"`
+	}
+	if err := json.Unmarshal(raw, &rule); err != nil {
+		return nil
+	}
+	return rule.Presentation
 }
 
 // legacyDependencyProfilesProperty is where Forge 0.8.1 and earlier recorded an agent's launch-time dependency

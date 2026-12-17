@@ -29,19 +29,20 @@ Persistent flags apply to all three subcommands: `--log-level` (default `info`),
 
 ## Control plane components
 
-`agent.StartServer` wires up five collaborating pieces that make up the control plane:
+`agent.StartServer` wires up six collaborating pieces that make up the control plane:
 
 | Component | Responsibility |
 |---|---|
 | **API server** | HTTP surface for node lifecycle: `POST /nodes/register`, `POST /nodes/{node_id}/heartbeat`, `DELETE /nodes/{node_id}`, `GET /nodes`, `GET /healthz`, plus `/rustic/*` and `/manager/*` application routes. |
 | **Scheduler** (`scheduler.GlobalScheduler`) | Best-fit placement. `Schedule(agentSpec)` reads requested CPUs/GPUs/memory from `protocol.ResourceSpec`, filters healthy nodes with enough remaining capacity, and picks the node with the highest `remMem + remCPUs*1024` score — a most-free / spread bias, not tight bin-packing. |
-| **Node registry** (`scheduler.GlobalNodeRegistry`) | In-memory `map[string]*NodeState` tracking `TotalCapacity`/`UsedCapacity` and `LastHeartbeat`. A node is healthy while `time.Since(LastHeartbeat) < 10s`. |
-| **Placement map** (`scheduler.GlobalPlacementMap`) | Agent → node bindings keyed `guildID:agentID`, each with a `SpawnState` (`accepted → dispatched → acknowledged → running`, or terminal `failed`), attempt count, and the original spawn payload for replay. |
-| **Reconciler** | Leader-gated background loop, ticking every 15s, that repairs the cluster (see below). |
+| **Node registry** (`scheduler.GlobalNodeRegistry`) | Each replica's in-memory `map[string]*NodeState` tracking `TotalCapacity`/`UsedCapacity` and `LastHeartbeat`, refreshed from the node records every 5s. A node is healthy while `time.Since(LastHeartbeat) < 10s`; a node whose record expired is deregistered. |
+| **Placement map** (`scheduler.GlobalPlacementMap`) | Agent → node bindings keyed `guildID:agentID`, each with a `SpawnState` (`accepted → dispatched → acknowledged → running`, `retry_wait` while a launch waits out its backoff, or terminal `failed`), attempt count, generation, and the spawn payload to send again. A write-through cache of the database's `placements` table, which also keeps stopped launches as `stopping` tombstones. |
+| **Reconciler** | Leader-gated background loop that compares each node's inventory with the placements and repairs the cluster (see below). |
+| **Leader lease** (`leader.DBElector`) | A single-row `leader` table in the database; the replica holding it consumes intake, writes placements and reconciles. |
 
-Spawn requests are accepted in two phases, not placed synchronously. The server's `ControlQueueListener.OnSpawn` idempotency-gates on `IsActivelyTracked`, marks the placement `accepted`, and immediately acks the caller — placement itself happens in a goroutine (`dispatchAcceptedSpawn`) that calls `Scheduler.Schedule`, marks the placement `dispatched`, and pushes the command to the target node's queue. If scheduling or the push fails, the placement reverts to `accepted` so the reconciler retries later.
+Spawn requests are accepted in two phases, not placed synchronously. Only the leader consumes intake (`control/intake.go`), one agent's requests in queue order. Its `OnSpawn` checks admission with `AdmitSpawn` (the same launch id is a duplicate; a new one is refused while the placed launch is live), rebuilds the request from the database, mints the launch's generation, marks the placement `accepted`, and acks the caller once that row commits — placement itself happens in a goroutine (`dispatchAcceptedSpawn`) that calls `Scheduler.Schedule`, marks the placement `dispatched`, and pushes the command to the target node's queue. If scheduling or the push fails, the placement reverts to `accepted` so the reconciler retries later.
 
-The reconciler runs five phases in strict order, and only when it holds cluster leadership (`leader.LeaderElector.IsLeader()` — Redis lock, Raft, or single-node in embedded mode):
+Every node writes a record to the broker's store every 5s: its lease (expired by the store 50s after the last write) and its inventory, the launches it holds (`nodestate/`). Every replica polls the records; only the replica holding the database's leader lease (`leader.LeaderElector.IsLeader()`, a `DBElector`) acts on them, and runs the full pass every 15s:
 
 ```go
 case <-ticker.C:
@@ -50,17 +51,19 @@ case <-ticker.C:
     }
     r.reconcile(ctx)
 // reconcile:
-r.reconcileDeadNodes(ctx)        // evict nodes silent > 15s, re-enqueue their agents
-r.reconcileAccepted(ctx)         // retry placements that never got dispatched
-r.reconcileStaleDispatches(ctx)  // dispatched but no ack after 30s
+r.pollRecords(ctx, true)         // compare every inventory with the placements; re-place lost nodes' launches
+r.reconcileStatuses(ctx)         // act on a failed status of an in-flight launch
+r.reconcileAccepted(ctx)         // place accepted launches whose backoff has passed
+r.reconcileStaleDispatches(ctx)  // dispatched, listed nowhere after 30s
 r.reconcileStaleAcks(ctx)        // acked but never reached "running" after 120s
-r.cleanupFailedPlacements()      // drop failed placements older than 5m
+r.processDueRetries(ctx)         // resend launches whose backoff has passed (also its own 1s ticker)
+r.cleanupFailedPlacements()      // drop failed placements older than 5m that no inventory lists
 ```
 
-On a dead node, the reconciler gathers `AgentsOnNode`, deregisters the node, removes each orphaned placement, and re-pushes the original byte-for-byte spawn payload back onto the global queue — recovery is indistinguishable from a fresh spawn. Stale-dispatch and stale-ack recovery cross-check the distributed agent status store before giving up, so a slow-but-alive worker isn't punished for a merely slow acknowledgment.
+When a node's record expires, or its new incarnation no longer lists a launch, the reconciler puts each of its in-flight placements back to `accepted` in its own row with a new generation (`node_lost`), to be scheduled like a fresh spawn — nothing goes back onto the global queue. A listed launch is acknowledged or marked running, a launch of a lower generation or on the wrong node is stopped, and a launch no placement holds is adopted if its guild is live. A failure the leader inferred from silence is withdrawn if a node later lists the launch, so a slow-but-alive worker isn't punished for a merely slow acknowledgment.
 
 !!! note
-    Two health thresholds differ on purpose: the registry stops listing a node as healthy at 10s of heartbeat silence (so the scheduler won't place new work on it), while the reconciler waits until 15s to declare it dead and evict it. Between those two marks, a node is invisible to new placements but not yet reclaimed.
+    A node that stops writing its record stops being schedulable within about 10s, but its launches are re-placed only once its lease expires at 50s. A node that cannot renew for 30s fences first, killing every launch it holds, so a node that was only cut off does not keep running agents placed elsewhere.
 
 ## The broker carries placement, not RPC
 
@@ -75,7 +78,7 @@ The control plane never calls a worker directly. Every spawn, stop, and status u
 
 There are two queue shapes:
 
-- **Global control queue** `forge:control:requests` — every spawn/stop request lands here first; the scheduler consumes it with `BRPOP` (Redis) or a JetStream work-queue consumer (NATS).
+- **Global control queue** `forge:control:requests` — every spawn/stop request lands here first; the leader takes it with `BLMOVE` into a processing list (Redis) or an unacknowledged JetStream fetch (NATS), and acknowledges it only after the write it causes commits.
 - **Per-node queue** `forge:control:node:<node_id>` — once the scheduler has picked a node, it `LPUSH`es the wrapped command here; that node's `ControlQueueHandler` is the sole consumer.
 
 ```go
@@ -89,19 +92,20 @@ func (t *RedisControlTransport) Pop(ctx context.Context, queueKey string, timeou
 }
 ```
 
-The same transport handle is reused for three otherwise-separate subsystems, which is why `--backend`/`--redis`/`--nats` is a single decision rather than three:
+The same transport handle is reused for four otherwise-separate subsystems, which is why `--backend`/`--redis`/`--nats` is a single decision rather than four:
 
 1. **Messaging** (`messaging.Backend`) — the data-plane message bus that carries `protocol.Message` traffic between agents, using Redis ZSETs/PubSub or NATS JetStream streams/KV/core pub-sub.
 2. **Control plane** (`control.ControlTransport`) — the spawn/stop queues described above.
-3. **Agent status store** (`supervisor.AgentStatusStore`) — a TTL'd key per agent (`forge:agent:status:<guild_id>:<agent_id>`) holding `{state, node_id, pid, timestamp}`, written by the worker as a distributed ACK (`state="starting"`, 120s TTL) and consulted by the reconciler to disambiguate "message delivered but node crashed" from "still launching."
+3. **Agent status store** (`supervisor.AgentStatusStore`) — a TTL'd key per agent (`forge:agent:status:<guild_id>:<agent_id>`) holding `{state, node_id, pid, timestamp}`, written by the worker (`state="starting"`, 120s TTL, then the supervisor's states), guarded by generation; the reconciler acts on a `failed` status.
+4. **Node records** (`nodestate.LeaseStore`) — one key per node (`forge:node:{node_id}`, or the `forge-nodes` KV bucket) holding its lease and inventory, which the reconciler reads.
 
-`natsURL != ""` is the actual switch in `agent/server.go` that moves messaging, control, and status all onto NATS together — there's no split-backend mode.
+`natsURL != ""` is the actual switch in `agent/server.go` that moves messaging, control, status and node records all onto NATS together — there's no split-backend mode.
 
 ## Worker nodes: the process supervisor and the Python bridge
 
-`forge client` registers with the server, reports its `--cpus`/`--memory`/`--gpus` capacity, sends a heartbeat every 5s, and listens on its own `forge:control:node:<node_id>` queue. A heartbeat that gets `404` (the registry evicted it after 10s of silence) triggers automatic re-registration.
+`forge client` kills whatever its previous run left running (`supervisor/orphans.go`), registers with the server, reports its `--cpus`/`--memory`/`--gpus` capacity, writes its record (lease and inventory) every 5s, sends a heartbeat every 5s, and listens on its own `forge:control:node:<node_id>` queue. A heartbeat that gets `404` (that server's registry has forgotten the node) triggers automatic re-registration.
 
-`ControlQueueHandler.handleSpawn` on the worker: applies a cross-node idempotency gate against the status store (skip if the agent is already `running`/`starting` on a *different* node), writes its own `starting` status as a distributed ack, looks up the agent class in the agent registry, resolves the guild spec, builds environment variables, and hands off to a **Process Supervisor** (`docker` or `bwrap`, chosen via `--default-supervisor` / `--client-default-supervisor`) that actually launches the OS process via `exec.CommandContext`.
+`ControlQueueHandler.handleSpawn` on the worker: dedupes by (launch id, generation) against what its own supervisor holds (same launch: already running; higher generation held: drop the spawn; lower generation held: stop it first), looks up the agent class in the agent registry, writes its own `starting` status as a guarded distributed ack (dropping the spawn if a higher generation, or a failure of the same generation, holds the key), resolves the guild spec, builds environment variables, and hands off to a **Process Supervisor** (`docker` or `bwrap`, chosen via `--default-supervisor` / `--client-default-supervisor`) that actually launches the OS process via `exec.CommandContext`.
 
 That launched process is where the **Go↔Python bridge** lives. Agent templates in the agent registry (`FORGE_AGENT_REGISTRY`, default `conf/forge-agent-registry.yaml`) declare a `RuntimeType` of `uvx`, `docker`, or `binary`; for `uvx` entries, `registry.ResolveCommand` builds an argv like `uvx --with <FORGE_PYTHON_PKG> ... python -m rustic_ai.forge.agent_runner`, adding a `--with` for each package the registry entry, the guild-wide `FORGE_EXTRA_DEPS`, or the agent's own `forge_extra_deps` asks for. `FORGE_PYTHON_PKG` points at the `forge-python` checkout, and `uv`/`uvx` must be on `PATH` (Forge bootstraps `uvx` itself if it's missing — bundled binary, then `PATH`, then `~/.forge/bin`, then download). The spawned Python process runs `forge-python`'s execution bridge and system agents (notably `GuildManagerAgent`), and talks back to the Go side over a ZeroMQ PAIR socket (`AgentMessagingBridge`, IPC by default, TCP via `--zmq-bridge-mode tcp`) rather than connecting to Redis/NATS directly — so distributed Python agents never need broker credentials of their own.
 
@@ -178,13 +182,13 @@ Every additional `forge client` needs the same `--redis`/`--nats` value as the s
 
 Forge keeps two planes distinct even though they can share a transport:
 
-- **Control plane**: node registration/heartbeat (HTTP), spawn/stop dispatch (`forge:control:*` queues), placement state (in-memory `PlacementMap`, not persisted — a control-plane restart loses in-flight accepted/dispatched tracking and leans on the TTL'd agent status store to recover), and leader election (`forge:control:leader`).
+- **Control plane**: node registration/heartbeat (HTTP), node records (lease and inventory, in the broker's store), spawn/stop dispatch (`forge:control:*` queues), placement state (the database's `placements` table, cached in the leader's `PlacementMap`, so a restart or failover loses no in-flight launch), and leader election (the database's `leader` table).
 - **Data plane**: agent-to-agent `protocol.Message` traffic carried by `messaging.Backend` (Redis ZSETs/PubSub or NATS JetStream/KV/pub-sub), namespaced per guild, plus the ZMQ bridge that exposes it to Python agent subprocesses.
 
 Attachment points across both planes:
 
 - **Telemetry** is OpenTelemetry-first, configured on the server (`--otel-enabled`, `--otel-mode desktop_sqlite|external_otlp`, `--otel-endpoint`, `--otel-service-name`, `--otel-sqlite-*`). Spans cover queue publish/consume, scheduler placement duration, and placement errors; trace context propagates through `SpawnRequest.TraceContext`.
-- **Storage** is the metastore (`--db`, default `sqlite://<forge-home>/data/forge.db`, any DSN) plus a data directory (`--data-dir`) for file storage, with an optional `--state-store` (`diskcache`, or `nats` with a NATS backend) in place of the default in-memory state.
+- **Storage** is the metastore (`--db`, default `sqlite://<forge-home>/data/forge.db`; Postgres for more than one server replica), which also holds placements and the leader lease, plus a data directory (`--data-dir`) for file storage, with an optional `--state-store` (`diskcache`, or `nats` with a NATS backend) in place of the default in-memory state.
 - **Secrets** attach at the agent-registry level: each `AgentRegistryEntry` declares required `Secrets`/`OAuth` scopes, and the server exposes `--oauth-token-store memory|keychain` for where OAuth tokens live.
 
 For the reasoning behind best-fit scoring, reconciliation timeouts, and idempotency guarantees, see [Scheduler & Placement](placement-reconciliation/). For how agent processes are launched and supervised on a node, see [Process Supervisors](../features/supervision-recovery/). To get a cluster running locally, start with the [Quickstart](../getting-started/quickstart/).

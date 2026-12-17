@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -19,6 +20,7 @@ import (
 	"github.com/rustic-ai/forge/forge-go/lockedenv"
 	"github.com/rustic-ai/forge/forge-go/protocol"
 	"github.com/rustic-ai/forge/forge-go/registry"
+	"github.com/rustic-ai/forge/forge-go/uvfailure"
 )
 
 const (
@@ -183,6 +185,25 @@ func (c *Coordinator) cancelInflight() {
 	}
 }
 
+// UVVersion is the version of the uv this coordinator installs packages with, as "0.12.6".
+func (c *Coordinator) UVVersion() string {
+	if c == nil {
+		return ""
+	}
+	return uvVersionNumber(c.uvVersion)
+}
+
+// uvVersionNumber reads the version from `uvx --version`'s line, "uvx 0.12.6 (7938ca5d5
+// 2026-08-25 aarch64-apple-darwin)". A line it can't read is returned as it is.
+func uvVersionNumber(line string) string {
+	for _, field := range strings.Fields(line) {
+		if field[0] >= '0' && field[0] <= '9' {
+			return field
+		}
+	}
+	return strings.TrimSpace(line)
+}
+
 func detectUVVersion(ctx context.Context, uvxPath string) string {
 	versionCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
@@ -199,10 +220,7 @@ func runCommand(ctx context.Context, executable string, args, env []string) erro
 	output, err := cmd.CombinedOutput()
 	if err != nil {
 		detail := sanitizeOutput(string(output), env)
-		if detail == "" {
-			return err
-		}
-		return fmt.Errorf("%w: %s", err, detail)
+		return uvfailure.New(err, string(output), detail, func(line string) string { return sanitizeOutput(line, env) })
 	}
 	return nil
 }
@@ -316,32 +334,52 @@ func (c *Coordinator) PrepareGuild(ctx context.Context, metadata Metadata, manag
 	if err != nil {
 		return &PreparationError{Err: err}
 	}
-	preparations := []*preparation{managerPreparation}
+	// Only the manager's own environment fails the manager. An agent's environment that can't be
+	// prepared here is logged and left to that agent's own launch, which prepares it again and
+	// fails in its own row with its own cause (launch-verdicts-and-agent-status.md, "A package
+	// failure belongs to its agent").
+	agentFailed := func(agentMetadata Metadata, message string, err error) {
+		slog.Warn("handleSpawn: an agent's environment could not be prepared with its guild manager; its own launch prepares it",
+			"guild_id", metadata.GuildID, "agent_id", agentMetadata.AgentID, "error", err)
+		c.emit(agentMetadata, "dependency.prepare.failed", infraevents.SeverityError, message, map[string]any{"error": err.Error()})
+	}
+	type agentPreparation struct {
+		metadata Metadata
+		prep     *preparation
+	}
+	var agents []agentPreparation
 	for i := range spec.Agents {
 		agentSpec := &spec.Agents[i]
+		agentMetadata := metadataForAgent(metadata, agentSpec.ID)
 		entry, lookupErr := c.registry.LookupFor(agentSpec.ClassName, agentSpec.AppFor(metadata.OrganizationID))
 		if lookupErr != nil {
-			c.emit(metadataForAgent(metadata, agentSpec.ID), "dependency.prepare.failed", infraevents.SeverityError, "dependency preparation could not resolve agent class", map[string]any{"error": lookupErr.Error()})
-			return &PreparationError{Err: lookupErr}
+			agentFailed(agentMetadata, "dependency preparation could not resolve agent class", lookupErr)
+			continue
 		}
 		if entry.Runtime != registry.RuntimeUVX {
 			continue
 		}
-		agentMetadata := metadataForAgent(metadata, agentSpec.ID)
 		if agentSpec.ForgeLock != nil {
-			preparations = append(preparations, c.scheduleLocked(agentMetadata, entry, agentSpec))
+			agents = append(agents, agentPreparation{agentMetadata, c.scheduleLocked(agentMetadata, entry, agentSpec)})
 			continue
 		}
-		agentPreparation, scheduleErr := c.schedule(agentMetadata, registry.DependencyRequirements(entry, agentSpec.ForgeExtraDeps), c.argsForEntry(entry, agentSpec.ForgeExtraDeps))
+		prep, scheduleErr := c.schedule(agentMetadata, registry.DependencyRequirements(entry, agentSpec.ForgeExtraDeps), c.argsForEntry(entry, agentSpec.ForgeExtraDeps))
 		if scheduleErr != nil {
-			c.emit(agentMetadata, "dependency.prepare.failed", infraevents.SeverityError, "dependency preparation could not be scheduled", map[string]any{"error": scheduleErr.Error()})
-			return &PreparationError{Err: scheduleErr}
+			agentFailed(agentMetadata, "dependency preparation could not be scheduled", scheduleErr)
+			continue
 		}
-		preparations = append(preparations, agentPreparation)
+		agents = append(agents, agentPreparation{agentMetadata, prep})
 	}
-	for _, prep := range preparations {
-		if err := wait(ctx, prep); err != nil {
-			return err
+	if err := wait(ctx, managerPreparation); err != nil {
+		return err
+	}
+	for _, a := range agents {
+		if err := wait(ctx, a.prep); err != nil {
+			if ctx.Err() != nil {
+				return err
+			}
+			slog.Warn("handleSpawn: an agent's environment failed to prepare with its guild manager; its own launch prepares it",
+				"guild_id", metadata.GuildID, "agent_id", a.metadata.AgentID, "error", err)
 		}
 	}
 	return nil

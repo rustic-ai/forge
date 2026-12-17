@@ -13,6 +13,9 @@ type Store interface {
 	AppUpgradeStore
 	AppStoreSourceStore
 	DependencyStore
+	EffectAgreementStore
+	LeaderStore
+	PlacementStore
 
 	CreateGuild(guild *GuildModel) error
 	CreateGuildWithAgents(guild *GuildModel, agents []AgentModel) error
@@ -46,6 +49,11 @@ type Store interface {
 	// ClearLaunchFailures forgets recorded launch failures before a retry: the guild's, and those
 	// of the given agents (all of them when agentIDs is nil). Agents in error go back to pending.
 	ClearLaunchFailures(guildID string, agentIDs []string) error
+	// ClearAgentLaunchFailures forgets the recorded launch failures of the guild's agents (nil:
+	// all, empty: none) before a retry with no manager running. The guild's error and its
+	// manager's row are left to the leader, which clears them in the fenced write that accepts the
+	// manager's new launch.
+	ClearAgentLaunchFailures(guildID string, agentIDs []string) error
 
 	CreateBoard(board *Board) error
 	GetBoard(id string) (*Board, error)
@@ -56,10 +64,20 @@ type Store interface {
 
 	Close() error
 
+	// NextAgentGeneration mints the agent's next generation: one more than any it minted before.
+	// Generations order an agent's placements (agent-state-authority.md, "One generation per
+	// launch"); the counter is deleted only with the guild (PurgeGuild).
+	NextAgentGeneration(guildID, agentID string) (int64, error)
 	// SetGuildLaunchError puts a guild and its manager's row in error with the failure of one
-	// launch of its guild manager, unless the guild already records the failure of a newer launch
-	// (applied false).
-	SetGuildLaunchError(guildID, managerID, launchID string, lastError NullableJSON) (applied bool, err error)
+	// launch of its guild manager, only when the manager's live placement, or its latest one when
+	// none is live, holds that launch (applied false otherwise).
+	SetGuildLaunchError(token int64, guildID, managerID, launchID string, lastError NullableJSON) (applied bool, err error)
+	ClearGuildLaunchError(token int64, guildID, managerID, launchID string) (cleared bool, err error)
+	// ListStoppingGuildIDs lists the guilds whose row says stopping.
+	ListStoppingGuildIDs() ([]string, error)
+	// MarkGuildStopped records a stopping guild stopped, under the leader's token; a guild whose
+	// row no longer says stopping keeps its status and applied is false.
+	MarkGuildStopped(token int64, guildID string) (applied bool, err error)
 }
 
 // LaunchStatusUpdate is one status update from a guild manager. Nil fields are left as they are.

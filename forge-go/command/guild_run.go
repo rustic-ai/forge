@@ -74,9 +74,8 @@ func runGuildREPL(cmd *cobra.Command, args []string) error {
 		UVPython:           guildUVPython,
 	}
 	if !guildQuiet {
-		config.OnBinding = func(binding cli.RunBinding) {
-			fmt.Printf("   Bound %s (%s) to %s, profile %s, for this run\n",
-				binding.Need.Key, binding.Need.Type, binding.Implementation, binding.Profile)
+		config.OnProfiles = func(profiles []string) {
+			fmt.Printf("   Dependencies: %s\n", strings.Join(profiles, ", "))
 		}
 	}
 

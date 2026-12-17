@@ -4,6 +4,7 @@ package supervisor
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -18,6 +19,7 @@ import (
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/propagation"
 
+	"github.com/rustic-ai/forge/forge-go/agentlog"
 	"github.com/rustic-ai/forge/forge-go/helper/envvars"
 	"github.com/rustic-ai/forge/forge-go/launchevents"
 	"github.com/rustic-ai/forge/forge-go/messaging"
@@ -115,14 +117,18 @@ func NewBubblewrapSupervisor(statusStore AgentStatusStore, opts ...BubblewrapSup
 	return b
 }
 
-func (p *BubblewrapSupervisor) reporter() launchReporter {
-	return launchReporter{statusStore: p.statusStore, publisher: p.launchPublisher, nodeID: "local-node"}
+// statusNodeID is the node id this supervisor writes in statuses, launch events and metrics: the
+// node that runs it, so the node's handler recognises its own launches. "local-node" is kept
+// only for a supervisor built without one.
+func (p *BubblewrapSupervisor) statusNodeID() string {
+	if p.nodeID != "" {
+		return p.nodeID
+	}
+	return "local-node"
 }
 
-func (p *BubblewrapSupervisor) failLaunch(agent *ManagedAgent, err error) {
-	agent.SetState(StateFailed)
-	agent.LastError = err
-	removeLaunchFile(agent.LaunchFile)
+func (p *BubblewrapSupervisor) reporter() launchReporter {
+	return launchReporter{statusStore: p.statusStore, publisher: p.launchPublisher, nodeID: p.statusNodeID()}
 }
 
 // ensureAgentWorkDir creates the agent's working directory, where its runner writes its
@@ -171,9 +177,9 @@ func (p *BubblewrapSupervisor) Launch(ctx context.Context, guildID string, agent
 	p.mu.Lock()
 	if existing, exists := p.agents[key]; exists {
 		state := existing.GetState()
-		if state != StateStopped && state != StateFailed {
+		if heldLaunchState(state) {
 			p.mu.Unlock()
-			return &AlreadyManagedError{GuildID: guildID, AgentID: agentSpec.ID, LaunchID: existing.GetLaunchID()}
+			return &AlreadyManagedError{GuildID: guildID, AgentID: agentSpec.ID, LaunchID: existing.GetLaunchID(), Generation: existing.GetGeneration()}
 		}
 		delete(p.agents, key)
 	}
@@ -181,38 +187,32 @@ func (p *BubblewrapSupervisor) Launch(ctx context.Context, guildID string, agent
 	agent := NewManagedAgent(guildID, agentSpec.ID)
 	agent.LaunchID = launch.LaunchID
 	agent.Attempt = launch.Attempt
+	agent.Generation = launch.Generation
 	manifestPath, err := p.launchFiles.write(guildID, agentSpec.ID, launch)
 	p.agents[key] = agent
 	if err != nil {
-		agent.SetState(StateFailed)
-		agent.LastError = err
 		p.mu.Unlock()
-		return newLaunchError(launchevents.ReasonInternalError, fmt.Errorf("failed to write launch manifest for agent %s: %w", agentSpec.ID, err))
+		return failLaunch(agent, launchevents.ReasonInternalError, fileLaunchError(fmt.Errorf("failed to write launch manifest for agent %s: %w", agentSpec.ID, err)))
 	}
 	agent.LaunchFile = manifestPath
 	p.mu.Unlock()
 
 	entry, err := reg.LookupFor(agentSpec.ClassName, agentSpec.App())
 	if err != nil {
-		p.failLaunch(agent, err)
-		return newLaunchError(launchevents.ReasonAgentClassNotFound, fmt.Errorf("failed to lookup agent class %s: %w", agentSpec.ClassName, err))
+		return failLaunch(agent, launchevents.ReasonAgentClassNotFound, fmt.Errorf("failed to lookup agent class %s: %w", agentSpec.ClassName, err))
 	}
 
 	runtimeCmd, err := resolveAgentCommand(ctx, entry, agentSpec)
 	if err != nil {
-		p.failLaunch(agent, err)
-		return newLaunchError(launchevents.ReasonDependencyInstall, err)
+		return failLaunch(agent, launchevents.ReasonDependencyInstall, err)
 	}
 	if len(runtimeCmd) == 0 {
-		err := fmt.Errorf("runtimeCmd is empty")
-		p.failLaunch(agent, err)
-		return newLaunchError(launchevents.ReasonExecFailed, err)
+		return failLaunch(agent, launchevents.ReasonExecFailed, fmt.Errorf("runtimeCmd is empty"))
 	}
 
 	workDir, err := p.ensureAgentWorkDir(guildID, agentSpec.ID)
 	if err != nil {
-		p.failLaunch(agent, err)
-		return newLaunchError(launchevents.ReasonInternalError, fmt.Errorf("failed to prepare working directory for agent %s: %w", agentSpec.ID, err))
+		return failLaunch(agent, launchevents.ReasonInternalError, fileLaunchError(fmt.Errorf("failed to prepare working directory for agent %s: %w", agentSpec.ID, err)))
 	}
 	agent.WorkDir = workDir
 
@@ -223,22 +223,18 @@ func (p *BubblewrapSupervisor) Launch(ctx context.Context, guildID string, agent
 	transport := transportFromEnv(env, p.defaultTransport)
 	if transport == protocol.AgentTransportSupervisorZMQ {
 		if p.msgBackend == nil {
-			err := fmt.Errorf("supervisor-zmq transport requires a messaging backend")
-			p.failLaunch(agent, err)
-			return newLaunchError(launchevents.ReasonInternalError, err)
+			return failLaunch(agent, launchevents.ReasonInternalError, misconfigured(fmt.Errorf("supervisor-zmq transport requires a messaging backend")))
 		}
 
 		bridge, err = NewAgentMessagingBridgeWithMode(ctx, guildID, agentSpec.ID, "", p.msgBackend, p.zmqBridgeMode)
 		if err != nil {
-			p.failLaunch(agent, err)
-			return newLaunchError(launchevents.ReasonInternalError, fmt.Errorf("failed to create agent messaging bridge: %w", err))
+			return failLaunch(agent, launchevents.ReasonInternalError, bridgeLaunchError(fmt.Errorf("failed to create agent messaging bridge: %w", err)))
 		}
 
 		env, err = applySupervisorTransportEnv(env, bridge, launch.MessagingProperties())
 		if err != nil {
 			bridge.Close()
-			p.failLaunch(agent, err)
-			return newLaunchError(launchevents.ReasonInternalError, fmt.Errorf("failed to configure supervisor transport env: %w", err))
+			return failLaunch(agent, launchevents.ReasonInternalError, misconfigured(fmt.Errorf("failed to configure supervisor transport env: %w", err)))
 		}
 	}
 
@@ -330,9 +326,7 @@ func (p *BubblewrapSupervisor) startProcess(ctx context.Context, guildID string,
 	}
 
 	if err := checkLaunchSize(cmd.Args, cmd.Env); err != nil {
-		agent.SetState(StateFailed)
-		agent.LastError = err
-		return fmt.Errorf("agent %s not started: %w", agent.ID, err)
+		return failLaunch(agent, launchevents.ReasonLaunchConfigTooLarge, fmt.Errorf("agent %s not started: %w", agent.ID, err))
 	}
 
 	stdoutPipe, _ := cmd.StdoutPipe()
@@ -346,29 +340,36 @@ func (p *BubblewrapSupervisor) startProcess(ctx context.Context, guildID string,
 		return nil
 	}
 
+	if agent.IsStopRequested() {
+		return fmt.Errorf("agent %s not started: %w", agent.ID, ErrLaunchStopped)
+	}
 	beforeExec(ctx)
 	startBootTime := time.Now()
 	if err := cmd.Start(); err != nil {
-		agent.SetState(StateFailed)
-		agent.LastError = err
-		return classifyStartError(fmt.Errorf("failed to start agent process %s: %w", agent.ID, err))
+		return failLaunch(agent, launchevents.ReasonExecFailed, classifyStartError(fmt.Errorf("failed to start agent process %s: %w", agent.ID, err)))
 	}
 
-	telemetry.ObserveSupervisorBootDuration("local-node", "bwrap", time.Since(startBootTime))
+	telemetry.ObserveSupervisorBootDuration(p.statusNodeID(), "bwrap", time.Since(startBootTime))
 
-	agent.SetPID(cmd.Process.Pid)
+	pid, pgid := cmd.Process.Pid, processGroupID(cmd.Process.Pid)
+	if agent.started(pid, pgid) {
+		// A stop or fence came while the sandbox started and found no PID to kill.
+		_ = syscall.Kill(-pid, syscall.SIGKILL)
+		_ = cmd.Wait()
+		agent.ClearPID()
+		return fmt.Errorf("agent %s not started: %w", agent.ID, ErrLaunchStopped)
+	}
+	recordAgentProcess(agent, guildID)
 	agent.SetState(StateRunning)
 
-	logger := slog.With("agent_id", agent.ID, "guild_id", guildID, "node_id", "local-node", "supervisor", "bwrap")
+	logger := slog.With("agent_id", agent.ID, "guild_id", guildID, "node_id", p.statusNodeID(), "supervisor", "bwrap")
 
-	go drainAgentOutput(stdoutPipe, logger, slog.LevelInfo, "agent_stdout")
-	go drainAgentOutput(stderrPipe, logger, slog.LevelError, "agent_stderr")
+	go drainAgentOutput(stdoutPipe, logger, slog.LevelInfo, "agent_stdout", agentlog.Default.Writer(agent.logKey(), agentlog.SourceStdout))
+	go drainAgentOutput(stderrPipe, logger, slog.LevelError, "agent_stderr", agentlog.Default.Writer(agent.logKey(), agentlog.SourceStderr))
 
 	_ = applyResourceLimits(cmd.Process.Pid, agentSpec)
 
-	if p.statusStore != nil {
-		_ = p.statusStore.WriteStatus(ctx, guildID, agent.ID, &AgentStatusJSON{State: "running", NodeID: "local-node", PID: cmd.Process.Pid, Timestamp: time.Now(), LaunchID: agent.GetLaunchID()}, 30*time.Second)
-	}
+	putLaunchStatus(ctx, p.statusStore, guildID, agent.ID, launchStatusOf(agent, StateRunning, p.statusNodeID(), pid))
 
 	go p.monitorProcess(guildID, agent, agentSpec, cmd, bwrapArgs, env)
 
@@ -388,9 +389,6 @@ func (p *BubblewrapSupervisor) monitorProcess(guildID string, agent *ManagedAgen
 			select {
 			case <-ticker.C:
 				if agent.GetState() == StateRunning {
-					if p.statusStore != nil {
-						_ = p.statusStore.RefreshStatus(ctx, guildID, agent.ID, 30*time.Second)
-					}
 					pid := agent.GetPID()
 					if pid > 0 {
 						if proc, err := process.NewProcess(int32(pid)); err == nil {
@@ -413,6 +411,7 @@ func (p *BubblewrapSupervisor) monitorProcess(guildID string, agent *ManagedAgen
 	err := cmd.Wait()
 	close(done)
 	p.stopBridge(guildID, agent.ID)
+	agent.ClearPID()
 
 	agent.LastExitAt = time.Now()
 	exitCode := "1"
@@ -425,29 +424,32 @@ func (p *BubblewrapSupervisor) monitorProcess(guildID string, agent *ManagedAgen
 	telemetry.AddAgentExitCode(guildID, agent.ID, "local-node-bwrap", exitCode)
 
 	if agent.IsStopRequested() {
-		agent.SetState(StateStopped)
-		if p.statusStore != nil {
-			_ = p.statusStore.DeleteStatus(ctx, guildID, agent.ID)
+		if agent.GetState() == StateFenced {
+			return // fenced: it stays listed as fenced and writes no status until its stop
 		}
+		agent.SetState(StateStopped)
+		deleteLaunchStatus(ctx, p.statusStore, guildID, agent.ID, agent.GetLaunchID(), agent.GetGeneration())
 		return
 	}
 
 	launchID := agent.GetLaunchID()
 	result, _ := readLaunchResult(agent.WorkDir, launchID)
-	if reason, terminal := terminalStartupFailure(result); terminal {
-		agent.SetState(StateFailed)
-		agent.LastError = fmt.Errorf("agent startup failed: %s", reason)
+	if startup, terminal := terminalStartupFailure(result); terminal {
+		reason := startup.Reason
+		agent.setLastError(fmt.Errorf("agent startup failed: %s", reason))
+		agent.Fail(reason, startup.Cause, fmt.Sprintf("agent startup failed (%s)", reason))
 		removeLaunchFile(agent.LaunchFile)
-		p.reporter().forAttempt(agent.Attempt).failed(ctx, guildID, agent.ID, launchID, reason, fmt.Sprintf("agent startup failed (%s), exit code %s", reason, exitCode), !result.Reported, nil)
+		p.reporter().forLaunch(agent.Attempt, agent.Generation).failed(ctx, guildID, agent.ID, launchID, reason, startup.Cause, fmt.Sprintf("agent startup failed (%s), exit code %s", reason, exitCode), !result.Reported, nil)
 		return
 	}
 
 	agent.SetState(StateRestarting)
-	agent.LastError = err
-
-	if p.statusStore != nil {
-		_ = p.statusStore.WriteStatus(ctx, guildID, agent.ID, &AgentStatusJSON{State: "restarting", Timestamp: time.Now(), LaunchID: launchID}, RestartingStatusTTL)
+	agent.setLastError(err)
+	if agent.GetState() != StateRestarting {
+		return // fenced or stopped meanwhile: it writes no status
 	}
+
+	putLaunchStatus(ctx, p.statusStore, guildID, agent.ID, launchStatusOf(agent, StateRestarting, p.statusNodeID(), 0))
 
 	if shouldResetRestarts(ctx, p.msgBackend, guildID, agent.ID, launchID, agent.StartedAt) {
 		agent.RestartCount = 0
@@ -457,10 +459,10 @@ func (p *BubblewrapSupervisor) monitorProcess(guildID string, agent *ManagedAgen
 
 	delay := ComputeBackoff(agent.RestartCount)
 	if delay == 0 {
-		agent.SetState(StateFailed)
+		agent.Fail(launchevents.ReasonCrashLoop, "", "agent kept exiting before it stayed up")
 		removeLaunchFile(agent.LaunchFile)
 		attempt := agent.RestartCount
-		p.reporter().forAttempt(agent.Attempt).failed(ctx, guildID, agent.ID, launchID, launchevents.ReasonCrashLoop, fmt.Sprintf("agent exited %d times before it stayed up; last exit code %s", attempt-1, exitCode), true, &attempt)
+		p.reporter().forLaunch(agent.Attempt, agent.Generation).failed(ctx, guildID, agent.ID, launchID, launchevents.ReasonCrashLoop, "", fmt.Sprintf("agent exited %d times before it stayed up; last exit code %s", attempt-1, exitCode), true, &attempt)
 		return
 	}
 	if result != nil && result.Phase == string(launchevents.PhaseFailed) {
@@ -468,7 +470,7 @@ func (p *BubblewrapSupervisor) monitorProcess(guildID string, agent *ManagedAgen
 		if reason == "" {
 			reason = launchevents.ReasonAgentInitFailed
 		}
-		p.reporter().retrying(ctx, guildID, agent.ID, launchID, reason, fmt.Sprintf("agent startup failed (%s); restarting", reason), agent.RestartCount, delay)
+		p.reporter().retrying(ctx, guildID, agent.ID, launchID, reason, launchevents.ReadCauseOrNone(result.Cause), fmt.Sprintf("agent startup failed (%s); restarting", reason), agent.RestartCount, delay)
 	}
 
 	slog.Info("agent crashed, restarting", "agent_id", agent.ID, "delay", delay, "attempt", agent.RestartCount)
@@ -477,19 +479,22 @@ func (p *BubblewrapSupervisor) monitorProcess(guildID string, agent *ManagedAgen
 	case <-time.After(delay):
 		if !agent.IsStopRequested() {
 			if err := p.startProcess(ctx, guildID, agent, agentSpec, bwrapArgs, env); err != nil {
+				if errors.Is(err, ErrLaunchStopped) {
+					return // stopped or fenced while it restarted; the stop owns the rest
+				}
 				slog.Error("failed to restart bwrap-managed agent", "guild_id", guildID, "agent_id", agent.ID, "error", err)
-				agent.SetState(StateFailed)
-				agent.LastError = err
+				agent.Fail(LaunchFailureReason(err, launchevents.ReasonExecFailed), LaunchFailureCause(err), err.Error())
 				removeLaunchFile(agent.LaunchFile)
 				attempt := agent.RestartCount
-				p.reporter().forAttempt(agent.Attempt).failed(ctx, guildID, agent.ID, launchID, LaunchFailureReason(err, launchevents.ReasonExecFailed), err.Error(), true, &attempt)
+				p.reporter().forLaunch(agent.Attempt, agent.Generation).failed(ctx, guildID, agent.ID, launchID, LaunchFailureReason(err, launchevents.ReasonExecFailed), LaunchFailureCause(err), err.Error(), true, &attempt)
 			}
 		}
 	case <-agent.stopCh:
-		agent.SetState(StateStopped)
-		if p.statusStore != nil {
-			_ = p.statusStore.DeleteStatus(ctx, guildID, agent.ID)
+		if agent.GetState() == StateFenced {
+			return // fenced: it stays listed as fenced and writes no status
 		}
+		agent.SetState(StateStopped)
+		deleteLaunchStatus(ctx, p.statusStore, guildID, agent.ID, agent.GetLaunchID(), agent.GetGeneration())
 	}
 }
 
@@ -539,27 +544,27 @@ func (p *BubblewrapSupervisor) Stop(ctx context.Context, guildID, agentID string
 	}
 
 	removeLaunchFile(agent.LaunchFile)
+	// The stop is what ends a failed or fenced launch's listing.
+	agent.MarkStopped()
 
-	if p.statusStore != nil {
-		_ = p.statusStore.DeleteStatus(ctx, agent.GuildID, agent.ID)
-		_ = p.statusStore.DeleteStatus(ctx, unknownGuildKey, agent.ID)
-	}
+	deleteLaunchStatus(ctx, p.statusStore, agent.GuildID, agent.ID, agent.GetLaunchID(), agent.GetGeneration())
+	deleteLaunchStatus(ctx, p.statusStore, unknownGuildKey, agent.ID, agent.GetLaunchID(), agent.GetGeneration())
 
 	return nil
 }
 
 // ManagedLaunch implements LaunchTracker.
-func (p *BubblewrapSupervisor) ManagedLaunch(guildID, agentID string) (string, bool) {
+func (p *BubblewrapSupervisor) ManagedLaunch(guildID, agentID string) (HeldLaunch, bool) {
 	p.mu.RLock()
 	agent, exists := p.agents[scopedAgentKey(normalizeGuildID(guildID), agentID)]
 	p.mu.RUnlock()
 	if !exists {
-		return "", false
+		return HeldLaunch{}, false
 	}
-	if state := agent.GetState(); state == StateStopped || state == StateFailed {
-		return "", false
+	if state := agent.GetState(); !heldLaunchState(state) {
+		return HeldLaunch{}, false
 	}
-	return agent.GetLaunchID(), true
+	return HeldLaunch{LaunchID: agent.GetLaunchID(), Generation: agent.GetGeneration()}, true
 }
 
 func (p *BubblewrapSupervisor) Status(ctx context.Context, guildID, agentID string) (string, error) {
@@ -675,4 +680,14 @@ func bubblewrapWritablePaths(homeDir string, env []string) []string {
 	}
 
 	return deduped
+}
+
+// ListManaged lists the launches this supervisor holds, for the node's inventory.
+func (p *BubblewrapSupervisor) ListManaged() []ManagedLaunchInfo {
+	return listManagedAgents(&p.mu, p.agents)
+}
+
+// Fence kills every launch without the stop grace; each stays listed as fenced until its stop.
+func (p *BubblewrapSupervisor) Fence(_ context.Context) {
+	fenceManagedAgents(&p.mu, p.agents, func(agent *ManagedAgent) { killProcessTree(agent, false) })
 }

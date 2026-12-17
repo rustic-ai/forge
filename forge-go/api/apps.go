@@ -74,6 +74,12 @@ type AppInspectResponse struct {
 	// Upgrade is set when the organization has an older version of the
 	// app installed: what installing this one changes.
 	Upgrade *AppUpgradeInfo `json:"upgrade,omitempty"`
+	// Effects are what the app's agents do outside the chat window, on this
+	// deployment, each marked agreed when an agreement covers the reviewer.
+	Effects []AppAgentEffect `json:"effects"`
+	// EffectAgreementScope is the scope installing records the agreements
+	// in: org for an organization admin, user for anyone else.
+	EffectAgreementScope string `json:"effect_agreement_scope"`
 }
 
 // AppSigner is who signed an installed app, as recorded at install.
@@ -118,6 +124,7 @@ func (s *Server) registerAppRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /catalog/apps", sameSiteOnly(s.handleInstallApp()))
 	mux.HandleFunc("GET /catalog/apps", s.handleListApps())
 	mux.HandleFunc("DELETE /catalog/apps/{app_id}/{version}", sameSiteOnly(s.handleUninstallApp()))
+	mux.HandleFunc("POST /catalog/apps/{app_id}/{version}/preparations", s.handleCreateAppPreparation())
 	mux.HandleFunc("GET /catalog/blueprints/{id}/export", s.handleExportBlueprint())
 }
 
@@ -235,11 +242,14 @@ func (s *Server) appHost(orgID string) (*app.Host, []string) {
 	return host, warnings
 }
 
-// installIdentity picks the user and organization that own an installed
-// blueprint: the form's user_id and organization_id, else the local identity.
-func (s *Server) installIdentity(r *http.Request) (userID, orgID string) {
-	userID = strings.TrimSpace(r.FormValue("user_id"))
-	orgID = strings.TrimSpace(r.FormValue("organization_id"))
+// installIdentity is who installs an uploaded package: the caller, by the
+// identity rule (identity.go). The form's user_id and organization_id may
+// name only the caller. It answers the request when it refuses.
+func (s *Server) installIdentity(w http.ResponseWriter, r *http.Request) (userID, orgID string, ok bool) {
+	userID, orgID, ok = s.requestIdentity(w, r, r.FormValue("user_id"), r.FormValue("organization_id"))
+	if !ok {
+		return "", "", false
+	}
 	if s.localUI != nil {
 		if userID == "" {
 			userID = s.localUI.user.ID
@@ -248,7 +258,7 @@ func (s *Server) installIdentity(r *http.Request) (userID, orgID string) {
 			orgID = s.localUI.org.ID
 		}
 	}
-	return userID, orgID
+	return userID, orgID, true
 }
 
 // installedPin returns the signer pinned for appID: the pin table, else the
@@ -375,18 +385,20 @@ func (s *Server) packageTrust(ctx context.Context, pkg *app.Package) (signing.Tr
 // inspectPackage reports what installing pkg for orgID would do. forInstall
 // skips the vulnerability lookup, which never decides whether an app may be
 // installed and was already shown when the package was inspected.
-func (s *Server) inspectPackage(ctx context.Context, pkg *app.Package, orgID, source string, forInstall bool) (AppInspectResponse, error) {
+func (s *Server) inspectPackage(ctx context.Context, pkg *app.Package, orgID, source string, forInstall bool, who effectInstaller) (AppInspectResponse, error) {
 	host, warnings := s.appHost(orgID)
 	report := app.Check(pkg, host)
 	resp := AppInspectResponse{
-		Manifest:     pkg.Manifest,
-		Icon:         pkg.Blueprint.Icon,
-		Engines:      []AppEngineCheck{},
-		Requirements: []LaunchRequirement{},
-		Agents:       []AppAgentInfo{},
-		Conflicts:    report.Conflicts,
-		Errors:       report.Errors,
-		Warnings:     append(warnings, report.Warnings...),
+		Manifest:             pkg.Manifest,
+		Icon:                 pkg.Blueprint.Icon,
+		Engines:              []AppEngineCheck{},
+		Requirements:         []LaunchRequirement{},
+		Agents:               []AppAgentInfo{},
+		Conflicts:            report.Conflicts,
+		Errors:               report.Errors,
+		Warnings:             append(warnings, report.Warnings...),
+		Effects:              []AppAgentEffect{},
+		EffectAgreementScope: who.agreementScope(),
 	}
 
 	engines := make([]string, 0, len(pkg.Manifest.Engines))
@@ -415,7 +427,7 @@ func (s *Server) inspectPackage(ctx context.Context, pkg *app.Package, orgID, so
 			ID: opaqueRequirementID("secret", secret.Key), Kind: "secret", Label: secret.Label,
 			Optional: isOptional(secret.Optional), Scopes: []string{}, Sources: []CredentialRequirementSource{}, secretKey: secret.Key,
 		}
-		if err := s.setRequirementStatus(requirement, orgID); err != nil {
+		if err := s.setRequirementStatus(requirement, orgID, who.userID); err != nil {
 			return resp, err
 		}
 		resp.Requirements = append(resp.Requirements, *requirement)
@@ -427,13 +439,21 @@ func (s *Server) inspectPackage(ctx context.Context, pkg *app.Package, orgID, so
 			ID: opaqueRequirementID("oauth", need.Provider), Kind: "oauth", Label: need.Label,
 			Optional: isOptional(need.Optional), Scopes: scopes, Sources: []CredentialRequirementSource{}, provider: need.Provider,
 		}
-		if err := s.setRequirementStatus(requirement, orgID); err != nil {
+		if err := s.setRequirementStatus(requirement, orgID, who.userID); err != nil {
 			return resp, err
 		}
 		resp.Requirements = append(resp.Requirements, *requirement)
 	}
 
 	resp.Agents = app.AgentAccesses(pkg, host, report.SharedAgents)
+	// Effects the review can't read are asked at launch, which refuses
+	// until they can be.
+	if effects, err := s.packageEffects(pkg, orgID, who); err != nil {
+		resp.Warnings = append(resp.Warnings, "What the app's agents do outside the chat window couldn't be read; launching the app asks for it.")
+		slog.Warn("could not read an app's agents' effects", "app_id", pkg.Manifest.ID, "error", err)
+	} else {
+		resp.Effects = effects
+	}
 
 	existing, blueprintID, err := s.installedFor(pkg.Manifest.ID, pkg.Manifest.Version, orgID)
 	if err != nil {
@@ -450,6 +470,7 @@ func (s *Server) inspectPackage(ctx context.Context, pkg *app.Package, orgID, so
 		return resp, err
 	}
 	if upgrade != nil {
+		upgrade.EffectsToAgree = effectsToAgree(resp.Effects)
 		resp.Upgrade = upgrade
 		resp.Warnings = append(resp.Warnings, fmt.Sprintf("Existing chats stay on %s until they are updated.", upgrade.FromVersion))
 	}
@@ -510,8 +531,11 @@ func (s *Server) handleInspectApp() http.HandlerFunc {
 			replyUploadError(w, err)
 			return
 		}
-		_, orgID := s.installIdentity(r)
-		resp, err := s.inspectPackage(r.Context(), pkg, orgID, strings.TrimSpace(r.FormValue("source")), false)
+		userID, orgID, ok := s.installIdentity(w, r)
+		if !ok {
+			return
+		}
+		resp, err := s.inspectPackage(r.Context(), pkg, orgID, strings.TrimSpace(r.FormValue("source")), false, effectInstaller{userID: userID, orgAdmin: s.holdsOrgPermission(r, PermissionOrgEffectsManage)})
 		if err != nil {
 			ReplyError(w, http.StatusInternalServerError, err.Error())
 			return
@@ -911,14 +935,17 @@ func (s *Server) handleInstallApp() http.HandlerFunc {
 			replyUploadError(w, err)
 			return
 		}
-		userID, orgID := s.installIdentity(r)
+		userID, orgID, ok := s.installIdentity(w, r)
+		if !ok {
+			return
+		}
 		source := strings.TrimSpace(r.FormValue("source"))
 		if source == "" || source == appSourceStore {
 			// "store" is set only by Forge, for packages it downloaded.
 			source = "file"
 		}
 		approve := strings.EqualFold(strings.TrimSpace(r.FormValue("approve_access")), "true")
-		status, body := s.installPackage(r.Context(), pkg, installRequest{userID: userID, orgID: orgID, source: source, approveAccess: approve})
+		status, body := s.installPackage(r.Context(), pkg, installRequest{userID: userID, orgID: orgID, source: source, approveAccess: approve, orgAdmin: s.holdsOrgPermission(r, PermissionOrgEffectsManage)})
 		ReplyJSON(w, status, body)
 	}
 }
@@ -935,6 +962,9 @@ type installRequest struct {
 	approveAccess bool
 	// origin is set for a package downloaded from an app store.
 	origin *storeOrigin
+	// orgAdmin is whether the installer is an organization admin: their
+	// agreements to the agents' effects cover the organization.
+	orgAdmin bool
 }
 
 // storeOrigin is the app store a package was downloaded from.
@@ -957,7 +987,8 @@ func (s *Server) installPackage(ctx context.Context, pkg *app.Package, req insta
 	appInstallMu.Lock()
 	defer appInstallMu.Unlock()
 
-	inspection, err := s.inspectPackage(ctx, pkg, orgID, source, true)
+	who := effectInstaller{userID: userID, orgAdmin: req.orgAdmin}
+	inspection, err := s.inspectPackage(ctx, pkg, orgID, source, true, who)
 	if err != nil {
 		return http.StatusInternalServerError, detail("%s", err.Error())
 	}
@@ -986,7 +1017,11 @@ func (s *Server) installPackage(ctx context.Context, pkg *app.Package, req insta
 		return http.StatusInternalServerError, detail("%s", err.Error())
 	}
 	if existing != nil {
-		return s.installForAnotherOrg(pkg, existing, userID, orgID, req.origin, inspection.Agents)
+		status, body := s.installForAnotherOrg(pkg, existing, userID, orgID, req.origin, inspection.Agents)
+		if status == http.StatusCreated {
+			s.recordInstallAgreements(inspection.Effects, orgID, who)
+		}
+		return status, body
 	}
 
 	manifest, err := manifestJSONB(pkg.Manifest)
@@ -1049,6 +1084,8 @@ func (s *Server) installPackage(ctx context.Context, pkg *app.Package, req insta
 		return fail(http.StatusInternalServerError, fmt.Errorf("record install: %w", err))
 	}
 	s.recordSignerPin(pkg, inspection.Trust)
+	// Installing agrees to the effects the review showed.
+	s.recordInstallAgreements(inspection.Effects, orgID, who)
 
 	return http.StatusCreated, map[string]string{
 		"app_id":       install.AppID,
@@ -1215,6 +1252,32 @@ func (s *Server) handleUninstallApp() http.HandlerFunc {
 		}
 		appInstallMu.Lock()
 		defer appInstallMu.Unlock()
+		// Removing an organization's last version of an app removes the
+		// defaults everyone has set for it (forgetAppSettings): only someone
+		// who manages dependencies may, and the write is counted like any
+		// other change to them.
+		if forgets, err := s.uninstallForgetsSettings(orgID, appID, appVersion); err != nil {
+			ReplyError(w, http.StatusInternalServerError, "failed to read the app's dependency settings: "+err.Error())
+			return
+		} else if forgets {
+			if !s.orgPermission(w, r, PermissionOrgDependenciesManage,
+				fmt.Sprintf("removing the last version of %s removes the defaults set for it; only an organization admin can remove it", appID)) {
+				return
+			}
+			write, ok := s.beginDependencyWrite(w, orgID)
+			if !ok || !write.lock(w) {
+				return
+			}
+			defer write.release()
+			if err := s.removeAppVersionForOrg(appID, appVersion, orgID); err != nil {
+				replyRemovalError(w, err)
+				return
+			}
+			if write.finish(w) {
+				w.WriteHeader(http.StatusNoContent)
+			}
+			return
+		}
 		if err := s.removeAppVersionForOrg(appID, appVersion, orgID); err != nil {
 			if err.body != nil {
 				ReplyJSON(w, err.status, err.body)
@@ -1225,6 +1288,51 @@ func (s *Server) handleUninstallApp() http.HandlerFunc {
 		}
 		w.WriteHeader(http.StatusNoContent)
 	}
+}
+
+func replyRemovalError(w http.ResponseWriter, err *appRemovalError) {
+	if err.body != nil {
+		ReplyJSON(w, err.status, err.body)
+	} else {
+		ReplyError(w, err.status, err.message)
+	}
+}
+
+// uninstallForgetsSettings says whether removing the version is the
+// organization's last of the app while everyone's defaults or overrides
+// name the app: the removal would forget them.
+func (s *Server) uninstallForgetsSettings(orgID, appID, appVersion string) (bool, error) {
+	if orgID == "" {
+		return false, nil
+	}
+	installs, err := s.store.ListOrgAppInstalls(orgID, appID)
+	if err != nil {
+		return false, err
+	}
+	for _, install := range installs {
+		if install.Install.Version != appVersion {
+			return false, nil
+		}
+	}
+	bindings, err := s.store.ListDependencyBindings(orgID)
+	if err != nil {
+		return false, err
+	}
+	for _, binding := range bindings {
+		if binding.Level == store.BindingLevelApp && binding.AppID == appID {
+			return true, nil
+		}
+	}
+	overrides, err := s.store.ListAgentOverrides(orgID)
+	if err != nil {
+		return false, err
+	}
+	for _, override := range overrides {
+		if override.OrgID == orgID && override.AppID == appID {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // appRemovalError is why an app version couldn't be removed.

@@ -1,10 +1,10 @@
 # Distributed Cluster
 
-Forge scales from a laptop process to a fleet of worker nodes without changing a single agent spec. One control-plane server, any number of clients, one shared broker — and the cluster keeps placing, tracking, and repairing agent workloads on its own.
+Forge scales from a laptop process to a fleet of worker nodes without changing a single agent spec. One or more control-plane servers sharing a database, any number of clients, one shared broker — and the cluster keeps placing, tracking, and repairing agent workloads on its own.
 
 ## Architecture
 
-A distributed Forge deployment has three moving parts: a control-plane **server**, a set of **worker nodes**, and a shared **broker** (Redis or NATS JetStream) that carries both control traffic and the message bus.
+A distributed Forge deployment has four moving parts: one or more control-plane **servers**, the servers' **database** (Postgres for more than one server; it holds guilds, placements and the leader lease), a set of **worker nodes**, and a shared **broker** (Redis or NATS JetStream) that carries control traffic, the node records and the message bus.
 
 ```mermaid
 flowchart TB
@@ -12,22 +12,24 @@ flowchart TB
         RQ["forge:control:requests"]
         NQ1["forge:control:node:node-1"]
         NQ2["forge:control:node:node-2"]
-        LK["forge:control:leader"]
+        NR["node records\nforge:node:{id} / forge-nodes KV"]
     end
+    DB[("Database\nplacements, leader lease")]
 
     Client["API client / GuildManager"] -->|"POST spawn"| Server
     Server["Forge Server\n(NodeRegistry, Scheduler,\nPlacementMap, Reconciler)"] -->|LPUSH/Publish| RQ
-    RQ -->|BRPOP/Consume| Server
+    RQ -->|"BLMOVE/Fetch (leader only)"| Server
     Server -->|dispatch| NQ1
     Server -->|dispatch| NQ2
     NQ1 --> W1["Worker node-1\nControlQueueHandler"]
     NQ2 --> W2["Worker node-2\nControlQueueHandler"]
-    Server <-. "heartbeat, leader lock" .-> LK
-    W1 -->|"POST /nodes/{id}/heartbeat"| Server
-    W2 -->|"POST /nodes/{id}/heartbeat"| Server
+    Server <-->|"placements, leader lease"| DB
+    W1 -->|"record every 5s"| NR
+    W2 -->|"record every 5s"| NR
+    NR -->|"polled every 5s"| Server
 ```
 
-The server never talks to a worker directly. Every message — spawn requests, dispatch commands, heartbeats — flows through queue keys on the broker, which means the server and every worker can restart, reconnect, or fail independently.
+The server never talks to a worker directly. Every message — spawn requests, dispatch commands, node records — flows through the broker, which means the server and every worker can restart, reconnect, or fail independently. A node's liveness is its record in the broker's store, not a connection to any server, so a server restart or failover changes nothing for the nodes.
 
 ## Bringing up the fleet
 
@@ -57,10 +59,14 @@ forge server --with-client \
   --client-metrics-addr 0.0.0.0:9091
 ```
 
-Each client registers itself with the server (`POST /nodes/register`, body `NodeRegistrationRequest{node_id, capacity{cpus, memory, gpus}}`), then heartbeats every few seconds. If a node's heartbeat isn't recognized — for example, it registered against a server that has since evicted it — the client sees a `404` on `POST /nodes/{node_id}/heartbeat` and transparently re-registers.
+Each client registers itself with the server (`POST /nodes/register`, body `NodeRegistrationRequest{node_id, capacity{cpus, memory, gpus}}`), then heartbeats every few seconds; a `404` on `POST /nodes/{node_id}/heartbeat` makes it re-register. Its liveness, though, is the record it writes to the broker every 5 seconds: its lease, which the store expires 50 seconds after the last write, and its inventory of the launches it holds. Every server replica reads these records. Before writing its first record, a client kills whatever its previous run left running (`supervisor/orphans.go`).
 
 !!! note "Node IDs are stable identities, not ephemeral tokens"
     `--client-node-id` is how the scheduler, the placement map, and the reconciler all refer to a machine. Pick something durable (hostname, instance ID) — reusing an ID across restarts is fine, reusing it across two live machines is not.
+
+### Upgrading the fleet
+
+Nodes run the same Forge version as the servers, or a newer one. Upgrade nodes before or with servers: a server refuses a node that runs an older Forge, with `426 Upgrade Required` naming both versions, and places nothing on it. The refused node logs `Server refused this node` and keeps retrying, so it joins as soon as it is upgraded or the server is rolled back. A refusal doesn't stop agents the older node is already running.
 
 ## Capacity-aware best-fit placement
 
@@ -85,116 +91,117 @@ for _, n := range nodes {
 
 The node with the most free memory and CPU (weighted by 1024 to keep CPU headroom meaningfully comparable to memory in MB) wins. In practice this means new agents flow to the emptiest node in the fleet rather than bin-packing onto whichever node happens to already be busy — a deliberate choice that keeps any single node from becoming a hot spot as load grows. `Schedule` fails loudly with `no healthy nodes available in the cluster` if the fleet is empty, or `no node with sufficient capacity [...]` if every healthy node is full.
 
-Placement is asynchronous by design. The server's `ControlQueueListener.OnSpawn` doesn't schedule inline — it idempotency-gates the request, `MarkAccepted`s it in the `PlacementMap`, and acks the caller immediately with "spawn request accepted." Scheduling happens moments later in a background goroutine (`dispatchAcceptedSpawn`), which calls `Scheduler.Schedule`, `MarkDispatched`s the placement, and pushes the wrapped command onto `forge:control:node:<nodeID>`. If scheduling fails, the placement reverts to `accepted` (bumping `Attempts`) rather than failing the caller — the [Reconciler](#self-healing) retries it on the next tick.
+Placement is asynchronous by design. Only the leader consumes the global queue, and its `OnSpawn` doesn't schedule inline — it checks admission (`AdmitSpawn`: the same launch id is a duplicate, a new one is refused while the placed launch is live), rebuilds the request from the database, mints the launch's generation, `MarkAccepted`s it (a placement row in the database), and acks the caller with "spawn request accepted" once that row has committed. Scheduling happens moments later in a background goroutine (`dispatchAcceptedSpawn`), which calls `Scheduler.Schedule`, `MarkDispatched`s the placement, and pushes the wrapped command onto `forge:control:node:<nodeID>`. If scheduling fails, the placement reverts to `accepted` (bumping `Attempts`) rather than failing the caller — the [Reconciler](#self-healing) retries it on the next tick.
 
 Each `AgentPlacement` moves through a small state machine as the worker picks it up:
 
 ```
 accepted → dispatched → acknowledged → running
-                                     ↘ failed
+                ↓              ↓
+            retry_wait ←───────┘        (no ack / not running in time)
+                ├→ dispatched           (backoff passed: resent to same node, same generation)
+                └→ accepted             (node no longer registered: new generation)
+
+dispatched / acknowledged / running → accepted   (observed failure, or node_lost: new generation)
+retry_wait / failed → running   (a node lists a launch that failed from silence: recovered)
+accepted / dispatched / acknowledged / running → failed   (MaxAttempts reached, or a terminal failure)
 ```
 
 ## Self-healing
 
-Nodes die. Processes get killed mid-launch. Messages get delivered to a node that crashes before it can finish spawning. Forge's `Reconciler` is a leader-gated background loop, ticking every `ReconcileInterval` (15s by default), that runs five repair phases in strict order on every tick:
+Nodes die. Processes get killed mid-launch. Messages get delivered to a node that crashes before it can finish spawning. Forge's `Reconciler` repairs all of these by comparing what each node reports it runs with the placements the leader holds. Every replica polls the node records every 5 seconds; the leader acts on them, and also runs a full pass every `ReconcileInterval` (15s by default):
 
 ```go
-r.reconcileDeadNodes(ctx)
+r.pollRecords(ctx, true)
+r.reconcileStatuses(ctx)
 r.reconcileAccepted(ctx)
 r.reconcileStaleDispatches(ctx)
 r.reconcileStaleAcks(ctx)
+r.processDueRetries(ctx)
 r.cleanupFailedPlacements()
 ```
 
-### Dead-node eviction and orphan re-enqueue
+`processDueRetries` also runs on its own ticker, every `RetryCheckInterval` (1s by default), behind the same leader check, so a launch waiting out its backoff in `retry_wait` is resent (or, if its node is gone, put back to `accepted` with a new generation) about a second after the backoff passes rather than on the next 15s tick.
 
-A node is declared dead once its heartbeat has been silent for `DeadNodeTimeout` (15s). When that happens:
+### Node loss and re-placement
 
-```go
-orphans := r.placementMap.AgentsOnNode(nodeID)
-r.registry.Deregister(nodeID)
-for _, o := range orphans {
-    r.placementMap.Remove(o.GuildID, o.AgentID)
-    r.reenqueue(ctx, o) // Push {command:spawn,payload} to forge:control:requests
-}
-```
+A node's launches are placed again as `node_lost` when its record expires (50s after its last write), or when it restarts and its new incarnation no longer lists them. Re-placements are paced at 20 a second, guild managers first. A node that loses contact with the store for 30s fences first: it kills every launch it holds, so a node that was only cut off doesn't keep running an agent the leader has placed elsewhere.
 
-`reenqueue` doesn't reconstruct anything — it replays the agent's original, byte-for-byte `Payload` (the same `SpawnRequest` bytes captured at accept time), wraps it in a `ControlMessageWrapper` `{"command":"spawn","payload":...}`, and pushes it back onto the **global** queue, `forge:control:requests`. Recovery is therefore indistinguishable from a brand-new spawn: it re-enters the same accepted → dispatched pipeline and lands on the best-fit node in the *current* fleet — which by definition excludes the node that just died, since `Deregister` already removed it and its capacity.
+Re-placement doesn't reconstruct anything, and nothing goes back onto the global queue. It mints the agent's next **generation** (`NextAgentGenerationFenced`, a per-agent counter in the `agent_generations` table that only grows) and puts the placement back to `accepted` in its own row, with no node and the new generation written into its stored `SpawnRequest`. It then re-enters the same accepted → dispatched pipeline and lands on the best-fit node in the *current* fleet; a node whose record expired has been deregistered.
 
-### Stale dispatch and stale ack recovery
+### What the inventory settles
 
-Not every failure is a dead node. A message can be delivered to a live node whose process then crashes before writing its "starting" ack, or a launch can hang indefinitely. The reconciler cross-checks the distributed `AgentStatusStore` to disambiguate:
+Each node's inventory is compared with the placements (`scheduler/inventory.go`):
 
-```go
-stale := r.placementMap.GetStaleDispatches(r.config.AckTimeout) // 30s
-for _, p := range stale {
-    status, err := r.statusStore.GetStatus(ctx, p.GuildID, p.AgentID)
-    if err == nil && status != nil {
-        if status.State == "starting" { r.placementMap.MarkAcknowledged(p.GuildID, p.AgentID); continue }
-        if status.State == "running"  { r.placementMap.MarkRunning(p.GuildID, p.AgentID); continue }
-    }
-    if p.Attempts >= r.config.MaxAttempts { r.placementMap.MarkFailed(p.GuildID, p.AgentID); continue }
-    r.placementMap.Remove(p.GuildID, p.AgentID)
-    r.reenqueue(ctx, p)
-}
-```
+- a listed launch is acknowledged (`preparing`, `starting`) or marked running;
+- a launch listed as `failed` is retried, or failed for good on a terminal reason;
+- a running placement the node no longer lists has crashed;
+- a launch of a lower generation, or on a node other than its placement's, is stopped;
+- a launch no placement holds is adopted if its guild is live, otherwise stopped.
 
-`reconcileStaleAcks` runs the same logic for placements that acknowledged but never reached `running` within `LaunchTimeout` (120s). Placements only become terminally `failed` after `MaxAttempts` (5) retries, and even then they aren't deleted immediately — `cleanupFailedPlacements` leaves them visible for `FailedCleanupAge` (5m) so operators and telemetry can observe the failure before it's swept away.
+A dispatched placement no inventory lists within `AckTimeout` (30s), or one not running within `LaunchTimeout` (120s), has failed from silence (`dispatch_timeout`, `launch_timeout`). Silence is answered by a resend: the same payload, same launch id and generation, goes after backoff only to the node the placement names; if that node is no longer registered, the launch is placed again with a new generation. If a node later lists the launch running, the failure is withdrawn (a `recovered` event). An observed failure is retried in the same placement row with a new generation after backoff. Placements only become terminally `failed` after `MaxAttempts` (5) attempts, and even then they aren't deleted immediately — `cleanupFailedPlacements` leaves them visible for `FailedCleanupAge` (5m) so operators and telemetry can observe the failure before it's swept away.
 
 | Config field | Default | Purpose |
 |---|---|---|
-| `ReconcileInterval` | 15s | Tick frequency of the reconcile loop |
-| `AckTimeout` | 30s | How long a `dispatched` placement waits before being treated as stale |
-| `LaunchTimeout` | 120s | How long an `acknowledged` placement waits before being treated as stale |
-| `MaxAttempts` | 5 | Retries before a placement is marked `failed` |
-| `DeadNodeTimeout` | 15s | Heartbeat silence before a node is evicted |
+| `ReconcileInterval` | 15s | Tick frequency of the full reconcile pass |
+| `AckTimeout` | 30s | How long a `dispatched` placement waits for an inventory listing |
+| `LaunchTimeout` | 120s | How long an `acknowledged` placement waits to be running |
+| `MaxAttempts` | 5 | Attempts before a placement is marked `failed` |
 | `FailedCleanupAge` | 5m | How long `failed` placements linger before cleanup |
+| `RetryBackoff` | 5s, 15s, 45s, 2m | Least time between the starts of consecutive attempts of one launch; the last entry repeats |
+| `RetryCheckInterval` | 1s | How often launches waiting out a backoff are checked (`processDueRetries`) |
 
-!!! warning "Two health thresholds, on purpose"
-    The `NodeRegistry` treats a node unhealthy (invisible to the scheduler) after **10s** of heartbeat silence, while the reconciler declares it dead and evicts it after **15s**. In that 5-second window a node can't receive new placements but hasn't been reclaimed yet — this is intentional slack to avoid evicting a node over a single missed heartbeat.
+| Node setting (`nodestate/record.go`) | Value | Purpose |
+|---|---|---|
+| `RenewEvery` | 5s | How often a node writes its record |
+| `LeaseTTL` | 50s | How long the store keeps a record after its last write |
+| `FenceTimeout` | 30s | Time without a renewal before a node kills its launches |
 
-### Cross-node idempotency
+### Duplicate spawns and generations
 
-Because re-enqueue and retries both exist, a spawn command can in principle be delivered more than once. Forge guards against double-launch at three layers: the server's `IsActivelyTracked` gate on accept, `MarkDispatched` attempt counting, and — most importantly for a multi-node fleet — a cross-node check in the worker's `ControlQueueHandler`:
+Because resends and re-placements both exist, a spawn command can in principle be delivered more than once, or an old launch can outlive its replacement on a node that came back. Forge settles this by generation, not by node. Every spawn carries its launch id and the generation the leader minted for this placement, and the worker's `ControlQueueHandler` checks both:
 
 ```go
-existing, err := h.statusStore.GetStatus(ctx, req.GuildID, req.AgentSpec.ID)
-if err == nil && existing != nil &&
-    (existing.State == "running" || existing.State == "starting") &&
-    existing.NodeID != "" && existing.NodeID != h.nodeID {
-    // agent already active on another node -> skip launch
+if held, managed := supervisor.ManagedLaunch(sup, req.GuildID, req.AgentSpec.ID); managed {
+    switch {
+    case held.Generation > req.Generation:
+        h.dropStaleSpawn(ctx, req, held.LaunchID, held.Generation) // stale spawn
+        return
+    case held.Generation < req.Generation:
+        _ = sup.Stop(ctx, req.GuildID, req.AgentSpec.ID) // stop the older generation first
+    default:
+        h.handleAlreadyManaged(ctx, req, orgID, sup, ...) // same launch: already running
+        return
+    }
+}
+// later: the first status write is guarded
+written, err := h.statusStore.PutStatusGuarded(ctx, req.GuildID, req.AgentSpec.ID,
+    h.launchStatus(req, "starting"), startingStatusTTL)
+if err == nil && !written {
+    h.dropStaleSpawn(ctx, req, currentLaunch, currentGeneration) // never launches
     return
 }
 ```
 
-If the `AgentStatusStore` (Redis or NATS KV, TTL 120s) shows the agent already `running` or `starting` on a *different* node, the second worker refuses to launch it. This is what makes it safe for the reconciler to be aggressive about re-enqueueing on ambiguous failures.
+Every status write in the `AgentStatusStore` (Redis or NATS KV) is guarded: a higher generation always wins the key, and with the same generation a `failed` status is never replaced by a non-failed one. So when a higher generation already holds the key — on this node or any other — the spawn is dropped without launching, with an `agent.spawn.rejected` infra event (reason `stale_generation`). Together with `AdmitSpawn` on accept, `MarkDispatched` attempt counting, and the leader stopping any listed launch of a lower generation, this is what makes it safe for the reconciler to resend on silence and re-place on failure.
 
 ## HA control plane
 
-The server itself can run as multiple replicas for availability, but reconciliation must have exactly one writer — otherwise two replicas could both notice a dead node and double-schedule its agents. Every reconcile tick starts with a leadership check:
+The server itself can run as multiple replicas for availability, but placement decisions must have exactly one writer — otherwise two replicas could both re-place a lost node's agents. The leader is the replica holding the lease in the database's `leader` table (`scheduler/leader/db_elector.go`): a 15s lease, renewed every 5s, that followers try to acquire every second. Each acquisition raises the lease's token, and every placement write checks that token in the same transaction, so a deposed leader's late write is refused.
 
-```go
-case <-ticker.C:
-    if r.elector != nil && !r.elector.IsLeader() {
-        continue
-    }
-    r.reconcile(ctx)
-```
-
-Three `LeaderElector` implementations back this, chosen automatically by the server: `raft` if `LeaderElectionMode=="raft"`, else a Redis lock if a Redis client is configured, else single-node.
-
-- **`RedisElector`** — a `SET NX` lock with a 5s TTL on `forge:control:leader`, renewed at `ttl/3` via a compare-and-extend Lua script, with acquisition retried at `ttl/2`. Losing renewal (e.g. a network partition) drops leadership cleanly.
-- **`RaftElector`** — HashiCorp Raft for consensus plus memberlist gossip for discovery, with an in-memory log/stable store and a no-op FSM (it exists purely to elect a leader, not to replicate state — durable cluster facts already live in Redis/NATS). Voters are added/removed automatically as gossip members join or leave, and the first node self-bootstraps as the seed if no `--gossip-join` peers are given.
-- **`SingleNodeElector`** — always leader; used for embedded/single-process mode.
+Run every replica against the same Postgres database and broker, and give each one an address the others can reach:
 
 ```bash
-# Raft-backed HA control plane, three server replicas
-forge server --listen :3001 --redis redis://redis.internal:6379 \
-  --leader-election-mode raft \
-  --raft-bind 10.0.0.1:7000 --gossip-bind 10.0.0.1:7946 --gossip-join 10.0.0.2:7946,10.0.0.3:7946
+# on each of three replicas
+forge server --listen :3001 \
+  --db postgres://forge:secret@db.internal:5432/forge \
+  --redis redis://redis.internal:6379 \
+  --manager-api-base-url http://10.0.0.1:3001
 ```
 
-Whichever replica holds the lock runs `reconcileDeadNodes` through `cleanupFailedPlacements`; the others keep serving `/nodes` and control-queue traffic but skip reconciliation entirely. Note that the `PlacementMap` itself is in-memory only, per-replica — a control-plane restart or leadership handoff loses in-flight `accepted`/`dispatched` bookkeeping, but not correctness: the `AgentStatusStore` and the idempotency gates described above are what actually protect against double-launch, and any truly orphaned agent gets picked back up the next time its node's heartbeat lapses or its ack times out.
+`--manager-api-base-url` is the address written into the lease as `api_address`; followers forward the routes that decide placements (relaunch, retry, app upgrades, launch preparations) there. Without it, a replica derives `http://127.0.0.1:<port>` from `--listen`, which the other replicas cannot reach. Guild managers don't call that address: each node gives the guild managers it starts its own `--server` address, so point nodes at a load balancer over the replicas, and any replica serves the managers. SQLite cannot be shared by replicas: on SQLite a server takes the lease unconditionally.
+
+Only the leader consumes the global control queue and runs the reconciler; the others keep serving the API, poll the node records into their own registries, and forward what only the leader decides, answering `503` with `Retry-After` while no leader is live. Placements are rows in the database, so a leader handoff loses nothing: the new leader loads them, returns any request the old leader took but never acknowledged to the queue, and waits for each node to write a fresh record (or for 50s to pass) before judging it.
 
 ## Fleet observability
 
@@ -223,10 +230,11 @@ Cluster-relevant metrics to dashboard:
 | Metric | What it tells you |
 |---|---|
 | `forge_nodes_registered_total` | Fleet size over time |
+| `forge_node_version_refusals` | Registrations refused because a node runs an older Forge than the server |
 | `forge_available_agent_slots` | Remaining placement headroom across the fleet |
 | `forge_scheduler_placement_duration_seconds` | Placement latency (fine-grained sub-second buckets) |
 | `forge_scheduler_placement_errors` | Failed-to-place spawns (capacity exhaustion, empty fleet) |
-| `forge_agent_evictions` | Orphans produced by dead-node reconciliation |
+| `forge_agent_evictions` | Defined but no longer incremented: it counted heartbeat-based dead-node evictions, which are gone |
 | `forge_node_cpu_utilization`, `forge_node_ram_bytes`, `forge_node_disk_free_bytes` | Per-node resource pressure, sampled by each worker |
 | `forge_queue_depth` | Backlog on `forge:control:requests` / per-node queues |
 

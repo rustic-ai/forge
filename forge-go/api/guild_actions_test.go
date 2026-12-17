@@ -114,7 +114,7 @@ func TestRetryGuild_LiveManagerGetsATypedRequestFromThePlatform(t *testing.T) {
 	assert.Empty(t, controlCommands(t, mr), "the running manager relaunches; Forge doesn't")
 }
 
-func TestRetryGuild_WithoutAManagerClearsFailuresAndRelaunches(t *testing.T) {
+func TestRetryGuild_WithoutAManagerClearsMemberFailuresAndRelaunches(t *testing.T) {
 	srv, mr, db, mux := setupGuildActionServer(t)
 	const guildID = "retry-down"
 	createActionGuild(t, db, guildID)
@@ -130,10 +130,10 @@ func TestRetryGuild_WithoutAManagerClearsFailuresAndRelaunches(t *testing.T) {
 	require.Equal(t, http.StatusAccepted, rr.Code, rr.Body.String())
 	assert.Equal(t, "relaunched", actionMode(t, rr))
 
+	// The guild error goes in the fenced write that accepts the new manager launch, not here (B10).
 	model, err := db.GetGuild(guildID)
 	require.NoError(t, err)
-	assert.Empty(t, model.LastError)
-	assert.NotEqual(t, store.GuildStatusError, model.Status)
+	assert.NotEmpty(t, model.LastError, "kept until the new manager launch is accepted")
 	agent, err := db.GetAgent(guildID, guildID+"#a-0")
 	require.NoError(t, err)
 	assert.Empty(t, agent.LastError)
@@ -211,7 +211,9 @@ func TestStopGuild_LiveManagerGetsATypedRequestFromThePlatform(t *testing.T) {
 
 	model, err := db.GetGuild(guildID)
 	require.NoError(t, err)
-	assert.Equal(t, store.GuildStatusRunning, model.Status, "the manager records the stop")
+	// The row records the user's intent at once: the manager may never get the request
+	// (agent-state-authority.md, "A stop marks the guild stopping at once").
+	assert.Equal(t, store.GuildStatusStopping, model.Status)
 }
 
 // With no manager to ask, Forge stops the guild's workloads itself, so Stop works while the
@@ -442,11 +444,16 @@ func TestGuildActions_IdentityComesFromTheAuthenticatedCaller(t *testing.T) {
 	createActionGuild(t, db, guildID)
 	setManagerStatus(t, mr, guildID, `{"state":"running"}`)
 
+	// A body may name the caller, for older clients, but never another user (identity.go).
 	rr := postActionAs(t, mux, "/api/guilds/"+guildID+"/retry", "user-1", RetryGuildRequest{RequestedBy: "user-2"})
+	require.Equal(t, http.StatusForbidden, rr.Code, rr.Body.String())
+	rr = postActionAs(t, mux, "/api/guilds/"+guildID+"/stop", "user-1", StopGuildActionRequest{UserID: "user-2"})
+	require.Equal(t, http.StatusForbidden, rr.Code, rr.Body.String())
+	rr = postActionAs(t, mux, "/api/guilds/"+guildID+"/retry", "user-1", RetryGuildRequest{RequestedBy: "user-1"})
 	require.Equal(t, http.StatusAccepted, rr.Code, rr.Body.String())
 	rr = postActionAs(t, mux, "/api/guilds/"+guildID+"/retry", "user-1", map[string]any{})
 	require.Equal(t, http.StatusAccepted, rr.Code, rr.Body.String())
-	rr = postActionAs(t, mux, "/api/guilds/"+guildID+"/stop", "user-1", StopGuildActionRequest{UserID: "user-2"})
+	rr = postActionAs(t, mux, "/api/guilds/"+guildID+"/stop", "user-1", map[string]any{})
 	require.Equal(t, http.StatusAccepted, rr.Code, rr.Body.String())
 
 	msgs := systemTopicMessages(t, srv, guildID)
@@ -455,13 +462,12 @@ func TestGuildActions_IdentityComesFromTheAuthenticatedCaller(t *testing.T) {
 	assert.JSONEq(t, `{"requested_by":"user-1"}`, string(msgs[1].Payload))
 	assert.JSONEq(t, `{"guild_id":"identity-live","user_id":"user-1"}`, string(msgs[2].Payload))
 
-	// Without a manager, the caller's own proxy is the only proxy retried: naming another user in
-	// the body does not reach theirs.
+	// Naming another user in the body is refused, so it can't reach their proxy.
 	const downID = "identity-down"
 	createActionGuild(t, db, downID)
 	failAgent(t, db, downID, "upa-user-1")
 	rr = postActionAs(t, mux, "/api/guilds/"+downID+"/retry", "user-2", RetryGuildRequest{RequestedBy: "user-1"})
-	require.Equal(t, http.StatusAccepted, rr.Code, rr.Body.String())
+	require.Equal(t, http.StatusForbidden, rr.Code, rr.Body.String())
 	proxy, err := db.GetAgent(downID, "upa-user-1")
 	require.NoError(t, err)
 	assert.NotEmpty(t, proxy.LastError, "user-2 cannot retry user-1's proxy by naming user-1 in the body")
@@ -478,9 +484,9 @@ func TestGuildListSaysWhetherAGuildIsLive(t *testing.T) {
 		require.NoError(t, db.AddUserToGuild(id, "user-1"))
 	}
 	ctx := context.Background()
-	require.NoError(t, srv.statusStore.WriteStatus(ctx, "live-guild", "live-guild#manager_agent",
+	require.NoError(t, testWriteStatus(ctx, srv.statusStore, "live-guild", "live-guild#manager_agent",
 		&supervisor.AgentStatusJSON{State: "running", Timestamp: time.Now()}, time.Minute))
-	require.NoError(t, srv.statusStore.WriteStatus(ctx, "starting-guild", "starting-guild#manager_agent",
+	require.NoError(t, testWriteStatus(ctx, srv.statusStore, "starting-guild", "starting-guild#manager_agent",
 		&supervisor.AgentStatusJSON{State: "starting", Timestamp: time.Now()}, time.Minute))
 	mux.HandleFunc("GET /catalog/organizations/{org_id}/guilds/", handleGetGuildsForOrg(db, srv.statusStore))
 	mux.HandleFunc("GET /catalog/users/{user_id}/guilds/", handleGetGuildsForUser(db, nil))

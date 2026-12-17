@@ -2,6 +2,7 @@ package store
 
 import (
 	"errors"
+	"sort"
 	"time"
 
 	"gorm.io/gorm"
@@ -90,6 +91,9 @@ func (AppSignerPin) TableName() string {
 type AppStore interface {
 	CreateAppInstall(install *AppInstall) error
 	ListAppInstalls() ([]AppInstall, error)
+	// ListAppInstallOrgs lists, sorted, the organizations with an app
+	// installed: owning an install or holding a blueprint of one.
+	ListAppInstallOrgs() ([]string, error)
 	GetAppInstall(appID, version string) (*AppInstall, error)
 	GetAppInstallForBlueprint(blueprintID string) (*AppInstall, error)
 	DeleteAppInstall(appID, version string) error
@@ -127,6 +131,26 @@ func (s *gormStore) ListAppInstalls() ([]AppInstall, error) {
 	var installs []AppInstall
 	err := s.db.Order("app_id ASC, version ASC").Find(&installs).Error
 	return installs, err
+}
+
+func (s *gormStore) ListAppInstallOrgs() ([]string, error) {
+	var owners, holders []string
+	if err := s.db.Model(&AppInstall{}).Where("org_id <> ''").Distinct().Pluck("org_id", &owners).Error; err != nil {
+		return nil, err
+	}
+	if err := s.db.Model(&AppOrgBlueprint{}).Distinct().Pluck("org_id", &holders).Error; err != nil {
+		return nil, err
+	}
+	seen := map[string]bool{}
+	out := []string{}
+	for _, id := range append(owners, holders...) {
+		if id != "" && !seen[id] {
+			seen[id] = true
+			out = append(out, id)
+		}
+	}
+	sort.Strings(out)
+	return out, nil
 }
 
 func (s *gormStore) GetAppInstall(appID, version string) (*AppInstall, error) {

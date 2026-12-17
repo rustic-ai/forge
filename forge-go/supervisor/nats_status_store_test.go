@@ -46,16 +46,11 @@ func TestNATSAgentStatusStore_WriteGet(t *testing.T) {
 	require.NoError(t, err)
 	assert.Nil(t, status)
 
-	// Write and get back
-	writtenStatus := &AgentStatusJSON{
-		State:     "running",
-		NodeID:    "node-1",
-		PID:       1234,
-		Timestamp: time.Now(),
-	}
-	err = store.WriteStatus(ctx, guildID, agentID, writtenStatus, 30*time.Second)
+	written, err := store.PutStatusGuarded(ctx, guildID, agentID, &AgentStatusJSON{
+		State: "running", NodeID: "node-1", PID: 1234, Timestamp: time.Now(), LaunchID: "L1", Generation: 3,
+	}, 30*time.Second)
 	require.NoError(t, err)
-	assert.Nil(t, writtenStatus.ExpiresAt, "WriteStatus must not mutate its caller's status")
+	require.True(t, written)
 
 	status, err = store.GetStatus(ctx, guildID, agentID)
 	require.NoError(t, err)
@@ -63,116 +58,42 @@ func TestNATSAgentStatusStore_WriteGet(t *testing.T) {
 	assert.Equal(t, "running", status.State)
 	assert.Equal(t, "node-1", status.NodeID)
 	assert.Equal(t, 1234, status.PID)
-	require.NotNil(t, status.ExpiresAt)
-	assert.WithinDuration(t, time.Now().Add(30*time.Second), *status.ExpiresAt, time.Second)
+	assert.Equal(t, int64(3), status.Generation)
 }
 
-func TestNATSAgentStatusStore_Refresh(t *testing.T) {
+// A bucket an older Forge created has no per-message TTLs; opening the store updates it, and its
+// statuses then expire by the store's own clock.
+func TestNATSAgentStatusStore_UpdatesAnOlderBucketToPerMessageTTLs(t *testing.T) {
 	nc := startNATSForSupervisor(t)
-	store, err := NewNATSAgentStatusStore(nc)
+	js, err := nc.JetStream()
 	require.NoError(t, err)
-
-	ctx := context.Background()
-	guildID, agentID := "guild-refresh", "agent-refresh"
-	now := time.Now()
-	store.now = func() time.Time { return now }
-
-	err = store.WriteStatus(ctx, guildID, agentID, &AgentStatusJSON{State: "running", Timestamp: time.Now()}, 80*time.Millisecond)
+	legacy, err := js.CreateKeyValue(&nats.KeyValueConfig{Bucket: agentStatusKVBucket, TTL: 300 * time.Second})
 	require.NoError(t, err)
-
-	now = now.Add(40 * time.Millisecond)
-
-	// Refresh should renew the lease and status should remain beyond the original expiry.
-	err = store.RefreshStatus(ctx, guildID, agentID, 100*time.Millisecond)
-	require.NoError(t, err)
-	now = now.Add(50 * time.Millisecond)
-
-	status, err := store.GetStatus(ctx, guildID, agentID)
-	require.NoError(t, err)
-	require.NotNil(t, status)
-	assert.Equal(t, "running", status.State)
-}
-
-func TestNATSAgentStatusStore_ExpiredLeaseIsAbsent(t *testing.T) {
-	nc := startNATSForSupervisor(t)
-	store, err := NewNATSAgentStatusStore(nc)
-	require.NoError(t, err)
-
-	ctx := context.Background()
-	guildID, agentID := "guild-expired", "agent-expired"
-	now := time.Now()
-	store.now = func() time.Time { return now }
-	require.NoError(t, store.WriteStatus(ctx, guildID, agentID, &AgentStatusJSON{
-		State: "running", Timestamp: time.Now(),
-	}, 20*time.Millisecond))
-	now = now.Add(21 * time.Millisecond)
-	require.NoError(t, store.RefreshStatus(ctx, guildID, agentID, 30*time.Second))
-
-	status, err := store.GetStatus(ctx, guildID, agentID)
-	require.NoError(t, err)
-	assert.Nil(t, status)
-}
-
-// Forge 0.8.1 and earlier wrote status without a lease in the value. During a
-// rolling upgrade those entries must stay live, or the reconciler would spawn
-// the agent again; refreshing one gives it a lease.
-func TestNATSAgentStatusStore_StatusWithoutLeaseIsLive(t *testing.T) {
-	nc := startNATSForSupervisor(t)
-	store, err := NewNATSAgentStatusStore(nc)
-	require.NoError(t, err)
-
-	ctx := context.Background()
-	guildID, agentID := "guild-unleased", "agent-unleased"
 	raw, err := json.Marshal(&AgentStatusJSON{State: "running", Timestamp: time.Now()})
 	require.NoError(t, err)
-	_, err = store.kv.Put(statusKVKey(guildID, agentID), raw)
+	_, err = legacy.Put(statusKVKey("guild-old", "agent-old"), raw)
 	require.NoError(t, err)
 
-	status, err := store.GetStatus(ctx, guildID, agentID)
-	require.NoError(t, err)
-	require.NotNil(t, status)
-	assert.Equal(t, "running", status.State)
-	assert.Nil(t, status.ExpiresAt)
-
-	require.NoError(t, store.RefreshStatus(ctx, guildID, agentID, 30*time.Second))
-	status, err = store.GetStatus(ctx, guildID, agentID)
-	require.NoError(t, err)
-	require.NotNil(t, status)
-	require.NotNil(t, status.ExpiresAt)
-}
-
-func TestNATSAgentStatusStore_ExpiredLeaseDoesNotSurviveStoreRestart(t *testing.T) {
-	nc := startNATSForSupervisor(t)
-	writer, err := NewNATSAgentStatusStore(nc)
-	require.NoError(t, err)
-
-	ctx := context.Background()
-	guildID, agentID := "guild-restart", "agent-restart"
-	now := time.Now()
-	writer.now = func() time.Time { return now }
-	require.NoError(t, writer.WriteStatus(ctx, guildID, agentID, &AgentStatusJSON{
-		State: "running", Timestamp: time.Now(),
-	}, 20*time.Millisecond))
-	now = now.Add(21 * time.Millisecond)
-
-	reader, err := NewNATSAgentStatusStore(nc)
-	require.NoError(t, err)
-	reader.now = func() time.Time { return now }
-	status, err := reader.GetStatus(ctx, guildID, agentID)
-	require.NoError(t, err)
-	assert.Nil(t, status)
-}
-
-func TestNATSAgentStatusStore_RefreshNotFound(t *testing.T) {
-	nc := startNATSForSupervisor(t)
 	store, err := NewNATSAgentStatusStore(nc)
 	require.NoError(t, err)
-
 	ctx := context.Background()
 
-	// Refreshing a non-existent key should not error
-	err = store.RefreshStatus(ctx, "guild-none", "agent-none", 30*time.Second)
+	old, err := store.GetStatus(ctx, "guild-old", "agent-old")
 	require.NoError(t, err)
+	require.NotNil(t, old, "an entry written before the update is still read")
+
+	written, err := store.PutStatusGuarded(ctx, "guild-old", "agent-old",
+		&AgentStatusJSON{State: "running", LaunchID: "L1", Generation: 1, Timestamp: time.Now()}, time.Second)
+	require.NoError(t, err)
+	require.True(t, written)
+	time.Sleep(2500 * time.Millisecond)
+	gone, err := store.GetStatus(ctx, "guild-old", "agent-old")
+	require.NoError(t, err)
+	assert.Nil(t, gone, "a status written after the update expires by its TTL")
+
+	again, err := NewNATSAgentStatusStore(nc)
+	require.NoError(t, err, "opening the updated bucket again works")
+	_ = again
 }
 
 func TestNATSAgentStatusStore_Delete(t *testing.T) {
@@ -183,10 +104,10 @@ func TestNATSAgentStatusStore_Delete(t *testing.T) {
 	ctx := context.Background()
 	guildID, agentID := "guild-del", "agent-del"
 
-	err = store.WriteStatus(ctx, guildID, agentID, &AgentStatusJSON{State: "running", Timestamp: time.Now()}, 30*time.Second)
+	err = testWriteStatus(ctx, store, guildID, agentID, &AgentStatusJSON{State: "running", Timestamp: time.Now()}, 30*time.Second)
 	require.NoError(t, err)
 
-	err = store.DeleteStatus(ctx, guildID, agentID)
+	err = testDeleteStatus(ctx, store, guildID, agentID)
 	require.NoError(t, err)
 
 	status, err := store.GetStatus(ctx, guildID, agentID)
@@ -202,7 +123,7 @@ func TestNATSAgentStatusStore_DeleteNotFound(t *testing.T) {
 	ctx := context.Background()
 
 	// Deleting a non-existent key should not error
-	err = store.DeleteStatus(ctx, "guild-none", "agent-none")
+	err = testDeleteStatus(ctx, store, "guild-none", "agent-none")
 	require.NoError(t, err)
 }
 
@@ -219,7 +140,7 @@ func TestNATSAgentStatusStore_AgentIDWithHash(t *testing.T) {
 	agentID := "guild-abc123#manager_agent" // '#' is invalid in NATS KV keys
 
 	// WriteStatus must succeed without error.
-	err = store.WriteStatus(ctx, guildID, agentID, &AgentStatusJSON{
+	err = testWriteStatus(ctx, store, guildID, agentID, &AgentStatusJSON{
 		State:     "running",
 		NodeID:    "node-1",
 		PID:       9999,
@@ -235,7 +156,7 @@ func TestNATSAgentStatusStore_AgentIDWithHash(t *testing.T) {
 	assert.Equal(t, 9999, status.PID)
 
 	// DeleteStatus must also work correctly.
-	err = store.DeleteStatus(ctx, guildID, agentID)
+	err = testDeleteStatus(ctx, store, guildID, agentID)
 	require.NoError(t, err)
 
 	status, err = store.GetStatus(ctx, guildID, agentID)
@@ -253,7 +174,7 @@ func TestNATSAgentStatusStore_StateTransitions(t *testing.T) {
 	guildID, agentID := "guild-trans", "agent-trans"
 
 	for _, state := range []string{"running", "restarting", "failed"} {
-		err = store.WriteStatus(ctx, guildID, agentID, &AgentStatusJSON{
+		err = testWriteStatus(ctx, store, guildID, agentID, &AgentStatusJSON{
 			State: state, Timestamp: time.Now(),
 		}, 30*time.Second)
 		require.NoError(t, err)
@@ -278,7 +199,7 @@ func TestNATSAgentStatusStore_ClearRemovesEveryStatus(t *testing.T) {
 		{"guild-2", "guild-2#manager_agent"},
 	}
 	for _, entry := range entries {
-		require.NoError(t, store.WriteStatus(ctx, entry[0], entry[1], &AgentStatusJSON{State: "running", Timestamp: time.Now()}, 30*time.Second))
+		require.NoError(t, testWriteStatus(ctx, store, entry[0], entry[1], &AgentStatusJSON{State: "running", Timestamp: time.Now()}, 30*time.Second))
 	}
 
 	removed, err := store.Clear(ctx)
@@ -291,7 +212,7 @@ func TestNATSAgentStatusStore_ClearRemovesEveryStatus(t *testing.T) {
 	}
 
 	// The store works as before afterwards.
-	require.NoError(t, store.WriteStatus(ctx, "guild-1", "todo_agent", &AgentStatusJSON{State: "running", Timestamp: time.Now()}, 30*time.Second))
+	require.NoError(t, testWriteStatus(ctx, store, "guild-1", "todo_agent", &AgentStatusJSON{State: "running", Timestamp: time.Now()}, 30*time.Second))
 	status, err := store.GetStatus(ctx, "guild-1", "todo_agent")
 	require.NoError(t, err)
 	require.NotNil(t, status)

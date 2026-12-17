@@ -60,10 +60,9 @@ func TestStartServer_RedisBackend_MessagingPublishAndRetrieve(t *testing.T) {
 
 	listenAddr := reserveLocalAddr(t)
 	cfg := &ServerConfig{
-		DatabaseURL:        "file:testmsg_redis_e2e?mode=memory&cache=shared",
-		RedisURL:           mr.Addr(),
-		ListenAddress:      listenAddr,
-		LeaderElectionMode: "redis",
+		DatabaseURL:   "file:testmsg_redis_e2e?mode=memory&cache=shared",
+		RedisURL:      mr.Addr(),
+		ListenAddress: listenAddr,
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -112,11 +111,10 @@ func TestStartServer_NATSBackend_MessagingPublishAndRetrieve(t *testing.T) {
 
 	listenAddr := reserveLocalAddr(t)
 	cfg := &ServerConfig{
-		DatabaseURL:        "file:testmsg_nats_e2e?mode=memory&cache=shared",
-		RedisURL:           mr.Addr(),
-		NATSUrl:            ns.ClientURL(),
-		ListenAddress:      listenAddr,
-		LeaderElectionMode: "redis",
+		DatabaseURL:   "file:testmsg_nats_e2e?mode=memory&cache=shared",
+		RedisURL:      mr.Addr(),
+		NATSUrl:       ns.ClientURL(),
+		ListenAddress: listenAddr,
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())

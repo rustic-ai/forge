@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from datetime import datetime
 import logging
 import os
 from typing import Any, List, Optional
@@ -53,6 +52,7 @@ from rustic_ai.core.state.models import (
     StateUpdateResponse,
 )
 from rustic_ai.core.utils.basic_class_utils import get_qualified_class_name
+from rustic_ai.core.utils.utc_time import to_utc, utc_now
 from rustic_ai.core.utils.class_utils import get_state_manager
 from rustic_ai.core.utils.priority import Priority
 
@@ -836,8 +836,8 @@ class GuildManagerAgent(Agent[GuildManagerAgentProps], GuildLaunchMixin):
         status = HeartbeatStatus.OK
         checkmeta: dict = {}
         qos_latency = self.agent_spec.qos.latency
-        time_now = datetime.now()
-        checktime = ctx.payload.checktime
+        time_now = utc_now()
+        checktime = to_utc(ctx.payload.checktime)
         msg_latency = (time_now - checktime).total_seconds() * 1000
         if qos_latency and msg_latency > qos_latency:
             status = HeartbeatStatus.BACKLOGGED

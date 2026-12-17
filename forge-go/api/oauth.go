@@ -55,7 +55,7 @@ func (s *Server) handleOAuthListProviders() http.HandlerFunc {
 			ReplyError(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		providers, err := s.oauthManager.ListProviders(orgID, s.publicBaseURL()+oauthRoutePrefix(r))
+		providers, err := s.oauthManager.ListProviders(orgID, s.callerID(r, ""), s.publicBaseURL()+oauthRoutePrefix(r))
 		if err != nil {
 			ReplyError(w, http.StatusInternalServerError, err.Error())
 			return
@@ -98,7 +98,11 @@ func (s *Server) handleOAuthAuthorize() http.HandlerFunc {
 			redirectURL = s.publicBaseURL() + oauthRoutePrefix(r) + "/oauth/callback"
 		}
 
-		authURL, _, err := s.oauthManager.GetAuthURL(r.Context(), orgID, providerID, clientID, clientSecret, redirectURL)
+		subject, ok := s.oauthSubject(w, r, orgID, providerID)
+		if !ok {
+			return
+		}
+		authURL, _, err := s.oauthManager.GetAuthURL(r.Context(), subject, providerID, clientID, clientSecret, redirectURL)
 		if err != nil {
 			ReplyError(w, http.StatusInternalServerError, err.Error())
 			return
@@ -150,7 +154,11 @@ func (s *Server) handleOAuthStatus() http.HandlerFunc {
 			ReplyError(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		connected, err := s.oauthManager.IsConnected(orgID, providerID)
+		subject, ok := s.oauthSubject(w, r, orgID, providerID)
+		if !ok {
+			return
+		}
+		connected, err := s.oauthManager.IsConnected(subject, providerID)
 		if err != nil {
 			ReplyError(w, http.StatusInternalServerError, err.Error())
 			return
@@ -174,7 +182,11 @@ func (s *Server) handleOAuthDisconnect() http.HandlerFunc {
 			ReplyError(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		disconnected := s.oauthManager.Disconnect(orgID, providerID)
+		subject, ok := s.oauthSubject(w, r, orgID, providerID)
+		if !ok {
+			return
+		}
+		disconnected := s.oauthManager.Disconnect(subject, providerID)
 		ReplyJSON(w, http.StatusOK, map[string]interface{}{
 			"providerId":   providerID,
 			"disconnected": disconnected,
@@ -214,4 +226,23 @@ func writeCallbackPage(w http.ResponseWriter, success bool, detail string) {
 			`<h2>Connection failed</h2><p>` + detail + `</p>` +
 			`</body></html>`))
 	}
+}
+
+// oauthSubject is what the caller's token for a provider in an organization
+// is stored under (oauth.Manager.Subject): the organization, or the
+// organization and the caller for a per-person provider. A provider the
+// caller can't see is unknown to them (404). It answers the request when it
+// refuses.
+func (s *Server) oauthSubject(w http.ResponseWriter, r *http.Request, orgID, providerID string) (string, bool) {
+	userID := s.callerID(r, "")
+	if !s.oauthManager.ProviderVisible(providerID, orgID, userID) {
+		ReplyError(w, http.StatusNotFound, fmt.Sprintf("No sign-in provider named %s.", providerID))
+		return "", false
+	}
+	subject, err := s.oauthManager.Subject(orgID, userID, providerID)
+	if err != nil {
+		ReplyError(w, http.StatusUnprocessableEntity, err.Error())
+		return "", false
+	}
+	return subject, true
 }

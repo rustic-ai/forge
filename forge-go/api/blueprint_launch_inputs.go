@@ -7,6 +7,8 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/rustic-ai/forge/forge-go/dependencies"
+	"github.com/rustic-ai/forge/forge-go/guild"
 	"github.com/rustic-ai/forge/forge-go/guild/store"
 	"github.com/rustic-ai/forge/forge-go/helper/pluginspec"
 	"github.com/rustic-ai/forge/forge-go/protocol"
@@ -113,6 +115,7 @@ func materializeBlueprintDependencySelections(
 		spec.DependencyMap = map[string]protocol.DependencySpec{}
 	}
 	snapshots := map[string]interface{}{}
+	limits := map[string]map[string]dependencies.FieldLimit{}
 	var appRef *protocol.AppRef
 	if len(properties) > 0 {
 		appRef = blueprintAppRef(s, bp)
@@ -133,8 +136,24 @@ func materializeBlueprintDependencySelections(
 		}
 		value, present := configuration[fieldName]
 		if !present {
-			if configurationFieldRequired(schema, fieldName) {
+			// A field that binds an agent's need, left out, follows the
+			// default, required or not: the need resolves as any other
+			// (dependency-defaults.md, "Launch"), and one nothing resolves
+			// is the preflight's dependency requirement. A runtime catalog
+			// has no default.
+			if annotation.Target.Kind != "agent_dependency" && configurationFieldRequired(schema, fieldName) {
 				return nil, fmt.Errorf("configuration field %q is required", fieldName)
+			}
+			// It follows only the defaults it allows: those its filters
+			// list or ask for.
+			if annotation.Target.Kind == "agent_dependency" && (len(annotation.Filters.Profiles) > 0 || len(annotation.Filters.Capabilities) > 0) {
+				limit := dependencies.FieldLimit{Field: fieldName, Profiles: annotation.Filters.Profiles, Capabilities: annotation.Filters.Capabilities}
+				for _, agentID := range annotation.Target.Agents() {
+					if limits[agentID] == nil {
+						limits[agentID] = map[string]dependencies.FieldLimit{}
+					}
+					limits[agentID][annotation.Target.DependencyKey] = limit
+				}
 			}
 			continue
 		}
@@ -195,6 +214,7 @@ func materializeBlueprintDependencySelections(
 	if len(snapshots) > 0 {
 		spec.Properties["dependency_selections"] = snapshots
 	}
+	guild.SetDependencyLimits(spec, limits)
 	return agentProfiles, nil
 }
 

@@ -5,7 +5,6 @@ properties:
   conversation_history_size: 10
 configuration_schema: !include launch-form.yaml
 configuration:
-  assistant_llm: llm
   system_prompt: !code ../prompts/system.md
 agents:
   - !include agents/assistant.yaml

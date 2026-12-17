@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"sort"
 	"strings"
@@ -15,8 +16,10 @@ import (
 	"github.com/rustic-ai/forge/forge-go/dependencies"
 	"github.com/rustic-ai/forge/forge-go/guild"
 	"github.com/rustic-ai/forge/forge-go/guild/store"
+	"github.com/rustic-ai/forge/forge-go/launchevents"
 	"github.com/rustic-ai/forge/forge-go/oauth"
 	"github.com/rustic-ai/forge/forge-go/protocol"
+	"github.com/rustic-ai/forge/forge-go/registry"
 )
 
 type LaunchRequirementAction struct {
@@ -24,6 +27,9 @@ type LaunchRequirementAction struct {
 	Method                    string `json:"method"`
 	Href                      string `json:"href"`
 	RequiresClientCredentials bool   `json:"requires_client_credentials,omitempty"`
+	// Body is what the action sends: the agreement an effect's Allow
+	// records.
+	Body *EffectAgreementRequest `json:"body,omitempty"`
 }
 
 type LaunchRequirement struct {
@@ -36,11 +42,22 @@ type LaunchRequirement struct {
 	MissingScopes []string                      `json:"missing_scopes,omitempty"`
 	Sources       []CredentialRequirementSource `json:"sources"`
 	Action        *LaunchRequirementAction      `json:"action,omitempty"`
+	// Actions lists every action that resolves the requirement, Action
+	// first: an effect's Allow, then Change profile when a profile causes it.
+	Actions []LaunchRequirementAction `json:"actions,omitempty"`
+	// Reason says why an effect requirement isn't met: effect_not_agreed,
+	// effect_unavailable_here, effect_check_failed or unknown_resolver.
+	Reason string `json:"reason,omitempty"`
+	// Effect describes the effect of an "effect" requirement.
+	Effect *LaunchEffect `json:"effect,omitempty"`
 	// Dependency describes the need of a "dependency" requirement: a need
 	// no launch, app or organization binding covers.
 	Dependency *LaunchDependencyNeed `json:"dependency,omitempty"`
-	secretKey  string
-	provider   string
+	// Detail says why a sign-in is unavailable, when Forge can say: a
+	// per-person sign-in a launch no one started can't use.
+	Detail    string `json:"detail,omitempty"`
+	secretKey string
+	provider  string
 }
 
 // LaunchDependencyNeed is a need a launch can't bind: what a profile must
@@ -70,6 +87,28 @@ type LaunchDependencyNeed struct {
 	// Reasons say why bindings that exist for the key don't satisfy it (the
 	// profile provides another type or lacks a capability).
 	Reasons []string `json:"reasons,omitempty"`
+	// NoFittingVersion is present when the need is unbound because its
+	// profile has no stored version that fits the agent's lock.
+	NoFittingVersion *LaunchNoFittingVersion `json:"no_fitting_version,omitempty"`
+	// Choices are what the need can be bound to, in the order to offer them
+	// (dependency-defaults.md, "One answer from Forge"). Implementations an
+	// app store offers and the organization hasn't added aren't among them.
+	Choices []dependencies.Choice `json:"choices"`
+}
+
+// LaunchNoFittingVersion says which profile has no stored version that fits
+// an app version's lock (implementation-version-per-launch.md, "No version
+// fits").
+type LaunchNoFittingVersion struct {
+	ProfileID string `json:"profile_id"`
+	// ProfileName is the profile's display name, else its id.
+	ProfileName        string   `json:"profile_name"`
+	ImplementationID   string   `json:"implementation_id"`
+	SavedVersion       string   `json:"saved_version"`
+	VersionsConsidered []string `json:"versions_considered"`
+	// AppID and AppVersion are the app version whose lock no version fits.
+	AppID      string `json:"app_id"`
+	AppVersion string `json:"app_version"`
 }
 
 type LaunchPreflightResponse struct {
@@ -91,20 +130,40 @@ func opaqueRequirementID(kind, identity string) string {
 	return "req_" + hex.EncodeToString(sum[:12])
 }
 
-func (s *Server) evaluateRequirements(spec *protocol.GuildSpec, dependencyProfiles map[string][]string, orgID string) (LaunchPreflightResponse, error) {
+// evaluateRequirements checks a launch's requirements: its effects, its
+// bindings and its credentials. Effects are evaluated directly after the
+// catalog is loaded and before credentials (effect-consent.md, "When effects
+// are evaluated"), for the owner ectx names. A failure to evaluate them is an
+// EffectCheckError; when they block the launch, a later failure (a binding
+// plan or credentials that can't be resolved) still returns the blocked
+// response, so no other error skips them.
+func (s *Server) evaluateRequirements(spec *protocol.GuildSpec, dependencyProfiles map[string][]string, orgID string, ectx effectContext) (LaunchPreflightResponse, error) {
 	reg, err := s.agentRegistry()
 	if err != nil {
-		return LaunchPreflightResponse{}, err
+		return LaunchPreflightResponse{}, &guild.EffectCheckError{Err: fmt.Errorf("load agent registry: %w", err)}
 	}
-	// One read of the organization's catalog serves the bindings and the
-	// profiles' credentials.
+	// One read of the organization's catalog serves the effects, the
+	// bindings and the profiles' credentials.
 	depCatalog, err := dependencies.LoadCatalog(s.store, orgID)
 	if err != nil {
-		return LaunchPreflightResponse{}, fmt.Errorf("load dependency profiles: %w", err)
+		return LaunchPreflightResponse{}, &guild.EffectCheckError{Err: fmt.Errorf("load dependency profiles: %w", err)}
 	}
-	plan, err := guild.BindingPlanWith(depCatalog, spec, s.store, dependencyProfiles)
+	plan, planErr := guild.BindingPlanWith(depCatalog, spec, s.store, dependencyProfiles)
+	if planErr != nil {
+		plan = nil
+	}
+	effects, err := effectRequirementsWith(s.store, reg, s.Deployment(), depCatalog, plan, spec, dependencyProfiles, nil, orgID, ectx)
 	if err != nil {
 		return LaunchPreflightResponse{}, err
+	}
+	blockOnEffects := func(err error) (LaunchPreflightResponse, error) {
+		if len(unmetEffects(effects)) > 0 {
+			return effectsBlockedResponse(effects, spec, orgID), nil
+		}
+		return LaunchPreflightResponse{}, err
+	}
+	if planErr != nil {
+		return blockOnEffects(planErr)
 	}
 	// Bound profiles bring their credentials, as if chosen at launch.
 	withBound := map[string][]string{}
@@ -120,20 +179,28 @@ func (s *Server) evaluateRequirements(spec *protocol.GuildSpec, dependencyProfil
 	for id, profile := range depCatalog.Profiles {
 		profiles[id] = configuredFromProfile(profile)
 	}
-	resolved, err := resolveGuildCredentialRequirements(spec, withBound, reg, profiles, orgID)
+	// A system default's profile not yet stored brings its credentials
+	// too: the launch stores it.
+	for id, profile := range depCatalog.Virtual {
+		profiles[id] = configuredFromProfile(profile)
+	}
+	// Each agent's profiles bring the credentials of the version it is bound
+	// at (implementation-version-per-launch.md).
+	resolved, err := resolveGuildCredentialRequirementsAt(spec, withBound, reg, profiles, guild.AgentProfileVersions(depCatalog, spec, plan), depCatalog, orgID)
 	if err != nil {
-		return LaunchPreflightResponse{}, err
+		return blockOnEffects(err)
 	}
 	catalog, err := resolveCatalogCredentialRequirements(spec, profiles)
 	if err != nil {
-		return LaunchPreflightResponse{}, err
+		return blockOnEffects(err)
 	}
 	resolved = append(resolved, catalog)
-	response, err := s.evaluateResolvedRequirements(resolved, spec, orgID)
+	response, err := s.evaluateResolvedRequirements(resolved, spec, orgID, ectx.signInUser())
 	if err != nil {
-		return LaunchPreflightResponse{}, err
+		return blockOnEffects(err)
 	}
-	addDependencyRequirements(&response, plan, spec.App())
+	s.addDependencyRequirements(&response, depCatalog, plan, spec.App(), orgID, ectx.signInUser())
+	addEffectRequirements(&response, effects)
 	response.Profiles = boundProfiles(plan)
 	return response, nil
 }
@@ -160,6 +227,14 @@ func boundProfiles(plan *dependencies.Resolution) []string {
 // organization's profiles caused it (a dependency cycle, a launch choice
 // for a shared need, an untyped need), else 500.
 func replyRequirementsError(w http.ResponseWriter, err error) {
+	if guild.IsLockUnreadable(err) {
+		// A lock this server can't read fails as a misconfiguration
+		// (forge_misconfigured), never with another version.
+		slog.Error("a launch's lock can't be read where its needs are resolved", "reason", launchevents.ReasonInternalError,
+			"cause", launchevents.CauseForgeMisconfigured, "error", err)
+		ReplyError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
 	if dependencies.IsSpecError(err) {
 		ReplyError(w, http.StatusUnprocessableEntity, err.Error())
 		return
@@ -171,10 +246,20 @@ func replyRequirementsError(w http.ResponseWriter, err error) {
 // need: the dependency bindings API.
 const bindDependencyHref = "/rustic/catalog/dependency-bindings"
 
+// choicesFor is what an unbound need may be bound to, in Forge's order, as
+// far as the launch fields left unchanged that target it allow.
+func choicesFor(catalog *dependencies.Catalog, need registry.Need, unbound dependencies.UnboundNeed, ready func(*dependencies.Profile) bool) []dependencies.Choice {
+	for _, limit := range unbound.Limits {
+		need.Capabilities = append(append([]string(nil), need.Capabilities...), limit.Capabilities...)
+	}
+	return dependencies.AllowedChoices(catalog.Choices(need, unbound.PreferredImplementation, ready), unbound.Limits)
+}
+
 // addDependencyRequirements adds a "dependency" requirement for each need
 // no binding covers. They block the launch: no need is optional, since
 // organization defaults cover the common ones.
-func addDependencyRequirements(response *LaunchPreflightResponse, plan *dependencies.Resolution, app *protocol.AppRef) {
+func (s *Server) addDependencyRequirements(response *LaunchPreflightResponse, catalog *dependencies.Catalog, plan *dependencies.Resolution, app *protocol.AppRef, orgID, userID string) {
+	ready := func(profile *dependencies.Profile) bool { return s.profileReady(orgID, userID, profile) }
 	for _, unbound := range plan.Unbound {
 		need := unbound.Need
 		label := need.Key
@@ -188,9 +273,20 @@ func addDependencyRequirements(response *LaunchPreflightResponse, plan *dependen
 			PreferredImplementation: unbound.PreferredImplementation,
 			Via:                     append([]string{}, unbound.Via...), ViaNames: append([]string{}, unbound.ViaNames...),
 			Reasons: append([]string(nil), unbound.Reasons...),
+			Choices: choicesFor(catalog, need, unbound, ready),
+		}
+		if dependency.Choices == nil {
+			dependency.Choices = []dependencies.Choice{}
 		}
 		if app != nil {
 			dependency.AppID = app.ID
+		}
+		if missing := unbound.NoFittingVersion; missing != nil {
+			dependency.NoFittingVersion = &LaunchNoFittingVersion{
+				ProfileID: missing.ProfileID, ProfileName: missing.ProfileName, ImplementationID: missing.ImplementationID,
+				SavedVersion: missing.SavedVersion, VersionsConsidered: append([]string{}, missing.VersionsConsidered...),
+				AppID: missing.AppID, AppVersion: missing.AppVersion,
+			}
 		}
 		sources := make([]CredentialRequirementSource, 0, len(unbound.AgentIDs))
 		for i, id := range unbound.AgentIDs {
@@ -211,9 +307,42 @@ func addDependencyRequirements(response *LaunchPreflightResponse, plan *dependen
 	}
 }
 
+// profileReady reports whether every credential a profile needs, but those
+// it marks optional, is configured for the organization, or for a
+// per-person sign-in, for the person.
+func (s *Server) profileReady(orgID, userID string, profile *dependencies.Profile) bool {
+	for _, secret := range profile.Requirements.Secrets {
+		if isOptional(secret.Optional) {
+			continue
+		}
+		if s.secretManager == nil || !s.secretManager.Exists(orgID, secret.Key) {
+			return false
+		}
+	}
+	for _, need := range profile.Requirements.OAuth {
+		if isOptional(need.Optional) {
+			continue
+		}
+		if s.oauthManager == nil || !s.oauthManager.ProviderExists(need.Provider) || !s.oauthManager.ProviderVisible(need.Provider, orgID, userID) {
+			return false
+		}
+		subject, err := s.oauthManager.Subject(orgID, userID, need.Provider)
+		if err != nil {
+			return false
+		}
+		if ok, _, err := s.oauthManager.ConnectionSatisfiesScopes(subject, need.Provider, need.Scopes); err != nil || !ok {
+			return false
+		}
+	}
+	return true
+}
+
 // evaluateResolvedRequirements merges resolved requirements by credential and checks each
 // against the organization's secrets and connections.
-func (s *Server) evaluateResolvedRequirements(resolved []resolvedAgentCredentialRequirements, spec *protocol.GuildSpec, orgID string) (LaunchPreflightResponse, error) {
+//
+// userID is the person whose sign-ins a per-person provider uses: the
+// guild's owner, or "" for a launch no one is behind (a service).
+func (s *Server) evaluateResolvedRequirements(resolved []resolvedAgentCredentialRequirements, spec *protocol.GuildSpec, orgID, userID string) (LaunchPreflightResponse, error) {
 
 	secretRequirements := map[string]*LaunchRequirement{}
 	oauthRequirements := map[string]*LaunchRequirement{}
@@ -279,7 +408,7 @@ func (s *Server) evaluateResolvedRequirements(resolved []resolvedAgentCredential
 			requirement.Optional = !oauthMandatory[parts[1]]
 			sort.Strings(requirement.Scopes)
 		}
-		if err := s.setRequirementStatus(requirement, orgID); err != nil {
+		if err := s.setRequirementStatus(requirement, orgID, userID); err != nil {
 			return LaunchPreflightResponse{}, err
 		}
 		if !requirement.Optional && requirement.Status != "configured" {
@@ -293,8 +422,10 @@ func (s *Server) evaluateResolvedRequirements(resolved []resolvedAgentCredential
 }
 
 // setRequirementStatus fills in a requirement's status and the action that
-// resolves it, from the organization's secrets and OAuth connections.
-func (s *Server) setRequirementStatus(requirement *LaunchRequirement, orgID string) error {
+// resolves it, from the organization's secrets and OAuth connections. A
+// per-person provider's connection is userID's own; a provider userID
+// can't see, or a per-person one with no person, is unavailable.
+func (s *Server) setRequirementStatus(requirement *LaunchRequirement, orgID, userID string) error {
 	if requirement.Kind == "secret" {
 		if s.secretManager != nil && s.secretManager.Exists(orgID, requirement.secretKey) {
 			requirement.Status = "configured"
@@ -305,11 +436,17 @@ func (s *Server) setRequirementStatus(requirement *LaunchRequirement, orgID stri
 		}
 		return nil
 	}
-	if s.oauthManager == nil || !s.oauthManager.ProviderExists(requirement.provider) {
+	if s.oauthManager == nil || !s.oauthManager.ProviderExists(requirement.provider) || !s.oauthManager.ProviderVisible(requirement.provider, orgID, userID) {
 		requirement.Status = "provider_unavailable"
 		return nil
 	}
-	ready, missing, err := s.oauthManager.ConnectionSatisfiesScopes(orgID, requirement.provider, requirement.Scopes)
+	subject, err := s.oauthManager.Subject(orgID, userID, requirement.provider)
+	if err != nil {
+		requirement.Status = "provider_unavailable"
+		requirement.Detail = err.Error()
+		return nil
+	}
+	ready, missing, err := s.oauthManager.ConnectionSatisfiesScopes(subject, requirement.provider, requirement.Scopes)
 	if err != nil {
 		return err
 	}
@@ -317,13 +454,13 @@ func (s *Server) setRequirementStatus(requirement *LaunchRequirement, orgID stri
 		requirement.Status = "configured"
 		requirement.Action = &LaunchRequirementAction{Kind: "reconnect_oauth", Method: http.MethodPost, RequiresClientCredentials: s.oauthManager.RequiresClientCredentials(requirement.provider)}
 		// A connection whose token expired and cannot be renewed has to be made again.
-		if _, err := s.oauthManager.GetAccessToken(context.Background(), orgID, requirement.provider); errors.Is(err, oauth.ErrRefreshFailed) {
+		if _, err := s.oauthManager.GetAccessToken(context.Background(), subject, requirement.provider); errors.Is(err, oauth.ErrRefreshFailed) {
 			requirement.Status = "expired"
 		}
 		return nil
 	}
 	requirement.MissingScopes = missing
-	connected, err := s.oauthManager.IsConnected(orgID, requirement.provider)
+	connected, err := s.oauthManager.IsConnected(subject, requirement.provider)
 	if err != nil {
 		return err
 	}
@@ -356,6 +493,11 @@ func (s *Server) handlePreflightGuildFromBlueprint() http.HandlerFunc {
 			ReplyError(w, http.StatusUnprocessableEntity, "invalid json")
 			return
 		}
+		userID, orgID, ok := s.requestIdentity(w, r, req.UserID, req.OrgID)
+		if !ok {
+			return
+		}
+		req.UserID, req.OrgID = userID, orgID
 		if req.GuildID == nil || strings.TrimSpace(*req.GuildID) == "" || req.GuildName == "" || req.UserID == "" || req.OrgID == "" {
 			ReplyError(w, http.StatusUnprocessableEntity, "guild_id, guild_name, user_id and org_id are required")
 			return
@@ -386,7 +528,7 @@ func (s *Server) handlePreflightGuildFromBlueprint() http.HandlerFunc {
 			ReplyError(w, http.StatusUnprocessableEntity, err.Error())
 			return
 		}
-		response, err := s.evaluateRequirements(launch.Spec, launch.DependencyProfiles, req.OrgID)
+		response, err := s.evaluateRequirements(launch.Spec, launch.DependencyProfiles, req.OrgID, effectContext{ownerID: req.UserID})
 		if err != nil {
 			replyRequirementsError(w, err)
 			return

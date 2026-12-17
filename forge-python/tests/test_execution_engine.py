@@ -1,12 +1,20 @@
 import json
 import os
+import time
 from unittest.mock import MagicMock, patch
 
 import pytest
 from redis import Redis
 
+from rustic_ai.core.agents.system.launch import (
+    LaunchFailureCause,
+    LaunchFailureError,
+    LaunchFailureReason,
+    failure_is_terminal,
+)
 from rustic_ai.core.guild.agent import AgentSpec
 from rustic_ai.core.guild.dsl import GuildSpec
+from rustic_ai.core.guild.execution.agent_wrapper import classify_launch_error
 from rustic_ai.core.messaging import MessagingConfig
 from rustic_ai.forge.execution_engine import ForgeExecutionEngine
 
@@ -305,19 +313,291 @@ def test_nats_run_agent_spawn_failure(nats_engine):
     assert "agent-fail" not in nats_engine._agents
 
 
+def _refused_spawn(nats_engine, refusal, agent_id="agent-refused"):
+    nats_engine._mock_nats.wait_response.return_value = json.dumps(
+        {"request_id": "r", "success": False, **refusal}
+    ).encode()
+    with pytest.raises(RuntimeError) as raised:
+        nats_engine.run_agent(
+            guild_spec=MagicMock(spec=GuildSpec),
+            agent_spec=_make_agent_spec(agent_id),
+            messaging_config=_make_messaging_config(),
+            machine_id=1,
+        )
+    assert agent_id not in nats_engine._agents
+    return raised.value
+
+
+def test_a_refusal_for_consent_carries_its_reason_and_cause(nats_engine):
+    error = _refused_spawn(
+        nats_engine,
+        {
+            "error": "Web Reader would keep its own browser, which nobody has allowed",
+            "reason": "spawn_rejected",
+            "cause": "consent_required",
+        },
+    )
+    assert isinstance(error, LaunchFailureError)
+    assert error.reason == LaunchFailureReason.SPAWN_REJECTED
+    assert error.cause == LaunchFailureCause.CONSENT_REQUIRED
+    assert "Web Reader would keep its own browser" in str(error)
+    assert classify_launch_error(error) == (
+        LaunchFailureReason.SPAWN_REJECTED,
+        LaunchFailureCause.CONSENT_REQUIRED,
+    )
+    assert failure_is_terminal(error.reason, error.cause)
+
+
+def test_a_refusal_with_unknown_values_is_still_a_refused_spawn(nats_engine):
+    error = _refused_spawn(
+        nats_engine, {"error": "no", "reason": "moon_phase", "cause": "solar_flare"}
+    )
+    assert isinstance(error, LaunchFailureError)
+    assert error.reason == LaunchFailureReason.SPAWN_REJECTED
+    assert error.cause == LaunchFailureCause.UNKNOWN
+
+
+def test_a_refusal_with_a_reason_and_no_cause(nats_engine):
+    error = _refused_spawn(nats_engine, {"error": "no", "reason": "spawn_rejected"})
+    assert isinstance(error, LaunchFailureError)
+    assert error.reason == LaunchFailureReason.SPAWN_REJECTED
+    assert error.cause is None
+
+
+def test_a_refusal_without_a_reason_is_as_before(nats_engine):
+    error = _refused_spawn(nats_engine, {"error": "guild g1 is stopped"})
+    assert type(error) is RuntimeError
+    assert str(error) == "Forge rejected agent spawn: guild g1 is stopped"
+
+
 def test_nats_run_agent_timeout(nats_engine):
-    """Engine raises when wait_response times out (returns None)."""
+    """No answer within 60 s is silence: dispatch_timeout, and the launch stays tracked, since it
+    may still be accepted after a failover."""
     nats_engine._mock_nats.wait_response.return_value = None
 
-    with pytest.raises(RuntimeError, match="Forge rejected agent spawn: unknown error"):
+    with pytest.raises(LaunchFailureError) as raised:
         nats_engine.run_agent(
             guild_spec=MagicMock(spec=GuildSpec),
             agent_spec=_make_agent_spec("agent-timeout"),
             messaging_config=_make_messaging_config(),
             machine_id=1,
+            launch_id="L1",
         )
 
-    assert "agent-timeout" not in nats_engine._agents
+    assert raised.value.reason == LaunchFailureReason.DISPATCH_TIMEOUT
+    assert nats_engine._mock_nats.wait_response.call_args[0][1] == 60
+    assert nats_engine._launch_ids["agent-timeout"] == "L1"
+
+
+def test_nats_stop_names_its_launch(nats_engine):
+    mock_nats = nats_engine._mock_nats
+    mock_nats.wait_response.return_value = json.dumps({"success": True}).encode()
+    nats_engine._agents["agent-stop"] = _make_agent_spec("agent-stop")
+    nats_engine._launch_ids["agent-stop"] = "L7"
+
+    nats_engine.stop_agent("guild-1", "agent-stop")
+
+    wrapper = json.loads(mock_nats.push_command.call_args[0][1])
+    assert wrapper["command"] == "stop"
+    assert wrapper["payload"]["launch_id"] == "L7"
+
+
+def test_adopted_launch_becomes_the_agents(nats_engine):
+    nats_engine._agents["a1"] = _make_agent_spec("a1")
+    nats_engine._launch_ids["a1"] = "retried"
+    nats_engine.adopt_launch("guild-1", "a1", "running")
+    assert nats_engine._launch_ids["a1"] == "running"
+    nats_engine._mock_nats.get_status.return_value = {
+        "state": "running",
+        "launch_id": "running",
+    }
+    assert nats_engine.is_agent_running("guild-1", "a1") is True
+
+
+def test_adopted_launch_does_not_undo_a_newer_one(nats_engine):
+    nats_engine._launch_ids["a1"] = "retried-since"
+    # A late adopted event naming a launch it replaces that the engine no longer holds.
+    nats_engine.adopt_launch("guild-1", "a1", "running", replaced_launch_id="refused")
+    assert nats_engine._launch_ids["a1"] == "retried-since"
+    nats_engine.adopt_launch(
+        "guild-1", "a1", "running", replaced_launch_id="retried-since"
+    )
+    assert nats_engine._launch_ids["a1"] == "running"
+    # With no launch held, it applies.
+    nats_engine.adopt_launch("guild-1", "a2", "live", replaced_launch_id="refused")
+    assert nats_engine._launch_ids["a2"] == "live"
+
+
+def test_a_spawn_answered_with_the_live_launch_adopts_it(nats_engine):
+    nats_engine._mock_nats.wait_response.return_value = json.dumps(
+        {"success": True, "launch_id": "live"}
+    ).encode()
+
+    nats_engine.run_agent(
+        guild_spec=MagicMock(spec=GuildSpec),
+        agent_spec=_make_agent_spec("a1"),
+        messaging_config=_make_messaging_config(),
+        machine_id=1,
+        launch_id="requested",
+    )
+
+    assert nats_engine._launch_ids["a1"] == "live"
+    assert nats_engine.current_launch_id("guild-1", "a1") == "live"
+
+
+def test_a_spawn_answered_without_a_launch_keeps_the_requested_one(nats_engine):
+    nats_engine._mock_nats.wait_response.return_value = json.dumps(
+        {"success": True}
+    ).encode()
+
+    nats_engine.run_agent(
+        guild_spec=MagicMock(spec=GuildSpec),
+        agent_spec=_make_agent_spec("a1"),
+        messaging_config=_make_messaging_config(),
+        machine_id=1,
+        launch_id="requested",
+    )
+
+    assert nats_engine.current_launch_id("guild-1", "a1") == "requested"
+
+
+def _fast_resends(eng):
+    eng._resend_first_delay = 0.01
+    eng._resend_max_delay = 0.02
+
+
+def _wait_until(check, timeout=2.0):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if check():
+            return True
+        time.sleep(0.01)
+    return check()
+
+
+def test_a_spawn_that_could_not_be_sent_is_resent_until_it_is(nats_engine):
+    """A push that failed taught Forge nothing: no failure; the same spawn, same launch id, is
+    resent until a push succeeds."""
+    _fast_resends(nats_engine)
+    mock_nats = nats_engine._mock_nats
+    mock_nats.push_command.side_effect = [RuntimeError("no connection")] * 3 + [None]
+    mock_nats.wait_response.return_value = json.dumps({"success": True}).encode()
+
+    agent = nats_engine.run_agent(
+        guild_spec=MagicMock(spec=GuildSpec),
+        agent_spec=_make_agent_spec("a1"),
+        messaging_config=_make_messaging_config(),
+        machine_id=1,
+        launch_id="L1",
+    )
+
+    assert agent is not None
+    assert nats_engine.current_launch_id("guild-1", "a1") == "L1"
+    assert _wait_until(lambda: mock_nats.wait_response.call_count == 1)
+    assert mock_nats.push_command.call_count == 4
+    launch_ids = {
+        json.loads(c[0][1])["payload"]["launch_id"]
+        for c in mock_nats.push_command.call_args_list
+    }
+    assert launch_ids == {"L1"}
+
+
+def test_a_resent_spawn_answered_with_the_live_launch_adopts_it(engine, mock_redis):
+    _fast_resends(engine)
+    mock_redis.lpush.side_effect = [ConnectionError("no connection"), 1]
+    mock_redis.brpop.return_value = (
+        b"k",
+        json.dumps({"success": True, "launch_id": "live"}).encode(),
+    )
+
+    engine.run_agent(
+        guild_spec=MagicMock(spec=GuildSpec),
+        agent_spec=_make_agent_spec("a1"),
+        messaging_config=_make_messaging_config(),
+        machine_id=1,
+        launch_id="requested",
+    )
+
+    assert _wait_until(lambda: engine.current_launch_id("guild-1", "a1") == "live")
+
+
+def test_a_stop_ends_the_resends_before_it_is_sent(nats_engine):
+    _fast_resends(nats_engine)
+    mock_nats = nats_engine._mock_nats
+    spawns = []
+
+    def push(queue, raw):
+        wrapper = json.loads(raw)
+        if wrapper["command"] == "spawn":
+            spawns.append(wrapper)
+            raise RuntimeError("no connection")
+
+    mock_nats.push_command.side_effect = push
+    mock_nats.wait_response.return_value = json.dumps({"success": True}).encode()
+    nats_engine.run_agent(
+        guild_spec=MagicMock(spec=GuildSpec),
+        agent_spec=_make_agent_spec("a1"),
+        messaging_config=_make_messaging_config(),
+        machine_id=1,
+        launch_id="L1",
+    )
+    assert _wait_until(lambda: len(spawns) >= 2)
+
+    nats_engine.stop_agent("guild-1", "a1")
+    sent = len(spawns)
+    time.sleep(0.1)
+
+    assert len(spawns) == sent, "no spawn is sent after the stop"
+
+
+def test_resends_end_at_the_launch_deadline(nats_engine):
+    _fast_resends(nats_engine)
+    nats_engine._resend_window = 0.05
+    mock_nats = nats_engine._mock_nats
+    mock_nats.push_command.side_effect = RuntimeError("no connection")
+
+    nats_engine.run_agent(
+        guild_spec=MagicMock(spec=GuildSpec),
+        agent_spec=_make_agent_spec("a1"),
+        messaging_config=_make_messaging_config(),
+        machine_id=1,
+        launch_id="L1",
+    )
+    time.sleep(0.2)
+    pushes = mock_nats.push_command.call_count
+    time.sleep(0.1)
+
+    assert mock_nats.push_command.call_count == pushes
+
+
+def test_is_launch_running_answers_for_that_launch_only(nats_engine):
+    get_status = nats_engine._mock_nats.get_status
+    nats_engine._agents["a1"] = _make_agent_spec("a1")
+    nats_engine._launch_ids["a1"] = "L2"
+
+    for state in ("running", "starting"):
+        get_status.return_value = {"state": state, "launch_id": "L1"}
+        assert nats_engine.is_launch_running("guild-1", "a1", "L1") is True
+    get_status.return_value = {"state": "running", "launch_id": "L2"}
+    assert nats_engine.is_launch_running("guild-1", "a1", "L1") is False
+    get_status.return_value = {"state": "failed", "launch_id": "L1"}
+    assert nats_engine.is_launch_running("guild-1", "a1", "L1") is False
+    # No status says nothing about the launch, though the engine lists the agent.
+    get_status.return_value = None
+    assert nats_engine.is_launch_running("guild-1", "a1", "L1") is False
+    get_status.return_value = {"state": "running"}
+    assert nats_engine.is_launch_running("guild-1", "a1", "L1") is False
+
+
+def test_redis_is_launch_running(engine, mock_redis):
+    mock_redis.get.return_value = json.dumps(
+        {"state": "running", "launch_id": "L1"}
+    ).encode("utf-8")
+    assert engine.is_launch_running("guild-1", "a1", "L1") is True
+    assert engine.is_launch_running("guild-1", "a1", "L0") is False
+    mock_redis.get.return_value = None
+    engine._agents["a1"] = _make_agent_spec("a1")
+    assert engine.is_launch_running("guild-1", "a1", "L1") is False
 
 
 def test_nats_stop_agent(nats_engine):
@@ -410,21 +690,28 @@ def test_accepted_warmup_default_and_override(
             sleep.assert_not_called()
 
 
-def test_nats_status_honours_its_lease():
+def test_nats_status_is_live_while_the_store_keeps_it():
+    """The store removes a status when its TTL passes; a reader never judges expiry."""
     from datetime import datetime, timedelta, timezone
 
-    from rustic_ai.forge.execution_engine import _unexpired_status
+    from rustic_ai.forge.execution_engine import _stored_status
 
-    now = datetime.now(timezone.utc)
-    soon = (now + timedelta(seconds=30)).isoformat()
-    past = (now - timedelta(seconds=1)).isoformat()
-    go_time = "2026-11-29T17:29:22.610696123Z"
-
-    assert _unexpired_status({"state": "running", "expires_at": soon})
-    assert _unexpired_status({"state": "running", "expires_at": past}) is None
-    assert _unexpired_status({"state": "running", "expires_at": go_time}) is None
-    # Forge 0.8.1 and earlier wrote no lease; the bucket TTL removes those.
-    assert _unexpired_status({"state": "running"}) == {"state": "running"}
+    past = (datetime.now(timezone.utc) - timedelta(seconds=1)).isoformat()
+    # A value an older Forge wrote, with its own lease, is still the stored status.
+    assert _stored_status(
+        b'{"state": "running", "expires_at": "%s"}' % past.encode()
+    ) == {
+        "state": "running",
+        "expires_at": past,
+    }
+    assert _stored_status(b'{"state": "running", "generation": 3}') == {
+        "state": "running",
+        "generation": 3,
+    }
+    # The marker the store leaves where a TTL removed a status carries no value.
+    assert _stored_status(b"") is None
+    assert _stored_status(None) is None
+    assert _stored_status(b"[]") is None
 
 
 def test_nats_control_plane_does_not_need_redis(monkeypatch):
@@ -442,3 +729,65 @@ def test_redis_control_plane_without_redis_says_what_to_install(monkeypatch):
     monkeypatch.delenv("NATS_URL", raising=False)
     with pytest.raises(RuntimeError, match=r"rusticai-forge\[redis\]"):
         ForgeExecutionEngine(guild_id="guild-1", organization_id="org-1")
+
+
+def _stop_pushes(mock_nats):
+    return [
+        json.loads(c[0][1])
+        for c in mock_nats.push_command.call_args_list
+        if json.loads(c[0][1])["command"] == "stop"
+    ]
+
+
+def test_a_stop_that_could_not_be_sent_is_resent_until_it_is(nats_engine):
+    _fast_resends(nats_engine)
+    mock_nats = nats_engine._mock_nats
+    attempts = []
+
+    def push(queue, raw):
+        attempts.append(raw)
+        if len(attempts) <= 2:
+            raise RuntimeError("no connection")
+
+    mock_nats.push_command.side_effect = push
+    mock_nats.wait_response.return_value = json.dumps({"success": True}).encode()
+    nats_engine._agents["a1"] = _make_agent_spec("a1")
+    nats_engine._launch_ids["a1"] = "L1"
+
+    nats_engine.stop_agent("guild-1", "a1")
+
+    assert _wait_until(lambda: len(attempts) == 3)
+    time.sleep(0.05)
+    stops = _stop_pushes(mock_nats)
+    assert len(stops) == 3
+    assert {s["payload"]["launch_id"] for s in stops} == {"L1"}
+
+
+def test_a_newer_spawn_ends_the_stops_resends(nats_engine):
+    _fast_resends(nats_engine)
+    mock_nats = nats_engine._mock_nats
+    store_up = {"up": False}
+
+    def push(queue, raw):
+        if not store_up["up"] and json.loads(raw)["command"] == "stop":
+            raise RuntimeError("no connection")
+
+    mock_nats.push_command.side_effect = push
+    mock_nats.wait_response.return_value = json.dumps({"success": True}).encode()
+    nats_engine._agents["a1"] = _make_agent_spec("a1")
+    nats_engine._launch_ids["a1"] = "L1"
+    nats_engine.stop_agent("guild-1", "a1")
+    assert _wait_until(lambda: len(_stop_pushes(mock_nats)) >= 2)
+
+    nats_engine.run_agent(
+        guild_spec=MagicMock(spec=GuildSpec),
+        agent_spec=_make_agent_spec("a1"),
+        messaging_config=_make_messaging_config(),
+        machine_id=1,
+        launch_id="L2",
+    )
+    sent = len(_stop_pushes(mock_nats))
+    store_up["up"] = True
+    time.sleep(0.1)
+
+    assert len(_stop_pushes(mock_nats)) == sent, "no stop is sent after the newer spawn"

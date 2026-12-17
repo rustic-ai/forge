@@ -1,0 +1,17 @@
+Using Python 3.13.15 environment at: <tmp>/venv
+  × Failed to build `brokenbuild==1.0`
+  ├─▶ The build backend returned an error
+  ╰─▶ Call to `backend.build_wheel` failed (exit status: 1)
+
+      [stderr]
+      Traceback (most recent call last):
+        File "<string>", line 14, in <module>
+          requires = get_requires_for_build({})
+        File
+      "<systmp>/.tmpPh75Pu/sdists-v9/index/ff34836f769dacac/brokenbuild/1.0/4nZ9ptJ-24c2XEt-/src/backend.py",
+      line 2, in _fail
+          raise RuntimeError("brokenbuild cannot be built on this machine")
+      RuntimeError: brokenbuild cannot be built on this machine
+
+
+hint: Build failures usually indicate a problem with the package or the build environment

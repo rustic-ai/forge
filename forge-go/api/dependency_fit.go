@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/cbroglie/mustache"
 	"github.com/rustic-ai/forge/forge-go/dependencies"
 	"github.com/rustic-ai/forge/forge-go/guild"
 	"github.com/rustic-ai/forge/forge-go/guild/store"
@@ -69,10 +70,11 @@ type fitJob struct {
 // all the organization's apps when appID is empty. It answers the request and
 // returns false when the change doesn't fit.
 func (s *Server) replyIfUnfit(w http.ResponseWriter, r *http.Request, catalog *dependencies.Catalog, profileID, appID string) bool {
-	if profile := catalog.Profiles[profileID]; profile == nil || (profile.Package == "" && len(profile.Needs) == 0) {
+	profile := catalog.Profiles[profileID]
+	if profile == nil || (profile.Package == "" && len(profile.Needs) == 0 && len(catalog.UsableVersions(profileID)) == 0) {
 		return true // nothing to install
 	}
-	jobs, err := s.fitJobs(catalog, profileID, appID)
+	jobs, unfit, err := s.fitJobs(catalog, profileID, appID, "")
 	if err != nil {
 		ReplyError(w, http.StatusInternalServerError, "failed to plan the fit check: "+err.Error())
 		return false
@@ -80,6 +82,9 @@ func (s *Server) replyIfUnfit(w http.ResponseWriter, r *http.Request, catalog *d
 	ctx, cancel := context.WithTimeout(r.Context(), fitCheckTimeout)
 	defer cancel()
 	conflicts, timedOut := runFitJobs(ctx, jobs)
+	// An app version none of the profile's versions fits is refused as one
+	// whose packages don't fit (implementation-version-per-launch.md).
+	conflicts = sortConflicts(append(conflicts, unfit...))
 	switch {
 	case timedOut:
 		ReplyJSON(w, http.StatusGatewayTimeout, DependencyFitFailure{
@@ -111,25 +116,28 @@ func fitDetail(profileID string, conflicts []DependencyFitConflict) string {
 
 // fitJobs lists the environments a change affects: for each of the
 // organization's installed app versions that has locks, the locked agents
-// whose needs resolve to profileID under catalog, each with every resolver
-// package its bindings would bring. Agents sharing an environment share a
-// job.
-func (s *Server) fitJobs(catalog *dependencies.Catalog, profileID, appID string) ([]fitJob, error) {
+// whose needs resolve to profileID under catalog (at implementation version
+// onlyVersion, when not empty), each with every resolver package its bindings
+// would bring. Agents sharing an environment share a job. unfit lists the app
+// versions whose locks none of the profile's versions fits.
+func (s *Server) fitJobs(catalog *dependencies.Catalog, profileID, appID, onlyVersion string) ([]fitJob, []DependencyFitConflict, error) {
 	installs, err := s.store.ListOrgAppInstalls(catalog.OrgID, appID)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	reg, err := s.agentRegistry()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	byKey := map[string]*fitJob{}
 	var order []string
+	var unfit []DependencyFitConflict
 	for i := range installs {
-		jobs, err := s.installFitJobs(reg, catalog, &installs[i], profileID)
+		jobs, noFit, err := s.installFitJobs(reg, catalog, &installs[i], profileID, onlyVersion)
 		if err != nil {
-			return nil, fmt.Errorf("%s %s: %w", installs[i].Install.AppID, installs[i].Install.Version, err)
+			return nil, nil, fmt.Errorf("%s %s: %w", installs[i].Install.AppID, installs[i].Install.Version, err)
 		}
+		unfit = append(unfit, noFit...)
 		for _, job := range jobs {
 			key := lockedenv.Key(&job.lock, job.requirements...)
 			if existing, ok := byKey[key]; ok {
@@ -145,7 +153,7 @@ func (s *Server) fitJobs(catalog *dependencies.Catalog, profileID, appID string)
 	for _, key := range order {
 		out = append(out, *byKey[key])
 	}
-	return out, nil
+	return out, unfit, nil
 }
 
 // installInput reads what an installed app version's needs are resolved
@@ -174,9 +182,15 @@ func (s *Server) installInput(reg *registry.Registry, catalog *dependencies.Cata
 			return dependencies.Input{}, nil, nil, err
 		}
 		entries[agent.ID] = entry
+		// The versions bound for the agent must fit its lock, read before
+		// its needs are resolved (implementation-version-per-launch.md).
+		lock, err := installLockPins(install, agent, entry)
+		if err != nil {
+			return dependencies.Input{}, nil, nil, err
+		}
 		input.Agents = append(input.Agents, dependencies.AgentInput{
 			ID: agent.ID, Name: agent.Name, ClassName: agent.ClassName, Needs: needs,
-			Explicit: agent.DependencyMap, LaunchProfiles: map[string]string{},
+			Explicit: agent.DependencyMap, LaunchProfiles: map[string]string{}, Lock: lock,
 		})
 	}
 	// Untyped needs get their types as at launch (guild.BindingPlan).
@@ -186,29 +200,69 @@ func (s *Server) installInput(reg *registry.Registry, catalog *dependencies.Cata
 	return input, spec, entries, nil
 }
 
-// installFitJobs plans the fit check for one installed app version. A
-// version without locks has nothing to check.
-func (s *Server) installFitJobs(reg *registry.Registry, catalog *dependencies.Catalog, install *store.OrgAppInstall, profileID string) ([]fitJob, error) {
-	manifest, ok := installManifest(&install.Install)
-	if !ok || manifest.Locks == nil {
+// installLockPins reads what an installed app version's locked agent's lock
+// pins, as launch does (guild.AgentLockPins): nil for an agent without a
+// lock.
+func installLockPins(install *store.OrgAppInstall, agent *protocol.AgentSpec, entry *registry.AgentRegistryEntry) (*dependencies.LockPins, error) {
+	if entry == nil || entry.Runtime != registry.RuntimeUVX || entry.LockDropped {
 		return nil, nil
 	}
+	lock := appLockFor(&install.Install, agent.Name, agent.ClassName)
+	if lock == nil {
+		return nil, nil
+	}
+	locked := *agent
+	locked.ForgeLock = lock
+	return guild.AgentLockPins(&locked, entry)
+}
+
+// installFitJobs plans the fit check for one installed app version. A
+// version without locks has nothing to check. noFit lists the agents whose
+// need bound to profileID has no fitting version.
+func (s *Server) installFitJobs(reg *registry.Registry, catalog *dependencies.Catalog, install *store.OrgAppInstall, profileID, onlyVersion string) ([]fitJob, []DependencyFitConflict, error) {
+	manifest, ok := installManifest(&install.Install)
+	if !ok || manifest.Locks == nil {
+		return nil, nil, nil
+	}
 	input, spec, entries, err := s.installInput(reg, catalog, install)
+	if guild.IsLockUnreadable(err) {
+		return nil, nil, err
+	}
 	if err != nil {
 		// Launch refuses this version's needs as they are; there is
 		// nothing a change could make fit.
 		slog.Warn("fit check skipped an installed app", "app", install.Install.AppID, "version", install.Install.Version, "error", err)
-		return nil, nil
+		return nil, nil, nil
 	}
 	plan, err := dependencies.Resolve(catalog, input)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	affected := map[string]bool{}
 	for _, bound := range plan.Bound {
-		if bound.ProfileID == profileID {
+		if bound.ProfileID == profileID && (onlyVersion == "" || bound.ImplementationVersion == onlyVersion) {
 			affected[bound.AgentID] = true
 		}
+	}
+	var noFit []DependencyFitConflict
+	for _, need := range plan.Unbound {
+		if need.NoFittingVersion == nil || need.NoFittingVersion.ProfileID != profileID {
+			continue
+		}
+		conflict := DependencyFitConflict{
+			AppID: install.Install.AppID, Version: install.Install.Version,
+			AgentNames: append([]string{}, need.AgentNames...), Resolvers: []string{}, Error: strings.Join(need.Reasons, "; "),
+		}
+		for i := range spec.Agents {
+			if slices.Contains(need.AgentIDs, spec.Agents[i].ID) {
+				if lock := appLockFor(&install.Install, spec.Agents[i].Name, spec.Agents[i].ClassName); lock != nil {
+					conflict.Lock = lock.File
+					break
+				}
+			}
+		}
+		sort.Strings(conflict.AgentNames)
+		noFit = append(noFit, conflict)
 	}
 	packages := plan.PackagesByAgent()
 	var jobs []fitJob
@@ -228,7 +282,7 @@ func (s *Server) installFitJobs(reg *registry.Registry, catalog *dependencies.Ca
 			overridden: entry.LockDropped, agents: []string{agent.Name},
 		})
 	}
-	return jobs, nil
+	return jobs, noFit, nil
 }
 
 // resolverNeedProblems says which needs of profileID's resolver no longer
@@ -242,7 +296,8 @@ func (s *Server) resolverNeedProblems(before, after *dependencies.Catalog, profi
 // when not empty) under before and after, and says which needs keep is
 // given are left unbound under after that weren't under before. A
 // resolution that fails outright (a cycle) under after is a problem too. An
-// install whose needs can't be read is skipped: launch reports it.
+// install whose needs can't be read is skipped: launch reports it. A nil
+// before reports every need after leaves unbound.
 func (s *Server) newlyUnbound(before, after *dependencies.Catalog, appID string, keep func(dependencies.UnboundNeed) bool) ([]string, error) {
 	installs, err := s.store.ListOrgAppInstalls(after.OrgID, appID)
 	if err != nil {
@@ -264,10 +319,18 @@ func (s *Server) newlyUnbound(before, after *dependencies.Catalog, appID string,
 			slog.Warn("binding check skipped an installed app", "app", install.Install.AppID, "version", install.Install.Version, "error", err)
 			continue
 		}
+		// A plan that fails to resolve before the change (a cycle) leaves
+		// both maps empty: that app was broken already.
 		unboundBefore := map[string]bool{}
-		if plan, err := dependencies.Resolve(before, input); err == nil {
+		boundBefore := map[string]bool{}
+		if before == nil {
+			// Nothing to compare: every unbound need counts.
+		} else if plan, err := dependencies.Resolve(before, input); err == nil {
 			for _, need := range plan.Unbound {
-				unboundBefore[need.Need.Key+"\x00"+need.Need.Type] = true
+				unboundBefore[needKey(need.Need)] = true
+			}
+			for _, need := range plan.Bound {
+				boundBefore[needKey(need.Need)] = true
 			}
 		}
 		plan, err := dependencies.Resolve(after, input)
@@ -275,8 +338,22 @@ func (s *Server) newlyUnbound(before, after *dependencies.Catalog, appID string,
 			problems = append(problems, fmt.Sprintf("%s: %v", label, err))
 			continue
 		}
+		// The needs each profile serves after the change, to tell a need a
+		// newly bound key brings in from one a rebinding breaks.
+		served := map[string][]string{}
+		for _, need := range plan.Bound {
+			served[need.ProfileID] = append(served[need.ProfileID], needKey(need.Need))
+		}
 		for _, need := range plan.Unbound {
-			if (keep != nil && !keep(need)) || unboundBefore[need.Need.Key+"\x00"+need.Need.Type] {
+			// A need left with no fitting version is the fit check's to
+			// refuse, with its text.
+			if need.NoFittingVersion != nil || (keep != nil && !keep(need)) || unboundBefore[needKey(need.Need)] {
+				continue
+			}
+			// A need only resolvers this change brings in have is new, not
+			// newly unbound: binding a router whose resolver needs a model
+			// asks for the model next, and breaks nothing that worked.
+			if introducedBy(need, served, boundBefore) {
 				continue
 			}
 			problem := fmt.Sprintf("%s: %s (%s), needed by %s, has no binding", label, need.Need.Key, need.Need.Type, strings.Join(need.AgentNames, ", "))
@@ -287,6 +364,33 @@ func (s *Server) newlyUnbound(before, after *dependencies.Catalog, appID string,
 		}
 	}
 	return problems, nil
+}
+
+// introducedBy reports whether a need comes only from the resolvers of
+// profiles bound under keys no binding served before the change: a first
+// binding of a key, not a rebinding of one that worked, whose new resolver
+// needs what the old one didn't. An agent's own need has no Via.
+func introducedBy(need dependencies.UnboundNeed, served map[string][]string, boundBefore map[string]bool) bool {
+	if len(need.Via) == 0 {
+		return false
+	}
+	for _, profileID := range need.Via {
+		keys := served[profileID]
+		if len(keys) == 0 {
+			return false
+		}
+		for _, key := range keys {
+			if boundBefore[key] {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// needKey identifies a need by key and type.
+func needKey(need registry.Need) string {
+	return need.Key + "\x00" + need.Type
 }
 
 // blueprintAgents reads the agents of the blueprint an organization launches
@@ -350,6 +454,7 @@ func (s *Server) installSpecs(installs []store.OrgAppInstall) (map[string]*proto
 // agentsOfBlueprint reads a blueprint spec's agents for blueprintAgents.
 func agentsOfBlueprint(bpSpec store.JSONB, appRef protocol.AppRef) *protocol.GuildSpec {
 	spec := &protocol.GuildSpec{DependencyMap: dependencyMapOf(bpSpec["dependency_map"])}
+	configuration, _ := bpSpec["configuration"].(map[string]interface{})
 	rawAgents, _ := bpSpec["agents"].([]interface{})
 	for index, raw := range rawAgents {
 		agent, _ := raw.(map[string]interface{})
@@ -359,6 +464,7 @@ func agentsOfBlueprint(bpSpec store.JSONB, appRef protocol.AppRef) *protocol.Gui
 		if id == "" {
 			id = fmt.Sprintf("agent-%d", index)
 		}
+		name = blueprintAgentName(name, id, configuration)
 		app := appRef
 		spec.Agents = append(spec.Agents, protocol.AgentSpec{
 			ID: id, Name: name, ClassName: className, ForgeApp: &app,
@@ -367,6 +473,21 @@ func agentsOfBlueprint(bpSpec store.JSONB, appRef protocol.AppRef) *protocol.Gui
 		})
 	}
 	return spec
+}
+
+// blueprintAgentName is the name an agent is shown by where no launch named
+// it: a name the blueprint fills in at launch ({{member_name}}) takes the
+// blueprint's own value for it, as a launch that changes nothing would. One
+// it can't fill is shown by the agent's id.
+func blueprintAgentName(name, id string, configuration map[string]interface{}) string {
+	if !strings.Contains(name, "{{") {
+		return name
+	}
+	rendered, err := mustache.RenderRaw(name, true, configuration)
+	if err != nil || strings.TrimSpace(rendered) == "" || strings.Contains(rendered, "{{") {
+		return id
+	}
+	return rendered
 }
 
 // copyAgentsSpec copies what agentsOfBlueprint fills in, so a caller can't
@@ -451,7 +572,11 @@ func runFitJobs(ctx context.Context, jobs []fitJob) (conflicts []DependencyFitCo
 		}(job)
 	}
 	wg.Wait()
-	sort.Slice(conflicts, func(i, j int) bool {
+	return sortConflicts(conflicts), ctx.Err() != nil
+}
+
+func sortConflicts(conflicts []DependencyFitConflict) []DependencyFitConflict {
+	sort.SliceStable(conflicts, func(i, j int) bool {
 		if conflicts[i].AppID != conflicts[j].AppID {
 			return conflicts[i].AppID < conflicts[j].AppID
 		}
@@ -460,7 +585,7 @@ func runFitJobs(ctx context.Context, jobs []fitJob) (conflicts []DependencyFitCo
 		}
 		return conflicts[i].Lock < conflicts[j].Lock
 	})
-	return conflicts, ctx.Err() != nil
+	return conflicts
 }
 
 // ensureFitJob builds a job's environment, or reuses it when built.

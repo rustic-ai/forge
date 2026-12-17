@@ -76,6 +76,47 @@ type ProviderConfig struct {
 	// be false. Not allowed together with use_dcrp, which registers its own
 	// client. Supports ${ENV} interpolation.
 	ClientID string `yaml:"client_id" json:"clientId,omitempty"`
+
+	// Visibility says who the provider is offered to (profile-schema.md, "Who
+	// can see an OAuth provider"): "global" (the default), every
+	// organization on this Forge; "organization", the Organizations listed;
+	// "private", the one person Owner names, in any organization.
+	Visibility    string   `yaml:"visibility" json:"visibility,omitempty"`
+	Organizations []string `yaml:"organizations" json:"organizations,omitempty"`
+	Owner         string   `yaml:"owner" json:"owner,omitempty"`
+	// SignIn says whose sign-in the provider's token is: "organization" (the
+	// default), one shared by the organization, or "person", each person's
+	// own. A private provider's sign-in is always its owner's.
+	SignIn string `yaml:"sign_in" json:"signIn,omitempty"`
+}
+
+const (
+	VisibilityGlobal       = "global"
+	VisibilityOrganization = "organization"
+	VisibilityPrivate      = "private"
+	SignInOrganization     = "organization"
+	SignInPerson           = "person"
+)
+
+// VisibleTo reports whether the provider is offered to a person in an
+// organization. An unknown person sees only global and organization
+// providers.
+func (p ProviderConfig) VisibleTo(orgID, userID string) bool {
+	switch p.Visibility {
+	case "", VisibilityGlobal:
+		return true
+	case VisibilityOrganization:
+		return slices.Contains(p.Organizations, orgID)
+	case VisibilityPrivate:
+		return userID != "" && userID == p.Owner
+	}
+	return false
+}
+
+// PerPerson reports whether each person signs in with their own account,
+// so a token is stored per person.
+func (p ProviderConfig) PerPerson() bool {
+	return p.SignIn == SignInPerson || p.Visibility == VisibilityPrivate
 }
 
 // RequiresClientCredentials reports whether the caller must supply client
@@ -143,6 +184,30 @@ func (p ProviderConfig) authParams() map[string]string {
 // parameters the flow generates for itself. A configured client_id is a public
 // client, so it needs PKCE, and cannot be combined with use_dcrp.
 func (p ProviderConfig) Validate(id string) error {
+	switch p.Visibility {
+	case "", VisibilityGlobal:
+	case VisibilityOrganization:
+		if len(p.Organizations) == 0 {
+			return fmt.Errorf("provider %q: visibility organization needs organizations", id)
+		}
+	case VisibilityPrivate:
+		if p.Owner == "" {
+			return fmt.Errorf("provider %q: visibility private needs owner", id)
+		}
+		if p.SignIn == SignInOrganization {
+			return fmt.Errorf("provider %q: a private provider's sign-in is its owner's; sign_in can't be organization", id)
+		}
+	default:
+		return fmt.Errorf("provider %q: visibility %q is not global, organization or private", id, p.Visibility)
+	}
+	switch p.SignIn {
+	case "", SignInOrganization, SignInPerson:
+	default:
+		return fmt.Errorf("provider %q: sign_in %q is not organization or person", id, p.SignIn)
+	}
+	if strings.Contains(p.Owner, "|") {
+		return fmt.Errorf("provider %q: owner can't contain |", id)
+	}
 	if p.UseDCRP && p.ResourceURL == "" {
 		return fmt.Errorf("provider %q: use_dcrp requires resource_url", id)
 	}
@@ -222,6 +287,18 @@ func LoadProvidersConfig(path string) (*ProvidersConfig, error) {
 		p.RedirectURL = interpolateEnv(p.RedirectURL)
 		p.ResourceURL = interpolateEnv(p.ResourceURL)
 		p.ClientID = strings.TrimSpace(interpolateEnv(p.ClientID))
+		p.Visibility = strings.TrimSpace(p.Visibility)
+		p.SignIn = strings.TrimSpace(p.SignIn)
+		p.Owner = strings.TrimSpace(interpolateEnv(p.Owner))
+		if len(p.Organizations) > 0 {
+			orgs := make([]string, 0, len(p.Organizations))
+			for _, org := range p.Organizations {
+				if org = strings.TrimSpace(interpolateEnv(org)); org != "" {
+					orgs = append(orgs, org)
+				}
+			}
+			p.Organizations = orgs
+		}
 		if len(p.AuthParams) > 0 {
 			// A fresh map rather than an in-place rewrite, so the parsed config
 			// is not aliased by the interpolated one.

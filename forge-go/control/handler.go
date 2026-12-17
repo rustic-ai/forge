@@ -11,12 +11,15 @@ import (
 	"sync"
 	"time"
 
+	"github.com/rustic-ai/forge/forge-go/agentlog"
 	"github.com/rustic-ai/forge/forge-go/dependencies"
 	"github.com/rustic-ai/forge/forge-go/guild/store"
 	"github.com/rustic-ai/forge/forge-go/helper/envvars"
 	"github.com/rustic-ai/forge/forge-go/infraevents"
 	"github.com/rustic-ai/forge/forge-go/launchevents"
 	"github.com/rustic-ai/forge/forge-go/lockedenv"
+	"github.com/rustic-ai/forge/forge-go/logstore"
+	"github.com/rustic-ai/forge/forge-go/nodestate"
 	"github.com/rustic-ai/forge/forge-go/protocol"
 	"github.com/rustic-ai/forge/forge-go/registry"
 	"github.com/rustic-ai/forge/forge-go/secrets"
@@ -29,6 +32,7 @@ type SupervisorFactory func(orgID string) supervisor.AgentSupervisor
 
 // ControlQueueHandler wiring layer connecting the control transport to the localized ProcessSupervisor.
 type ControlQueueHandler struct {
+	managerAPIAddress   string // the node's address of Forge, given to the guild managers it starts
 	registry            *registry.Registry
 	secrets             secrets.SecretProvider
 	sup                 supervisor.AgentSupervisor
@@ -46,10 +50,13 @@ type ControlQueueHandler struct {
 	nodeID              string
 	stopAgentsOnExit    bool
 	dependencyPrewarmer *dependencies.Coordinator
+	inventory           nodeInventory
+	lease               NodeLease
+	// logStore is where the node writes its preparation units' outcomes; nil writes none.
+	logStore *logstore.Store
 
-	// Preparing-lease timings; zero means the defaults.
-	preparingRenewEvery time.Duration
-	preparingLeaseTTL   time.Duration
+	// Preparation watch timings; zero means the defaults.
+	preparingAfter      time.Duration
 	preparingEventEvery time.Duration
 }
 
@@ -132,8 +139,19 @@ func WithStopAgentsOnExit(v bool) HandlerOption {
 	return func(h *ControlQueueHandler) { h.stopAgentsOnExit = v }
 }
 
+// WithNodeLease gives the handler the node's lease, which a stamped spawn or prepare command is
+// checked against before the node takes it.
+func WithNodeLease(lease NodeLease) HandlerOption {
+	return func(h *ControlQueueHandler) { h.lease = lease }
+}
+
 // WithDependencyPrewarmer enables dependency gating without changing any
 // supervisor's native launch contract.
+// WithLogStore makes the node write each preparation unit's outcome and output to the log store.
+func WithLogStore(st *logstore.Store) HandlerOption {
+	return func(h *ControlQueueHandler) { h.logStore = st }
+}
+
 func WithDependencyPrewarmer(prewarmer *dependencies.Coordinator) HandlerOption {
 	return func(h *ControlQueueHandler) { h.dependencyPrewarmer = prewarmer }
 }
@@ -175,8 +193,22 @@ func newControlQueueHandler(
 }
 
 func (h *ControlQueueHandler) handlePrepareRuntime(ctx context.Context, req *protocol.PrepareRuntimeRequest) {
+	prepareCtx, done, v := h.admitPrepare(ctx, req)
+	switch v {
+	case verdictDeposed:
+		slog.Warn("refusing a prepare command from a deposed leader", "request_id", req.RequestID)
+		return
+	case verdictStaleEpoch:
+		slog.Info("dropping a stale prepare command", "request_id", req.RequestID)
+		h.sendError(ctx, req.RequestID, staleEpoch)
+		return
+	}
+	defer done()
+	ctx = prepareCtx
 	if h.dependencyPrewarmer == nil {
-		h.sendError(ctx, req.RequestID, "dependency preparation is unavailable on this worker")
+		err := errors.New("dependency preparation is unavailable on this worker")
+		h.writePreparationOutcome(ctx, req, false, err)
+		h.sendPrepareFailure(ctx, req, err)
 		return
 	}
 	metadata := dependencies.Metadata{
@@ -202,14 +234,26 @@ func (h *ControlQueueHandler) handlePrepareRuntime(ctx context.Context, req *pro
 	default:
 		err = fmt.Errorf("unsupported runtime preparation kind %q", req.Kind)
 	}
+	h.writePreparationOutcome(ctx, req, cached, err)
 	if err != nil {
-		h.sendError(ctx, req.RequestID, err.Error())
+		h.sendPrepareFailure(ctx, req, err)
 		return
 	}
 	if err := h.responder.SendResponse(ctx, req.RequestID, &protocol.PrepareRuntimeResponse{
 		RequestID: req.RequestID, Success: true, NodeID: h.nodeID, Cached: cached,
 	}); err != nil {
 		slog.Error("failed to send runtime preparation response", "request_id", req.RequestID, "error", err)
+	}
+}
+
+// sendPrepareFailure answers a failed preparation with its failure, classified, and the error's text
+// as before, which an older server reads.
+func (h *ControlQueueHandler) sendPrepareFailure(ctx context.Context, req *protocol.PrepareRuntimeRequest, err error) {
+	if err := h.responder.SendResponse(ctx, req.RequestID, &protocol.PrepareRuntimeResponse{
+		RequestID: req.RequestID, Success: false, NodeID: h.nodeID,
+		Error: err.Error(), Failure: prepareFailure(req.Kind, err),
+	}); err != nil {
+		slog.Error("failed to send runtime preparation failure", "request_id", req.RequestID, "error", err)
 	}
 }
 
@@ -287,44 +331,6 @@ func (h *ControlQueueHandler) handleSpawn(ctx context.Context, req *protocol.Spa
 		Message:          "spawn request received",
 	})
 
-	// IDEMPOTENCY GATE: check StatusStore for cross-node awareness
-	var previousStatus *supervisor.AgentStatusJSON
-	if h.statusStore != nil {
-		existing, err := h.statusStore.GetStatus(ctx, req.GuildID, req.AgentSpec.ID)
-		if err == nil {
-			previousStatus = existing
-		}
-		if err == nil && existing != nil &&
-			(existing.State == "running" || existing.State == "starting" || existing.State == StatePreparing) &&
-			existing.NodeID != "" && existing.NodeID != h.nodeID {
-			slog.Info("handleSpawn: agent active on different node, skipping",
-				"agent_id", req.AgentSpec.ID,
-				"other_node", existing.NodeID, "state", existing.State)
-			_ = h.infraPublisher.Emit(ctx, infraevents.EmitParams{
-				Kind:             "agent.spawn.skipped_existing_remote",
-				Severity:         infraevents.SeverityInfo,
-				GuildID:          req.GuildID,
-				AgentID:          req.AgentSpec.ID,
-				OrganizationID:   req.OrganizationID,
-				RequestID:        req.RequestID,
-				NodeID:           existing.NodeID,
-				SourceComponent:  "forge-go.control-handler",
-				SourceInstanceID: h.nodeID,
-				Message:          "spawn skipped because agent is active on another node",
-				Detail: map[string]any{
-					"state": existing.State,
-				},
-			})
-			if !shouldSuppressSpawnResponse(req) {
-				_ = h.responder.SendResponse(ctx, req.RequestID, &protocol.SpawnResponse{
-					RequestID: req.RequestID, Success: true,
-					Message: fmt.Sprintf("agent already %s on node %s", existing.State, existing.NodeID),
-				})
-			}
-			return
-		}
-	}
-
 	var guildSpec *protocol.GuildSpec
 	var guildOrgID string
 	if h.store != nil {
@@ -392,20 +398,55 @@ func (h *ControlQueueHandler) handleSpawn(ctx context.Context, req *protocol.Spa
 		appOrg = orgID
 	}
 	req.AgentSpec.SetAppOrg(appOrg)
+	// The launch's lines are written under the organization of the chat that runs it.
+	agentlog.Default.SetOrganization(logKeyOf(req), appOrg)
 	sup := h.supervisorForOrganization(orgID)
+
+	// The node takes the spawn only while it holds its lease and the stamp is its own, and dedupes
+	// it by (launch id, generation) against what it holds (agent-state-authority.md, "A spawn
+	// sent before a fence or restart never starts" and "One generation per launch"). A taken
+	// spawn is listed as starting in the same step, before it writes any status.
+	adm := h.admit(ctx, req, orgID, sup)
+	switch adm.verdict {
+	case verdictDeposed:
+		slog.Warn("handleSpawn: refusing a spawn from a deposed leader", "agent_id", req.AgentSpec.ID, "launch_id", req.LaunchID)
+		return
+	case verdictStaleEpoch:
+		h.dropStaleEpochSpawn(ctx, req)
+		return
+	case verdictAtCap:
+		slog.Warn("handleSpawn: the node's inventory is at its cap; taking no new launch",
+			"agent_id", req.AgentSpec.ID, "launch_id", req.LaunchID, "cap_bytes", nodestate.RecordCap)
+		return
+	case verdictPreparing:
+		slog.Info("handleSpawn: launch already preparing", "agent_id", req.AgentSpec.ID, "launch_id", req.LaunchID)
+		h.answerAlreadyRunning(ctx, req)
+		return
+	case verdictOvertaken:
+		h.dropStaleSpawn(ctx, req, adm.held.LaunchID, adm.held.Generation)
+		return
+	case verdictRunning, verdictAnotherLaunchRuns:
+		h.handleAlreadyManaged(ctx, req, orgID, sup, &supervisor.AlreadyManagedError{
+			GuildID: req.GuildID, AgentID: req.AgentSpec.ID, LaunchID: adm.held.LaunchID, Generation: adm.held.Generation,
+		})
+		return
+	}
+	prep := adm.prep
+	defer prep.end()
+	ctx = prep.ctx
+	Accepted(ctx)
+
 	if sup == nil {
 		h.reportLaunchFailure(ctx, req, launchevents.ReasonSandboxUnavailable, nil, "spawn rejected because no supervisor is available", "no_supervisor_available",
 			"no supervisor available for organization")
 		return
 	}
-
-	// A spawn of an agent this node already runs must leave the running launch's status
-	// alone, so the check comes before this launch writes any status of its own.
-	if runningLaunchID, managed := supervisor.ManagedLaunch(sup, req.GuildID, req.AgentSpec.ID); managed {
-		h.handleAlreadyManaged(ctx, req, orgID, &supervisor.AlreadyManagedError{
-			GuildID: req.GuildID, AgentID: req.AgentSpec.ID, LaunchID: runningLaunchID,
-		}, nil)
-		return
+	if adm.stopHeld {
+		slog.Info("handleSpawn: stopping a lower generation of the launch before its new one starts",
+			"agent_id", req.AgentSpec.ID, "launch_id", req.LaunchID, "generation", req.Generation)
+		if err := sup.Stop(ctx, req.GuildID, req.AgentSpec.ID); err != nil {
+			slog.Warn("handleSpawn: failed to stop the held lower generation", "agent_id", req.AgentSpec.ID, "error", err)
+		}
 	}
 
 	entry, err := h.registry.LookupFor(req.AgentSpec.ClassName, req.AgentSpec.App())
@@ -417,21 +458,28 @@ func (h *ControlQueueHandler) handleSpawn(ctx context.Context, req *protocol.Spa
 	}
 	slog.Info("handleSpawn: registry lookup OK", "agent_id", req.AgentSpec.ID, "entry_id", entry.ID)
 
-	// ACK: Write "starting" to StatusStore (distributed signal)
+	// ACK: the first status of this launch, guarded. A higher generation holding the key (the
+	// launch was placed again, here or elsewhere) or a failure of this generation makes the spawn
+	// stale: it is dropped, so it never launches.
 	if h.statusStore != nil {
-		_ = h.statusStore.WriteStatus(ctx, req.GuildID, req.AgentSpec.ID,
-			&supervisor.AgentStatusJSON{
-				State:     "starting",
-				NodeID:    h.nodeID,
-				Timestamp: time.Now(),
-				LaunchID:  req.LaunchID,
-				Attempt:   req.Attempt,
-			}, startingStatusTTL)
+		written, err := h.statusStore.PutStatusGuarded(ctx, req.GuildID, req.AgentSpec.ID,
+			h.launchStatus(req, "starting"), supervisor.StatusTTL)
+		if err != nil {
+			slog.Warn("handleSpawn: failed to write starting status", "agent_id", req.AgentSpec.ID, "error", err)
+		} else if !written {
+			current, _ := h.statusStore.GetStatus(ctx, req.GuildID, req.AgentSpec.ID)
+			var currentLaunch string
+			var currentGeneration int64
+			if current != nil {
+				currentLaunch, currentGeneration = current.LaunchID, current.Generation
+			}
+			h.dropStaleSpawn(ctx, req, currentLaunch, currentGeneration)
+			return
+		}
 	}
-
-	// Dependency preparation and image pulls can take minutes: hold a "preparing" lease
-	// and keep the guild manager's launch deadline alive until the agent's process starts.
-	preparing := h.startPreparing(ctx, req)
+	// Dependency preparation and image pulls can take minutes: a slow preparation is listed as
+	// preparing, and the guild manager's launch deadline kept alive, until the process starts.
+	preparing := h.watchPreparing(ctx, req)
 	defer preparing.stop()
 
 	// A locked agent that runs in a container gets its lock's pins there; a
@@ -442,6 +490,7 @@ func (h *ControlQueueHandler) handleSpawn(ctx context.Context, req *protocol.Spa
 		metadata := dependencies.Metadata{
 			GuildID: req.GuildID, AgentID: req.AgentSpec.ID, OrganizationID: orgID, RequestID: req.RequestID,
 		}
+		preparing.enter(launchevents.StagePackages)
 		prepareErr := h.dependencyPrewarmer.PreparePython(ctx)
 		if prepareErr == nil {
 			if req.AgentSpec.ID == req.GuildID+"#manager_agent" {
@@ -459,8 +508,10 @@ func (h *ControlQueueHandler) handleSpawn(ctx context.Context, req *protocol.Spa
 		}
 	}
 
-	launch, err := envvars.BuildAgentLaunch(ctx, req.LaunchID, guildSpec, &req.AgentSpec, req.Requirements, h.secrets, orgID)
+	launchSpec := withNodeManagerAddress(req.AgentSpec, req.GuildID, h.managerAPIAddress)
+	launch, err := envvars.BuildAgentLaunch(ctx, req.LaunchID, guildSpec, &launchSpec, req.Requirements, h.secrets, orgID, envvars.SignIns{User: req.SignInUser, Personal: req.PersonalSignIns})
 	launch.Attempt = req.Attempt
+	launch.Generation = req.Generation
 	if err != nil {
 		reason := launchevents.ReasonInternalError
 		legacy := "env_build_failed"
@@ -484,14 +535,19 @@ func (h *ControlQueueHandler) handleSpawn(ctx context.Context, req *protocol.Spa
 	}
 
 	slog.Info("handleSpawn: launch built OK", "agent_id", req.AgentSpec.ID, "launch_id", launch.LaunchID, "env_count", len(launch.Env))
+	// The values Forge injects never leave the node in the launch's lines.
+	agentlog.Default.SetSecrets(logKeyOf(req), agentlog.SecretValues(launch.Env))
 
-	err = sup.Launch(supervisor.WithBeforeExec(ctx, preparing.stop), req.GuildID, &req.AgentSpec, h.registry, launch)
+	launchCtx := supervisor.WithBeforePull(supervisor.WithBeforeExec(ctx, preparing.stop),
+		func() { preparing.enter(launchevents.StageImage) })
+	err = sup.Launch(launchCtx, req.GuildID, &req.AgentSpec, h.registry, launch)
 	preparing.stop()
 	if err != nil {
 		if alreadyManaged, ok := asAlreadyManaged(err, req.GuildID, req.AgentSpec.ID); ok {
 			// Another spawn won the race to the supervisor after this one wrote its status:
-			// hand the status back to the running launch.
-			h.handleAlreadyManaged(ctx, req, orgID, alreadyManaged, &statusRestore{previous: previousStatus})
+			// clear it, for the running launch to write its own on its next tick.
+			h.clearOwnStatus(ctx, req)
+			h.handleAlreadyManaged(ctx, req, orgID, sup, alreadyManaged)
 			return
 		}
 		if errors.Is(err, supervisor.ErrLaunchStopped) {
@@ -509,6 +565,7 @@ func (h *ControlQueueHandler) handleSpawn(ctx context.Context, req *protocol.Spa
 			fmt.Sprintf("failed to launch process via supervisor: %v", err))
 		return
 	}
+	prep.handOver()
 	h.recordAgentOrganization(req.GuildID, req.AgentSpec.ID, orgID)
 	slog.Info("handleSpawn: supervisor launch OK", "agent_id", req.AgentSpec.ID, "org", orgID)
 	if !inContainer {
@@ -575,6 +632,12 @@ func (h *ControlQueueHandler) emitSpawnRejected(ctx context.Context, req *protoc
 }
 
 func (h *ControlQueueHandler) handleStop(ctx context.Context, req *protocol.StopRequest) {
+	// Stops are checked by token only: they name their launch, so a stale one stops nothing it
+	// shouldn't.
+	if !h.commandCurrent(stampOf(ctx)) {
+		slog.Warn("handleStop: refusing a stop from a deposed leader", "agent_id", req.AgentID, "launch_id", req.LaunchID)
+		return
+	}
 	orgID := h.resolveOrganizationForStop(req)
 	sup := h.supervisorForOrganization(orgID)
 	if sup == nil {
@@ -582,10 +645,16 @@ func (h *ControlQueueHandler) handleStop(ctx context.Context, req *protocol.Stop
 		return
 	}
 
-	err := sup.Stop(ctx, req.GuildID, req.AgentID)
-	if err != nil {
-		h.sendError(ctx, req.RequestID, fmt.Sprintf("failed to stop agent %s: %v", req.AgentID, err))
-		return
+	// A stop naming a generation stops launches of that generation or lower, never a higher one;
+	// a stop that finds nothing to stop is done.
+	h.forgetAgentLaunches(req)
+	if stopReaches(sup, req) {
+		err := sup.Stop(ctx, req.GuildID, req.AgentID)
+		h.endAgentContext(orgID, req.GuildID, req.AgentID)
+		if err != nil {
+			h.sendError(ctx, req.RequestID, fmt.Sprintf("failed to stop agent %s: %v", req.AgentID, err))
+			return
+		}
 	}
 	h.forgetAgentOrganization(req.GuildID, req.AgentID)
 
@@ -608,10 +677,6 @@ func normalizeOrganizationID(orgID string) string {
 func organizationFromValue(v interface{}) string {
 	s, _ := v.(string)
 	return strings.TrimSpace(s)
-}
-
-func agentOrgKey(guildID, agentID string) string {
-	return guildID + "::" + agentID
 }
 
 func (h *ControlQueueHandler) resolveOrganizationForSpawn(req *protocol.SpawnRequest, guildOrgID string) string {
@@ -637,7 +702,7 @@ func (h *ControlQueueHandler) resolveOrganizationForStop(req *protocol.StopReque
 		return orgID
 	}
 
-	key := agentOrgKey(req.GuildID, req.AgentID)
+	key := agentKey(req.GuildID, req.AgentID)
 	h.agentMu.RLock()
 	if orgID, ok := h.agentOrg[key]; ok && orgID != "" {
 		h.agentMu.RUnlock()
@@ -687,7 +752,7 @@ func (h *ControlQueueHandler) recordAgentOrganization(guildID, agentID, orgID st
 		return
 	}
 	h.agentMu.Lock()
-	h.agentOrg[agentOrgKey(guildID, agentID)] = normalizeOrganizationID(orgID)
+	h.agentOrg[agentKey(guildID, agentID)] = normalizeOrganizationID(orgID)
 	h.agentMu.Unlock()
 }
 
@@ -696,7 +761,7 @@ func (h *ControlQueueHandler) forgetAgentOrganization(guildID, agentID string) {
 		return
 	}
 	h.agentMu.Lock()
-	delete(h.agentOrg, agentOrgKey(guildID, agentID))
+	delete(h.agentOrg, agentKey(guildID, agentID))
 	h.agentMu.Unlock()
 }
 

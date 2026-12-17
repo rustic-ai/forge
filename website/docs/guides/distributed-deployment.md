@@ -1,15 +1,15 @@
 # Distributed Deployment
 
-A single `forge server --with-client` process is fine for a laptop. A real cluster is a control-plane `server` and one or more `client` worker nodes sharing one message broker — this page covers how to stand that up, size it, and keep it available.
+A single `forge server --with-client` process is fine for a laptop. A real cluster is one or more control-plane `server` replicas sharing a database, and one or more `client` worker nodes, all sharing one message broker — this page covers how to stand that up, size it, and keep it available.
 
 ## Topology
 
 Forge's distributed mode splits the binary's two roles across processes:
 
 - **`forge server`** runs the control plane: HTTP API, metastore, `NodeRegistry`, `Scheduler`, `PlacementMap`, and the leader-gated `Reconciler`.
-- **`forge client`** runs a worker node daemon: it registers its capacity with the server, listens on its own dispatch queue, and launches agent processes through a supervisor.
+- **`forge client`** runs a worker node daemon: it registers its capacity with the server, writes its lease and inventory to the broker's store every 5 seconds, listens on its own dispatch queue, and launches agent processes through a supervisor.
 
-Both sides talk to each other only through the broker (Redis lists or NATS JetStream) and the node-registration HTTP endpoints — there is no direct RPC for placement.
+Both sides talk to each other only through the broker (Redis or NATS JetStream) and the node-registration HTTP endpoints — there is no direct RPC for placement.
 
 ### Dependency and model endpoint reachability
 
@@ -31,6 +31,7 @@ ownership and security boundary.
 flowchart LR
     subgraph Control Plane
         API[HTTP API<br/>/nodes/register, /heartbeat]
+        DB[(Database<br/>placements, leader lease)]
         SCHED[Scheduler + NodeRegistry]
         RECON[Reconciler<br/>leader-gated]
     end
@@ -38,6 +39,7 @@ flowchart LR
         GQ[forge:control:requests]
         NQ1[forge:control:node:worker-1]
         NQ2[forge:control:node:worker-2]
+        NR[node records]
     end
     subgraph Worker Nodes
         W1[forge client worker-1]
@@ -51,9 +53,11 @@ flowchart LR
     SCHED --> NQ2
     NQ1 --> W1
     NQ2 --> W2
-    W1 -. heartbeat .-> API
-    W2 -. heartbeat .-> API
-    RECON -. evict/reenqueue .-> GQ
+    W1 -. record every 5s .-> NR
+    W2 -. record every 5s .-> NR
+    NR -. polled every 5s .-> RECON
+    RECON --- DB
+    RECON -. stop, resend or re-place .-> NQ2
 ```
 
 ## Start the server and worker nodes
@@ -86,11 +90,82 @@ FORGE_PYTHON_PKG=/opt/forge/forge-python \
 Under the hood, a client node:
 
 1. Registers itself with `POST /nodes/register` (`NodeRegistrationRequest{node_id, capacity{cpus, memory, gpus}}`), returning `201 Created`.
-2. Sends `POST /nodes/{node_id}/heartbeat` on an interval to keep `NodeState.LastHeartbeat` fresh.
-3. Listens for spawn/stop commands on its own queue, `forge:control:node:<node_id>`.
+2. Kills whatever its previous run left running (`SweepOrphans`, and `SweepDockerOrphans` for containers labelled with its node id).
+3. Writes its record — lease and inventory — to the broker's store every 5 seconds: Redis key `forge:node:{node_id}`, or the NATS KV bucket `forge-nodes`. This record, not the heartbeat, is what tells the leader the node is alive and what it runs.
+4. Sends `POST /nodes/{node_id}/heartbeat` on an interval, which refreshes that server's `NodeState.LastHeartbeat` and ready dependency profiles.
+5. Listens for spawn/stop commands on its own queue, `forge:control:node:<node_id>`.
 
 !!! note "404 triggers re-registration"
-    If a heartbeat gets a `404`, the registry has evicted the node (see [dead-node eviction](#operational-thresholds) below) and the client re-registers from scratch rather than retrying the stale heartbeat.
+    If a heartbeat gets a `404`, that server's registry has forgotten the node (after a restart, or after the node's record expired) and the client re-registers from scratch rather than retrying the stale heartbeat.
+
+## Share the apps folder
+
+A node reads an installed app's files (its agent classes and its package locks) from its apps folder: `FORGE_APPS_DIR`, or `apps` under the node's own Forge home when unset. Installing an app writes it to the server's apps folder only; nothing copies it to a standalone node. So the servers and every standalone node must mount the same apps folder (a shared volume or network file system) and set `FORGE_APPS_DIR` to it on each:
+
+```bash
+# On every server replica and every worker node
+export FORGE_APPS_DIR=/mnt/forge-apps
+```
+
+A node that has no copy of an app, or a copy that doesn't match the installed one, can't prepare its agents. Launch preparation then tries another capable node, and when none is left it fails the agent's environment with the cause `forge_misconfigured` and a message naming the app and its version ("This machine has no copy of ai.example.echo 1.0.0") and the node's id.
+
+Each node can also use its own package index (`UV_DEFAULT_INDEX`, `UV_INDEX`). When the index a node uses serves a package file other than the one the app is locked to, uv reports a hash mismatch, and the node fails the environment with the cause `package_mismatch`. Launch preparation tries another capable node for that cause too, since another node's index may serve the locked file, and fails the agent's environment, final, only when none is left. Give every node the same index, or mirrors that serve PyPI's files unchanged.
+
+## Share the log store
+
+Nodes write agents' output and preparation units' output to a log store, and any server replica reads an agent's lines from it, whichever node ran the launch and whether or not that node is still up. Set `FORGE_LOG_STORE` to the same location on every server replica and every node: a folder (a path or a `file://` URL on a shared volume, mounted at the same path everywhere) or an `s3://` bucket and prefix. Without it, each process uses `logs` under its own Forge home, which only a single-machine deployment shares.
+
+```bash
+# On every server replica and every worker node
+export FORGE_LOG_STORE=s3://forge-logs/prod?region=eu-west-1
+# or a shared mount
+export FORGE_LOG_STORE=/mnt/forge-logs
+```
+
+S3 credentials come from the usual AWS environment, as the filesystem's do; settings such as `region` or `endpoint` go in the URL's query. A node announces the location, without its query, in its `log_store` capability; when it differs from the server's, an agent's lines read `store_mismatch` and the server logs both locations. A node that can't open the store runs without the capability (its agents' lines read `not_supported`); a server that can't open it doesn't start. The leader removes what is older than 7 days, hourly.
+
+A node scrubs each line before it leaves the machine, and lines are stored scrubbed. It names its own folders and ids: its Forge home becomes `<forge-home>`, an environment's folder under it (`envs/<32 hex>` or `envs/platform-<32 hex>`) becomes `<env>`, and the chat's and the agent's ids become `<chat-id>` and `<agent-id>`, also inside a path. It then replaces with `<secret>` the values it injected as secrets, and strings that look like secrets: Bearer and Basic credentials, credentials in a URL, the value of a secret-named pair (`api_key=…`, `"token": "…"`, a URL's `sig=`), hex runs of 32 or more characters, and long runs of 24 or more characters that mix letters and digits. Paths and URLs are kept: in a path, and in a URL up to its `?` or `#`, each segment is judged alone, so only a long random segment is removed, while a query or fragment is judged whole. A traceback reads `File "<forge-home>/envs/<env>/lib/python3.13/site-packages/…/agent.py"`. A secret that is a short path segment, such as some webhook keys, is kept, unless a secret name or URL credentials catch it. Email addresses and paths outside the Forge home stay in the lines; Studio replaces them when it builds a report.
+
+## Identity headers
+
+Outside local identity mode (`FORGE_IDENTITY_MODE` other than `local`), Forge reads the caller's identity from two headers: `X-Forge-Effective-User` and `X-Forge-Effective-Org`. A request without them is refused with `403`. A body or query that names another user or organization than the headers (`user_id`, `org_id`, `organization_id`, `requested_by`) is refused with `403` too; one naming the same user and organization, as older clients send, is accepted. A hosted front end must therefore set both headers on every request it sends to Forge, from the signed-in user and the organization they act in, and strip every `X-Forge-*` header a client sent.
+
+In local identity mode, as Studio runs Forge, every request is the local user's in the local organization, whatever headers it carries.
+
+### The organization admin role
+
+A front end vouches for an organization admin with `X-Forge-Effective-Role: org_admin`, sent for a user whose role in the organization named is Owner or Manager, and for no other role. Nothing but the network attests these headers, and a front end that predates the role header would pass a browser's copy through, so Forge honours it only when the server runs with:
+
+```bash
+export FORGE_TRUST_ROLE_HEADER=1
+```
+
+Set it once the front end strips every client-supplied `X-Forge-*` header. Without it, no hosted request holds the role. The role decides for the organization; it opens no one else's chat.
+
+### Guild membership and permissions
+
+A guild is open to its creator and its members, which the creator adds and removes with `POST` and `DELETE /catalog/guilds/{guild_id}/users/{user_id}`; the creator is never removed. Every guild-scoped route names a permission from one table in Forge, and the sockets included answer `404` to anyone who can't open the guild. Members may read the chat and write its files and boards; acting on a guild (relaunch, retry, stop, remove an agent, update the chat, add or remove members, delete) is the creator's alone: a member gets `403` with a body naming the permission, `{"detail": "…", "permission": "guild.retry"}`. The guild lists take the caller: `GET /catalog/users/{user_id}/guilds/` accepts only the caller's own id, and `GET /catalog/organizations/{organization_id}/guilds/` lists only the guilds the caller may open.
+
+Forge tells the front end what the caller may do: `GET /api/guilds/{id}` returns `permissions` and `GET /api/me/permissions` the organization's (`org.effects.manage` for an organization admin). They list only what this Forge accepts now, so hosted Forge leaves out `guild.delete` and `guild.update`, which it answers with `501`. Each replica works them out per request from the shared database and the identity headers, so all replicas agree; a follower forwards relaunch, retry and updates to the leader with the headers intact, and the leader checks again. See [Who may open or act on a chat](../reference/http-api.md#who-may-open-or-act-on-a-chat).
+
+These rules are stricter than earlier releases: a client that sent another user's or organization's id in a body, a user who could open a chat they weren't a member of, or one who listed another user's chats, is now refused. List them in the release notes for hosted operators.
+
+### Effect agreements
+
+An agent that does something outside the chat window, such as keeping a browser profile, starts only once its guild's owner, or the organization, has agreed to it (see [Effects and agreements](../reference/http-api.md#effects-and-agreements)). Agreements are rows in the shared database (`dependency_effect_agreement`), so an organization admin's agreement given through one server replica covers a launch through another, and two replicas recording the same agreement at once end with one row (a partial unique index on the active rows, which works on Postgres and SQLite). Every replica evaluates an implementation's newest declaration from the same database, so all give the same answer. Only an organization admin may agree for the organization: on hosted Forge that needs `X-Forge-Effective-Role: org_admin` and `FORGE_TRUST_ROLE_HEADER=1`.
+
+A Forge without its built-in node is **hosted** for effects, whatever its identity mode: it lists each effect's hosted wording, and refuses a desktop-only effect (a `headless: false` browser profile, which would open a window on the server) with reason `effect_unavailable_here`. Intake checks every spawn request against the stored guild, so a node that sends its own spawn can't start an agent that isn't agreed to; a re-placement after a lost node, or a retry on another node, of a launch already accepted is not checked again.
+
+Effects are a field of Forge 0.11.0: an app or implementation that declares them requires `forge >= 0.11.0`, and an older replica leaves such an implementation version out of its catalog. Upgrade every replica before publishing them.
+
+### Implementation versions and releases
+
+Each launch is bound to the stored version of a profile's implementation that fits its agents' locks (see [Dependency profiles and implementation versions](../reference/http-api.md#dependency-profiles-and-implementation-versions)), and the stored guild records it in `implementation_version`. On hosted Forge:
+
+- **Keep every released implementation version.** A chat of an older app version may be bound to an older implementation version; removing it leaves that app version with no version that fits.
+- **Upgrade the servers together, never rolling.** A replica from before this release neither chooses versions nor writes `implementation_version`; a replica from this release reads a stored spec without it as its profile's saved version.
+- **Release in order.** Upgrade the servers, then add the new implementation versions alongside the old ones, then update the apps. Installing an app runs no fit check, so an app version installed before the implementation version it fits is stored shows a dependency requirement with no fitting version at launch until that version is stored and has passed its checks.
+- **Where versions are checked.** The leader runs the checks for new versions; any replica answers a profile or binding change with its fit check. Every replica and node reads locks from the shared apps folder, and a lock it can't read fails the launch with the cause `forge_misconfigured`.
 
 ## Declaring node capacity
 
@@ -129,15 +204,17 @@ Both messaging, the control plane, and the agent status store share one transpor
 
 | | Redis | NATS |
 |---|---|---|
-| Data plane | Redis Lists (`BRPOP`/`LPUSH`) | JetStream work-queue streams (`CTRL_<key>`, `AckSync`, 5m MaxAge) |
+| Control queues | Redis Lists (`LPUSH`; nodes `BRPOP`, intake `BLMOVE` + `LREM`) | JetStream work-queue streams (`CTRL_<key>`, `AckSync`, 5m MaxAge) |
+| Node records | `forge:node:{node_id}`, `SET ... PX` | `forge-nodes` KV bucket, per-message TTLs |
 | Messaging history | Per-topic ZSET + direct-lookup string cache | JetStream stream + per-namespace KV bucket |
 | Live delivery | `PUBLISH`/`PubSub` | Core NATS pub/sub |
 | Selector | `--backend redis` (default) | `--backend nats`, `--nats nats://...` |
 | Embedded fallback | miniredis on `--embedded-redis-addr` (default `127.0.0.1:6379`) if `--redis` omitted | embedded JetStream NATS on `--embedded-nats-addr` if `--nats` omitted |
 
-The switch that actually matters in `agent/server.go` is whether a NATS URL is present: `natsURL != ""` selects the whole NATS stack — messaging, control-plane queues, and the agent status store all move to NATS together. There's no way to run messaging on NATS while control stays on Redis.
+The switch that actually matters in `agent/server.go` is whether a NATS URL is present: `natsURL != ""` selects the whole NATS stack — messaging, control-plane queues, node records and the agent status store all move to NATS together. There's no way to run messaging on NATS while control stays on Redis.
 
-`--redis` is **not** made redundant by `--backend nats`. Even with `--backend nats`, you can (and for HA, should) still pass `--redis` — it's used for **leader election** (`RedisElector`'s `SET NX` lock on `forge:control:leader`), which does not have a NATS-native implementation in Forge. If you run NATS messaging with multiple server replicas and no Redis, you fall back to Raft or single-node election instead.
+!!! warning "An external NATS server must be 2.11 or later"
+    The NATS agent status store keeps statuses in the `agent-status` KV bucket with JetStream per-message TTLs: it creates or updates the bucket with `LimitMarkerTTL` (which allows per-message TTLs) and a 300s bucket TTL. That needs NATS server 2.11 or later, and the store refuses an older server with an error naming its version. Per-message TTLs are whole seconds; a shorter TTL is rounded up.
 
 Every `forge client` must be started with the same `--backend`/`--redis`/`--nats` coordinates as the server — a worker pointed at the wrong broker will register and heartbeat, but never see its dispatch queue.
 
@@ -145,43 +222,48 @@ Every `forge client` must be started with the same `--backend`/`--redis`/`--nats
 
 ### Leader election
 
-The Reconciler is single-writer: only the elected leader runs `reconcileDeadNodes`, `reconcileAccepted`, `reconcileStaleDispatches`, `reconcileStaleAcks`, and `cleanupFailedPlacements`. Every other server replica ticks its own reconcile loop but skips it (`if !elector.IsLeader() { continue }`), which is what prevents two replicas from double-scheduling the same orphaned agent.
+Only one server replica decides placements at a time: the one holding the lease in the database's single-row `leader` table (`scheduler/leader/db_elector.go`, `guild/store/leader.go`). It alone consumes the global control queue, writes placements and runs the reconciler. The broker plays no part in election, so Redis and NATS deployments elect the same way.
 
-Forge picks the election mode automatically: **raft** if `LeaderElectionMode=="raft"`, else **Redis** if a Redis client exists, else **single-node**.
+| Setting | Value |
+|---|---|
+| Lease TTL, on the database's clock | 15s |
+| Leader renews | every 5s |
+| Followers try to acquire | every 1s |
+| Leader stops deciding | 10s after its last successful renewal |
 
-| Mode | Mechanism | Use when |
-|---|---|---|
-| `raft` | HashiCorp Raft for consensus + memberlist gossip for discovery; dummy FSM (leadership only, no replicated state); self-bootstraps as seed if no join peers | Multiple server replicas, no shared Redis, or you want consensus-based failover independent of the data broker |
-| `redis` (default when Redis is configured) | `SET NX` lock on `forge:control:leader`, 5s TTL, Lua compare-and-extend renewal at `ttl/3`, re-acquire attempts at `ttl/2` | Multiple server replicas already sharing Redis |
-| single-node | Immediately leader, no coordination | One server process (including `--with-client` single-process mode) |
+Each acquisition raises the lease's token, and every placement write checks the token in the same transaction, so a deposed leader cannot overwrite its successor. A leader shutting down releases the lease, so a follower takes over within a second.
 
-Run multiple control-plane replicas with Raft like this:
+Run multiple control-plane replicas against one Postgres database:
 
 ```bash
-# Server replica 1 (seed)
+# Server replica 1
 ./bin/forge server --listen :3001 \
-  --raft-bind 10.0.0.1:7300 \
-  --gossip-bind 10.0.0.1:7301
+  --db postgres://forge:secret@db.internal:5432/forge \
+  --redis redis.internal:6379 \
+  --manager-api-base-url http://10.0.0.1:3001
 
-# Server replica 2 (joins the gossip ring)
+# Server replica 2
 ./bin/forge server --listen :3001 \
-  --raft-bind 10.0.0.2:7300 \
-  --gossip-bind 10.0.0.2:7301 \
-  --gossip-join 10.0.0.1:7301
+  --db postgres://forge:secret@db.internal:5432/forge \
+  --redis redis.internal:6379 \
+  --manager-api-base-url http://10.0.0.2:3001
 ```
 
-!!! warning "Raft has no durable state of its own"
-    `RaftElector` uses an in-memory log/stable store and a no-op FSM — it decides leadership only. Durable cluster facts (spawn payloads, agent status) live in Redis/NATS, not in Raft. A full restart of every server replica loses Raft history but not cluster state.
+- **`--db` must be Postgres.** On SQLite a server takes the lease unconditionally, since it assumes it owns the database file. Schema migration on Postgres runs under an advisory lock, so replicas can start together.
+- **`--manager-api-base-url` must be reachable from the other replicas.** It is written into the lease as the leader's `api_address`. Followers forward to it the routes that decide placements or use what only the leader holds in memory (relaunch, retry, app upgrades, launch preflights and their secret and OAuth actions, launch preparations, the launch from a blueprint, and OAuth authorization and its callback), under `/rustic` as well, and answer `503` with `Retry-After` when no leader is live. Preflights and preparations live in the leader's memory: after a leader change, polling a preparation answers `404`, launching from it or preparing again with its preflight answers `412`, and the new leader deletes the reservations of preparations it doesn't hold. Without the flag, a replica derives `http://127.0.0.1:<port>` from `--listen`. Guild managers don't call that address: each node gives the guild managers it starts its own `--server` address, so point nodes at a load balancer over the replicas, and any replica serves the managers.
 
-### Reconciliation is what makes this HA
+There is no Raft or Redis election any more, and no CLI flag to choose one. A program embedding the server with `ServerConfig.LeaderElectionMode = "raft"` gets an error at start (`agent/server.go`).
 
-Because `PlacementMap` is in-memory per control-plane process, HA depends on the reconciler and the distributed `AgentStatusStore`, not on replicating placement state:
+### Placements are durable
 
-- A dead worker's orphaned agents are detected, deregistered, and **re-enqueued onto the global queue** (`forge:control:requests`) — recovery looks identical to a brand-new spawn.
-- Stale dispatches/acks are cross-checked against `AgentStatusStore.GetStatus` (`"starting"`/`"running"`) before being retried, so a message that was actually delivered isn't redundantly resent.
-- A control-plane restart loses in-memory placement tracking, but the idempotency gates (server-side `IsActivelyTracked`, worker-side cross-node status check) prevent duplicate launches once reconciliation resumes.
+Placements are rows in the database (`placements` table), and the leader's `PlacementMap` is a cache of them:
 
-See [Reconciliation & Failure Recovery](../concepts/placement-reconciliation/) (or the scheduler internals) for the full phase-by-phase behavior.
+- A spawn is acknowledged to its caller only after its placement row commits; a crash before that leaves the request in the queue, to be taken again.
+- A new leader loads every placement, returns any request the old leader took but never acknowledged to the queue, and waits until each node has written a fresh record (or 50s have passed) before judging it.
+- A lost worker's launches are **placed again in their own placement rows**, with a new generation, as `node_lost` — never back through the global queue (`forge:control:requests`) — and scheduled like a brand-new spawn.
+- Silence (no inventory listing within `AckTimeout`, not running within `LaunchTimeout`) is answered by resending the same launch and generation to the same node; a node that is no longer registered, or an observed failure, gets a new generation instead.
+
+See [Reconciliation & Failure Recovery](../concepts/placement-reconciliation/) (or the reconciler internals) for the full behavior.
 
 ## Supervisors and agent transports
 
@@ -208,27 +290,31 @@ The server's own in-process client (`--with-client`) exposes the same choices as
 
 ## Operational thresholds
 
-Three timers govern how quickly the cluster notices and reacts to a failing node. They are intentionally staggered:
+These timers govern how quickly the cluster notices and reacts to a failing node:
 
 | Threshold | Value | Where enforced | Effect |
 |---|---|---|---|
-| Heartbeat interval | 5s | client → `POST /nodes/{node_id}/heartbeat` | Keeps `NodeState.LastHeartbeat` current |
-| Unhealthy | 10s of heartbeat silence | `NodeRegistry.IsHealthy` / `ListHealthy` | Node stops receiving new placements (invisible to `Scheduler.Schedule`) but is not yet evicted |
-| Dead-node eviction | 15s of heartbeat silence | `Reconciler.reconcileDeadNodes` (`DeadNodeTimeout`) | Node is `Deregister`ed, its agents are pulled via `AgentsOnNode`, and each orphan is re-enqueued onto `forge:control:requests` |
+| Record renewal | 5s | `nodestate.RenewEvery` | The node writes its lease and inventory |
+| Record poll | 5s | `scheduler.RecordPollInterval`, every replica | Registers nodes with a record, deregisters those whose record expired |
+| Unhealthy | 10s since the last record poll or heartbeat | `NodeRegistry.IsHealthy` / `ListHealthy` | Node stops receiving new placements |
+| Fence | 30s without a renewal | `nodestate.FenceTimeout`, on the node | The node kills every launch (within 3s) and lists them `fenced` |
+| Lease expiry | 50s after the last write | `nodestate.LeaseTTL`, enforced by the store | The leader re-places the node's launches as `node_lost` |
 
-!!! note "The 10s–15s gap is by design, not a bug"
-    Between 10s and 15s of silence a node is unschedulable but not yet reclaimed — this gives a node that's merely slow (GC pause, brief network blip) a chance to recover its heartbeat before the reconciler tears down and redistributes its agents.
+!!! note "The fence comes before the expiry"
+    A node cut off from the store kills its launches at 30s, and its lease expires at 50s, so by the time the leader re-places its agents they are no longer running anywhere. The leader's own built-in node (`--with-client`) is exempt while its server leads.
 
 Full `ReconcilerConfig` defaults, for reference:
 
 ```go
 ReconcilerConfig{
-    ReconcileInterval: 15 * time.Second,
-    AckTimeout:        30 * time.Second,
-    LaunchTimeout:     120 * time.Second,
-    MaxAttempts:       5,
-    DeadNodeTimeout:   15 * time.Second,
-    FailedCleanupAge:  5 * time.Minute,
+    ReconcileInterval:  15 * time.Second,
+    AckTimeout:         30 * time.Second,
+    LaunchTimeout:      120 * time.Second,
+    MaxAttempts:        5,
+    DeadNodeTimeout:    15 * time.Second, // unused: node loss is the node's lease
+    FailedCleanupAge:   5 * time.Minute,
+    RetryBackoff:       []time.Duration{5 * time.Second, 15 * time.Second, 45 * time.Second, 2 * time.Minute},
+    RetryCheckInterval: time.Second,
 }
 ```
 
@@ -242,10 +328,10 @@ curl -sS http://control-plane.internal:3001/healthz   # -> {"status":"ok"}
 curl -sS http://control-plane.internal:3001/nodes
 ```
 
-`GET /nodes` returns the JSON array of healthy `NodeState` entries — a quick way to confirm every `forge client` you started registered and is still within the 10s heartbeat window.
+`GET /nodes` returns the JSON array of healthy `NodeState` entries — a quick way to confirm every `forge client` you started is registered on that replica and still within the 10s health window.
 
 ## Related
 
 - [Quickstart](../getting-started/quickstart/) for the single-process (`--with-client`) equivalent of this same topology.
-- [Reconciliation & Failure Recovery](../concepts/placement-reconciliation/) for the full dead-node/stale-dispatch/stale-ack recovery flow.
+- [Reconciliation & Failure Recovery](../concepts/placement-reconciliation/) for the full node-loss/stale-dispatch/stale-ack recovery flow.
 - [Messaging Backends](../internals/messaging-backends/) for Redis/NATS configuration details beyond the broker choice covered here.

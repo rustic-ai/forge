@@ -31,25 +31,32 @@ type ServerConfig struct {
 	ClientZMQBridgeMode         string
 	ClientAttachProcessTree     bool
 	ClientDependencyPrewarmMode string
-	LeaderElectionMode          string
-	RaftBindAddr                string
-	GossipBindAddr              string
-	GossipJoinPeers             []string
-	StateStore                  string
-	TelemetryEnabled            bool
-	TelemetryMode               string
-	TelemetryEndpoint           string
-	TelemetryServiceName        string
-	TelemetrySQLiteBinary       string
-	TelemetrySQLiteDBPath       string
-	TelemetrySQLitePort         int
+	// LeaderElectionMode is kept to refuse "raft", which is gone: the database's leader lease
+	// makes the leader (agent-state-authority.md, "Several servers, leader-only").
+	LeaderElectionMode    string
+	StateStore            string
+	TelemetryEnabled      bool
+	TelemetryMode         string
+	TelemetryEndpoint     string
+	TelemetryServiceName  string
+	TelemetrySQLiteBinary string
+	TelemetrySQLiteDBPath string
+	TelemetrySQLitePort   int
 }
 
 type ClientConfig struct {
-	ServerURL               string
-	RedisURL                string
-	NATSUrl                 string
-	DataDir                 string
+	// LeaseExempt reports whether this node is the built-in node of the server replica that
+	// leads: its liveness is its server's, so it never fences (agent-state-authority.md, "The
+	// built-in node"). Nil for a standalone node.
+	LeaseExempt func() bool
+
+	ServerURL string
+	RedisURL  string
+	NATSUrl   string
+	DataDir   string
+	// LogStore is the log store the node writes its lines to; empty is FORGE_LOG_STORE, else
+	// logs/ under the Forge home.
+	LogStore                string
 	CPUs                    int
 	Memory                  int
 	GPUs                    int

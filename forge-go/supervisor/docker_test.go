@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
+
 	"github.com/rustic-ai/forge/forge-go/protocol"
 	"github.com/rustic-ai/forge/forge-go/registry"
 )
@@ -175,4 +177,14 @@ func TestBuildContainerConfig_ReadOnlyBind(t *testing.T) {
 	if hCfg.Binds[0] != "/config:/config:ro,z" {
 		t.Errorf("expected bind /config:/config:ro,z, got %s", hCfg.Binds[0])
 	}
+}
+
+// Containers carry the node and launch they run for, so a restarted node's sweep finds them.
+func TestDockerLabelsNameTheNodeAndLaunch(t *testing.T) {
+	d := &DockerSupervisor{nodeID: "node-1"}
+	cfg, _ := BuildContainerConfig(&protocol.AgentSpec{ID: "a1"}, &registry.AgentRegistryEntry{}, "g1", "img", nil, nil)
+	d.labelLaunch(cfg, "L1")
+	assert.Equal(t, "node-1", cfg.Labels[DockerLabelNode])
+	assert.Equal(t, "L1", cfg.Labels[DockerLabelLaunch])
+	assert.Equal(t, "a1", cfg.Labels["ai.forge.agent"])
 }

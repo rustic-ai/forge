@@ -12,25 +12,35 @@ import (
 	"strings"
 	"time"
 
+	"github.com/rustic-ai/forge/forge-go/agentlog"
 	"github.com/rustic-ai/forge/forge-go/forgepath"
 	"github.com/rustic-ai/forge/forge-go/helper/envvars"
 	"github.com/rustic-ai/forge/forge-go/launchevents"
 	"github.com/rustic-ai/forge/forge-go/messaging"
 )
 
-// LaunchError is a failed launch with core's reason.
+// LaunchError is a failed launch with core's reason and, when the failure was classified, its
+// cause (launch-verdicts-and-agent-status.md, "A cause beside the reason").
 type LaunchError struct {
 	Reason launchevents.Reason
+	Cause  launchevents.Cause
 	Err    error
 }
 
 func (e *LaunchError) Error() string { return e.Err.Error() }
 func (e *LaunchError) Unwrap() error { return e.Err }
 
-// Terminal reports whether no retry clears this failure.
-func (e *LaunchError) Terminal() bool { return launchevents.IsTerminal(e.Reason) }
+// Terminal reports whether no retry clears this failure: the cause's verdict when it has one,
+// the reason's otherwise.
+func (e *LaunchError) Terminal() bool { return launchevents.Verdict(e.Reason, e.Cause) }
 
 func newLaunchError(reason launchevents.Reason, err error) error {
+	return newLaunchErrorWith(reason, "", err)
+}
+
+// newLaunchErrorWith is newLaunchError with the failure's cause. An error that already carries a
+// launch failure keeps it.
+func newLaunchErrorWith(reason launchevents.Reason, cause launchevents.Cause, err error) error {
 	if err == nil {
 		return nil
 	}
@@ -38,7 +48,28 @@ func newLaunchError(reason launchevents.Reason, err error) error {
 	if errors.As(err, &existing) {
 		return err
 	}
-	return &LaunchError{Reason: reason, Err: err}
+	return &LaunchError{Reason: reason, Cause: cause, Err: err}
+}
+
+// fileLaunchError is an internal_error from writing a launch's files or preparing its directory,
+// with the os error's cause.
+func fileLaunchError(err error) error {
+	return newLaunchErrorWith(launchevents.ReasonInternalError, launchevents.CauseForFileError(err), err)
+}
+
+// misconfigured is an internal_error from Forge's own configuration, which can't launch any agent.
+func misconfigured(err error) error {
+	return newLaunchErrorWith(launchevents.ReasonInternalError, launchevents.CauseForgeMisconfigured, err)
+}
+
+// bridgeLaunchError is a failure to create the agent's messaging bridge: network or timeout when
+// the error is one, else unknown.
+func bridgeLaunchError(err error) error {
+	cause := launchevents.CauseForNetworkError(err)
+	if cause == "" {
+		cause = launchevents.CauseUnknown
+	}
+	return newLaunchErrorWith(launchevents.ReasonInternalError, cause, err)
 }
 
 // LaunchFailureReason returns the reason a launch error carries, or fallback.
@@ -50,36 +81,89 @@ func LaunchFailureReason(err error, fallback launchevents.Reason) launchevents.R
 	return fallback
 }
 
+// LaunchFailureCause returns the cause a launch error carries, or the cause of a classified error
+// it wraps (a uv failure), or "" when it has none.
+func LaunchFailureCause(err error) launchevents.Cause {
+	var launchErr *LaunchError
+	if errors.As(err, &launchErr) && launchErr.Cause != "" {
+		return launchErr.Cause
+	}
+	var classified interface{ LaunchCause() launchevents.Cause }
+	if errors.As(err, &classified) {
+		return classified.LaunchCause()
+	}
+	return ""
+}
+
 // ErrLaunchStopped ends a launch that a stop of the agent overtook before its process or
 // container ran. It is not a launch failure: the agent was stopped.
 var ErrLaunchStopped = errors.New("launch stopped before the agent started")
 
 // AlreadyManagedError refuses a launch of an agent this supervisor already runs.
 type AlreadyManagedError struct {
-	GuildID  string
-	AgentID  string
-	LaunchID string
+	GuildID    string
+	AgentID    string
+	LaunchID   string
+	Generation int64
 }
 
 func (e *AlreadyManagedError) Error() string {
 	return fmt.Sprintf("agent %s is already managed in guild %s", e.AgentID, e.GuildID)
 }
 
+// HeldLaunch names the launch a supervisor runs for an agent.
+type HeldLaunch struct {
+	LaunchID   string
+	Generation int64
+}
+
 // LaunchTracker is implemented by supervisors that can tell, before a launch, whether they
-// already run the agent. ManagedLaunch returns the running launch's id and true while the
-// agent is managed and neither stopped nor failed.
+// already run the agent. ManagedLaunch returns the running launch and true while the agent is
+// managed and neither stopped nor failed.
 type LaunchTracker interface {
-	ManagedLaunch(guildID, agentID string) (launchID string, managed bool)
+	ManagedLaunch(guildID, agentID string) (launch HeldLaunch, managed bool)
 }
 
 // ManagedLaunch asks sup whether it already runs the agent. A supervisor that cannot tell
 // reports false; its Launch still refuses a duplicate with an AlreadyManagedError.
-func ManagedLaunch(sup AgentSupervisor, guildID, agentID string) (string, bool) {
+func ManagedLaunch(sup AgentSupervisor, guildID, agentID string) (HeldLaunch, bool) {
 	tracker, ok := sup.(LaunchTracker)
 	if !ok || !hasSupervisor(sup) {
-		return "", false
+		return HeldLaunch{}, false
 	}
 	return tracker.ManagedLaunch(guildID, agentID)
+}
+
+// putLaunchStatus writes a launch's status through the guard (agent-state-authority.md,
+// "Guarded status"), with the one status TTL: a status of a higher generation, or a failure of
+// this one, stays.
+func putLaunchStatus(ctx context.Context, store AgentStatusStore, guildID, agentID string, status *AgentStatusJSON) {
+	if store == nil {
+		return
+	}
+	if _, err := store.PutStatusGuarded(ctx, guildID, agentID, status, StatusTTL); err != nil {
+		slog.Warn("failed to write agent status", "guild_id", guildID, "agent_id", agentID,
+			"launch_id", status.LaunchID, "generation", status.Generation, "state", status.State, "error", err)
+	}
+}
+
+// launchStatusOf is the status of an agent's launch in a live state, under nodeID.
+func launchStatusOf(agent *ManagedAgent, state AgentState, nodeID string, pid int) *AgentStatusJSON {
+	return &AgentStatusJSON{
+		State: string(state), NodeID: nodeID, PID: pid, Timestamp: time.Now(),
+		LaunchID: agent.GetLaunchID(), Attempt: agent.Attempt, Generation: agent.GetGeneration(),
+	}
+}
+
+// deleteLaunchStatus removes the agent's status only while it is this launch's and generation's.
+func deleteLaunchStatus(ctx context.Context, store AgentStatusStore, guildID, agentID, launchID string, generation int64) {
+	if store == nil {
+		return
+	}
+	if _, err := store.DeleteStatusGuarded(ctx, guildID, agentID, launchID, generation); err != nil {
+		slog.Warn("failed to remove agent status", "guild_id", guildID, "agent_id", agentID,
+			"launch_id", launchID, "generation", generation, "error", err)
+	}
 }
 
 // Launch size limits. Linux caps each argument and environment string at MAX_ARG_STRLEN
@@ -150,7 +234,22 @@ func tooLarge(message string) error {
 
 // classifyStartError wraps an error from starting a process with the reason its errno gives.
 func classifyStartError(err error) error {
-	return newLaunchError(launchevents.ReasonForStartError(err), err)
+	return newLaunchErrorWith(launchevents.ReasonForStartError(err), launchevents.CauseForStartError(err), err)
+}
+
+type beforePullKey struct{}
+
+// WithBeforePull returns a context whose launch calls fn just before the supervisor pulls the
+// agent's image, which it does only when the image isn't there: the control handler publishes the
+// image stage then.
+func WithBeforePull(ctx context.Context, fn func()) context.Context {
+	return context.WithValue(ctx, beforePullKey{}, fn)
+}
+
+func beforePull(ctx context.Context) {
+	if fn, ok := ctx.Value(beforePullKey{}).(func()); ok && fn != nil {
+		fn()
+	}
 }
 
 type beforeExecKey struct{}
@@ -298,6 +397,7 @@ func removeLaunchFile(path string) {
 	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 		slog.Warn("failed to remove launch manifest", "path", path, "error", err)
 	}
+	_ = os.Remove(path + processRecordSuffix)
 	// Prune the agent's, guild's, organization's and node's directories once empty: deleting a
 	// guild stops every one of its workloads, so its directory goes with its last launch.
 	// os.Remove leaves a directory that still holds another launch's file, and the walk stops
@@ -382,6 +482,9 @@ type launchResult struct {
 	Phase    string              `json:"phase"`
 	Reason   launchevents.Reason `json:"reason"`
 	Reported bool                `json:"reported"`
+	// Cause is core's cause of a startup failure, when it classified it; a cause this node doesn't
+	// know is read as unknown.
+	Cause string `json:"cause,omitempty"`
 }
 
 func launchResultPath(workDir, launchID string) string {
@@ -410,12 +513,23 @@ func readLaunchResult(workDir, launchID string) (*launchResult, bool) {
 	return &result, true
 }
 
-// terminalStartupFailure returns the reason of a result file that ends the launch.
-func terminalStartupFailure(result *launchResult) (launchevents.Reason, bool) {
+// startupFailure is the failure a launch result file reports.
+type startupFailure struct {
+	Reason launchevents.Reason
+	Cause  launchevents.Cause
+}
+
+// terminalStartupFailure returns the failure of a result file and whether it ends the launch: the
+// cause's verdict when it has one, the reason's otherwise.
+func terminalStartupFailure(result *launchResult) (startupFailure, bool) {
 	if result == nil || result.Phase != string(launchevents.PhaseFailed) || result.Reason == "" {
-		return "", false
+		return startupFailure{}, false
 	}
-	return result.Reason, launchevents.IsTerminal(result.Reason)
+	f := startupFailure{Reason: result.Reason}
+	if result.Cause != "" {
+		f.Cause = launchevents.ReadCause(result.Cause)
+	}
+	return f, launchevents.Verdict(f.Reason, f.Cause)
 }
 
 // agentReachedReady reports whether this launch of the agent published its ready event. It
@@ -466,26 +580,32 @@ type launchReporter struct {
 	statusStore AgentStatusStore
 	publisher   *launchevents.Publisher
 	nodeID      string
-	// launchAttempt is the placement attempt the reported launch runs.
-	launchAttempt int
+	// launchAttempt and launchGeneration are the placement attempt and generation the reported
+	// launch runs.
+	launchAttempt    int
+	launchGeneration int64
 }
 
-// forAttempt returns the reporter for a launch's placement attempt.
-func (r launchReporter) forAttempt(attempt int) launchReporter {
+// forLaunch returns the reporter for a launch's placement attempt and generation.
+func (r launchReporter) forLaunch(attempt int, generation int64) launchReporter {
 	r.launchAttempt = attempt
+	r.launchGeneration = generation
 	return r
 }
 
-func (r launchReporter) failed(ctx context.Context, guildID, agentID, launchID string, reason launchevents.Reason, message string, publish bool, attempt *int) {
-	terminal := launchevents.IsTerminal(reason)
-	if r.statusStore != nil {
-		_ = r.statusStore.WriteStatus(ctx, guildID, agentID, &AgentStatusJSON{
-			State: "failed", NodeID: r.nodeID, Timestamp: time.Now(),
-			LaunchID: launchID, Attempt: r.launchAttempt, Reason: string(reason), Terminal: terminal, Message: truncateMessage(message),
-		}, 300*time.Second)
-	}
+func (r launchReporter) failed(ctx context.Context, guildID, agentID, launchID string, reason launchevents.Reason, cause launchevents.Cause, message string, publish bool, attempt *int) {
+	terminal := launchevents.Verdict(reason, cause)
+	logKey := agentlog.Key{GuildID: guildID, AgentID: agentID, LaunchID: launchID}
+	agentlog.Default.Append(logKey, agentlog.SourceForge, fmt.Sprintf("launch failed (%s): %s", reason, message))
+	agentlog.Default.End(logKey)
+	putLaunchStatus(ctx, r.statusStore, guildID, agentID, &AgentStatusJSON{
+		State: "failed", NodeID: r.nodeID, Timestamp: time.Now(),
+		LaunchID: launchID, Attempt: r.launchAttempt, Generation: r.launchGeneration,
+		Reason: string(reason), Terminal: terminal, Message: launchevents.CutMessage(message),
+		Cause: string(cause), Fingerprint: launchevents.Fingerprint(reason, cause, message),
+	})
 	if publish && r.publisher != nil && launchID != "" {
-		event := launchevents.Failed(guildID, agentID, launchID, reason, message)
+		event := launchevents.FailedWith(guildID, agentID, launchID, reason, cause, message)
 		if attempt != nil {
 			a := *attempt
 			maxAttempts := MaxRetries
@@ -498,13 +618,21 @@ func (r launchReporter) failed(ctx context.Context, guildID, agentID, launchID s
 	}
 }
 
-func (r launchReporter) retrying(ctx context.Context, guildID, agentID, launchID string, reason launchevents.Reason, message string, attempt int, delay time.Duration) {
+// retrying publishes a node restart of a launch: the node restarts the agent's process itself,
+// so the event is marked node_restart and its attempt counts restarts, not placements.
+func (r launchReporter) retrying(ctx context.Context, guildID, agentID, launchID string, reason launchevents.Reason, cause launchevents.Cause, message string, attempt int, delay time.Duration) {
 	if r.publisher == nil || launchID == "" {
 		return
 	}
+	agentlog.Default.Append(agentlog.Key{GuildID: guildID, AgentID: agentID, LaunchID: launchID}, agentlog.SourceForge,
+		fmt.Sprintf("restarting the agent in %s (restart %d): %s", delay.Round(time.Second), attempt, message))
 	event := launchevents.Progress(guildID, agentID, launchID, launchevents.PhaseRetrying, message)
 	reasonCopy := reason
 	event.Reason = &reasonCopy
+	event.Cause = launchevents.CausePtr(cause)
+	event.Detail[launchevents.DetailScope] = launchevents.ScopeNodeRestart
+	retryIn := delay.Seconds()
+	event.RetryInS = &retryIn
 	maxAttempts := MaxRetries
 	event.Attempt = &attempt
 	event.MaxAttempts = &maxAttempts
@@ -513,11 +641,4 @@ func (r launchReporter) retrying(ctx context.Context, guildID, agentID, launchID
 	if err := r.publisher.Publish(ctx, event); err != nil {
 		slog.Warn("failed to publish launch event", "guild_id", guildID, "agent_id", agentID, "launch_id", launchID, "error", err)
 	}
-}
-
-func truncateMessage(s string) string {
-	if len(s) > 500 {
-		return s[:500]
-	}
-	return s
 }

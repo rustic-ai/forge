@@ -5,11 +5,14 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"sort"
+	"strings"
 
 	"github.com/rustic-ai/forge/forge-go/app"
 	"github.com/rustic-ai/forge/forge-go/guild"
 	"github.com/rustic-ai/forge/forge-go/guild/store"
 	"github.com/rustic-ai/forge/forge-go/helper/idgen"
+	"github.com/rustic-ai/forge/forge-go/helper/launchschema"
 	"github.com/rustic-ai/forge/forge-go/protocol"
 )
 
@@ -74,7 +77,21 @@ func materializeBlueprintLaunchWith(
 		for key, value := range req.Configuration {
 			merged[key] = value
 		}
-		if err := validateAgainstSchema(schema, merged); err != nil {
+		if err := fillServiceFields(s, schema, merged, req.OrgID, req.UserID); err != nil {
+			return nil, err
+		}
+		// A field that binds an agent's need, left out, follows the defaults,
+		// required or not (materializeBlueprintDependencySelections), so the
+		// schema doesn't require it here.
+		checked := schema
+		if following := defaultFollowingFields(schema, merged); len(following) > 0 {
+			for _, field := range following {
+				delete(merged, field)
+			}
+			// Named fields only: with none named, WithoutRequired drops all.
+			checked = launchschema.WithoutRequired(schema, following...)
+		}
+		if err := validateAgainstSchema(checked, merged); err != nil {
 			return nil, fmt.Errorf("configuration and/or schema invalid: %w", err)
 		}
 		if err := differentFromProblems(schema, merged); err != nil {
@@ -110,6 +127,15 @@ func materializeBlueprintLaunchWith(
 		}
 		guildSpec.Properties[guild.ConfigurationRenderedProperty] = true
 	}
+	if req.AsService {
+		if !blueprintCanServe(blueprint.Spec) {
+			return nil, fmt.Errorf("this app can't be launched as a service")
+		}
+		if guildSpec.Properties == nil {
+			guildSpec.Properties = map[string]interface{}{}
+		}
+		guildSpec.Properties[serviceProperty] = true
+	}
 	if req.GuildID != nil {
 		guildSpec.ID = *req.GuildID
 	}
@@ -126,6 +152,12 @@ func materializeBlueprintLaunchWith(
 	if err != nil {
 		return nil, fmt.Errorf("invalid dependency selection: %w", err)
 	}
+	if err := setDependencyChoices(&guildSpec, req.DependencyChoices, profiles); err != nil {
+		return nil, fmt.Errorf("invalid dependency choice: %w", err)
+	}
+	// The launching person's own defaults apply, whatever the blueprint
+	// says (req.UserID is checked against the request's identity).
+	guild.SetDependencyDefaultsOf(&guildSpec, req.UserID)
 	guildSpec.Normalize()
 	attachAppLocks(s, blueprint.ID, &guildSpec)
 	if appRef != nil {
@@ -141,6 +173,73 @@ func materializeBlueprintLaunchWith(
 		DependencyProfiles: dependencyProfiles,
 		App:                appRef,
 	}, nil
+}
+
+// defaultFollowingFields names the required launch fields that bind an
+// agent's need and are left out, or set to "": each follows the defaults, and
+// one set to "" is dropped, as if left out.
+func defaultFollowingFields(schema map[string]interface{}, configuration map[string]interface{}) []string {
+	properties, _ := schema["properties"].(map[string]interface{})
+	var fields []string
+	for name := range properties {
+		if !configurationFieldRequired(schema, name) {
+			continue
+		}
+		property, _ := properties[name].(map[string]interface{})
+		annotation, _ := property[dependencyAnnotationKey].(map[string]interface{})
+		target, _ := annotation["target"].(map[string]interface{})
+		if kind, _ := target["kind"].(string); kind != "agent_dependency" {
+			continue
+		}
+		if value, present := configuration[name]; !present || value == "" {
+			fields = append(fields, name)
+		}
+	}
+	sort.Strings(fields)
+	return fields
+}
+
+// setDependencyChoices records the profiles chosen for this launch in its
+// requirements step, each of which must be one of the organization's
+// profiles providing the type it is chosen for.
+func setDependencyChoices(spec *protocol.GuildSpec, choices []guild.DependencyChoice, source profileSource) error {
+	if len(choices) == 0 {
+		guild.SetDependencyChoices(spec, nil)
+		return nil
+	}
+	profiles, err := source.load()
+	if err != nil {
+		return err
+	}
+	seen := map[string]bool{}
+	kept := make([]guild.DependencyChoice, 0, len(choices))
+	for _, choice := range choices {
+		choice.Key, choice.ProvidedType, choice.ProfileID = strings.TrimSpace(choice.Key), strings.TrimSpace(choice.ProvidedType), strings.TrimSpace(choice.ProfileID)
+		if choice.Key == "" || choice.ProfileID == "" {
+			return fmt.Errorf("a choice needs a key and a profile_id")
+		}
+		profile, ok := profiles[choice.ProfileID]
+		if !ok {
+			return fmt.Errorf("profile %q doesn't exist", choice.ProfileID)
+		}
+		if choice.ProvidedType != "" && profile.ProvidedType != choice.ProvidedType {
+			return fmt.Errorf("profile %q provides %s, not %s", choice.ProfileID, profile.ProvidedType, choice.ProvidedType)
+		}
+		id := choice.Key + "\x00" + choice.ProvidedType
+		if seen[id] {
+			return fmt.Errorf("%q is chosen twice", choice.Key)
+		}
+		seen[id] = true
+		kept = append(kept, choice)
+	}
+	sort.Slice(kept, func(i, j int) bool {
+		if kept[i].Key != kept[j].Key {
+			return kept[i].Key < kept[j].Key
+		}
+		return kept[i].ProvidedType < kept[j].ProvidedType
+	})
+	guild.SetDependencyChoices(spec, kept)
+	return nil
 }
 
 // appInstallForBlueprint returns the installed app version a blueprint came

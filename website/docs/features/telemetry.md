@@ -39,10 +39,11 @@ Roughly 25 metrics span the API, the control queues, node/agent resource usage, 
 | `forge_message_lead_time_seconds` | Histogram | Queues |
 | `forge_nodes_registered_total` | Counter | Nodes |
 | `forge_node_heartbeat_latency_seconds` | Histogram | Nodes |
+| `forge_node_version_refusals` | Counter | Nodes |
 | `forge_agents_running_total` | Counter | Agents |
 | `forge_scheduler_placement_duration_seconds` | Histogram | Scheduler |
 | `forge_scheduler_placement_errors` | Counter | Scheduler |
-| `forge_agent_evictions` | Counter | Scheduler |
+| `forge_agent_evictions` | Counter | Scheduler (no longer incremented) |
 | `forge_available_agent_slots` | Gauge | Scheduler |
 | `forge_node_cpu_utilization` | Gauge | Nodes |
 | `forge_node_ram_bytes` | Gauge | Nodes |

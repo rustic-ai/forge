@@ -14,7 +14,7 @@ const agentOutputChunkSize = 64 * 1024
 
 // drainAgentOutput must continue draining oversized lines so a child's log
 // writes cannot block after a scanner token limit is reached.
-func drainAgentOutput(input io.Reader, logger *slog.Logger, level slog.Level, source string) {
+func drainAgentOutput(input io.Reader, logger *slog.Logger, level slog.Level, source string, keep func(string)) {
 	reader := bufio.NewReaderSize(input, agentOutputChunkSize)
 	continued := false
 	for {
@@ -28,6 +28,9 @@ func drainAgentOutput(input io.Reader, logger *slog.Logger, level slog.Level, so
 				attrs = append(attrs, "log_fragment", true)
 			}
 			logger.Log(context.Background(), level, string(chunk), attrs...)
+			if keep != nil {
+				keep(string(chunk))
+			}
 		}
 		if errors.Is(err, bufio.ErrBufferFull) {
 			continued = true

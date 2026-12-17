@@ -1,0 +1,7 @@
+Using Python 3.13.15 environment at: <tmp>/venv
+  × No solution found when resolving dependencies:
+  ╰─▶ Because the current Python version (3.13.15) does not satisfy
+      Python>=3.99 and futurepy==1.0 depends on Python>=3.99, we can conclude
+      that futurepy==1.0 cannot be used.
+      And because only futurepy==1.0 is available and you require futurepy, we
+      can conclude that your requirements are unsatisfiable.

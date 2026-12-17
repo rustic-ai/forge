@@ -13,8 +13,4 @@ type LeaderElector interface {
 
 	// Resign voluntarily gives up leadership.
 	Resign(ctx context.Context) error
-
-	// Watch provides a channel that emits `true` when leadership is gained
-	// and `false` when leadership is lost.
-	Watch() <-chan bool
 }

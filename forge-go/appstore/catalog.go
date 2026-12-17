@@ -141,6 +141,16 @@ type CatalogDependencyVersion struct {
 	ProvidedType string          `json:"provided_type"`
 	Capabilities []string        `json:"capabilities,omitempty"`
 	SignedBy     []CatalogSigner `json:"signed_by,omitempty"`
+	// Engines is the implementation's engines (engines.forge), when it has
+	// any. A Forge whose version it doesn't accept doesn't list the version.
+	Engines map[string]string `json:"engines,omitempty"`
+}
+
+// ForgeAccepts reports whether forgeVersion satisfies the version's
+// engines.forge. An unreadable range is not accepted.
+func (v CatalogDependencyVersion) ForgeAccepts(forgeVersion string) bool {
+	ok, err := app.EngineSatisfied(v.Engines[app.EngineForge], forgeVersion)
+	return err == nil && ok
 }
 
 // DependencyRelease is one version of an implementation with the fields of
@@ -324,6 +334,11 @@ func checkDependencyVersion(version CatalogDependencyVersion) string {
 	}
 	if _, err := url.Parse(version.URL); err != nil {
 		return "its download URL can't be parsed"
+	}
+	for engine, constraint := range version.Engines {
+		if _, err := app.EngineSatisfied(constraint, "0.0.0"); err != nil {
+			return fmt.Sprintf("its %s engine range is invalid", engine)
+		}
 	}
 	return ""
 }

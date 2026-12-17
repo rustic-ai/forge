@@ -182,6 +182,7 @@ type Message struct {
 	Priority          int               `json:"priority"`
 	Timestamp         float64           `json:"timestamp"`
 	OriginGuildStack  []GuildStackEntry `json:"origin_guild_stack"`
+	Presentation      *Presentation     `json:"presentation,omitempty"`
 }
 
 func NewMessage() Message {
@@ -282,6 +283,7 @@ type MessageRoutable struct {
 	Context           json.RawMessage `json:"context,omitempty"`
 	EnrichWithHistory int             `json:"enrich_with_history"`
 	ProcessStatus     *ProcessStatus  `json:"process_status,omitempty"`
+	Presentation      *Presentation   `json:"presentation,omitempty"`
 }
 
 func NewMessageRoutable() MessageRoutable {

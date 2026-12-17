@@ -31,8 +31,16 @@ func (s *Server) HandleCreateBoard(w http.ResponseWriter, r *http.Request) {
 		ReplyError(w, http.StatusUnprocessableEntity, "invalid request body")
 		return
 	}
+	createdBy, ok := s.requestUser(w, r, req.CreatedBy)
+	if !ok {
+		return
+	}
+	req.CreatedBy = createdBy
 	if req.GuildID == "" || req.Name == "" || req.CreatedBy == "" {
 		ReplyError(w, http.StatusUnprocessableEntity, "guild_id, name, and created_by are required")
+		return
+	}
+	if !s.checkGuildPermission(w, r, req.GuildID, PermissionGuildBoardsWrite) {
 		return
 	}
 	if _, err := s.store.GetGuild(req.GuildID); err != nil {
@@ -59,6 +67,9 @@ func (s *Server) HandleGetBoards(w http.ResponseWriter, r *http.Request) {
 	guildID := r.URL.Query().Get("guild_id")
 	if guildID == "" {
 		ReplyError(w, http.StatusUnprocessableEntity, "guild_id is required")
+		return
+	}
+	if !s.checkGuildPermission(w, r, guildID, PermissionGuildOpen) {
 		return
 	}
 	if _, err := s.store.GetGuild(guildID); err != nil {

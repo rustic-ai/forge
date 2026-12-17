@@ -42,6 +42,9 @@ var depPackCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
+		if err := app.CheckImplementationFloor(pkg.Implementation); err != nil {
+			return err
+		}
 		if err := checkDepIdentity(pkg); err != nil {
 			return err
 		}

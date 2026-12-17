@@ -20,6 +20,14 @@ const (
 	participantListFmt    = "rustic_ai.core.agents.utils.user_proxy_agent.ParticipantList"
 )
 
+// The guild manager publishes AgentActivityUpdate on GuildTopics.GUILD_ACTIVITY_TOPIC, which no
+// agent subscribes to; the syscomms socket reads it (launch-verdicts-and-agent-status.md, "How the
+// manager publishes it").
+const (
+	guildActivityTopic     = "guild_activity_topic"
+	agentActivityUpdateFmt = "rustic_ai.core.guild.agent_ext.mixins.health.AgentActivityUpdate"
+)
+
 var wsTracer = otel.Tracer("rustic_ai")
 
 func userTopic(userID string) string {

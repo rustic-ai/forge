@@ -1,139 +1,85 @@
 # Leader Election Internals
 
-Forge's control plane is single-writer: only one server replica may reconcile cluster state at a time. Leader election is what makes that guarantee hold across Redis, Raft, and single-process deployments without the reconciler needing to know which one is in play.
+Forge's control plane is single-writer: only one server replica decides placements at a time. One mechanism makes that hold in every deployment, desktop and hosted: a leader lease kept in the server's own database, in a single-row `leader` table (`scheduler/leader/db_elector.go`, `guild/store/leader.go`).
 
-## Why leadership is the only thing that matters
+## The elector contract
 
-The `Reconciler` doesn't care who the leader is, how it got elected, or how long it's held the role — it only asks one question on every tick: "am I the leader right now?" This is deliberate. Reconciliation (dead-node eviction, orphan re-enqueue, stale-dispatch/ack recovery) is idempotent and safe to hand off mid-stream to a different replica, so there's no need for the elector to expose term numbers, peer lists, or election history to its callers. The entire contract collapses to four methods:
+The `Reconciler`, intake and the API ask one question: "may I decide now?" The elector interface (`scheduler/leader/elector.go`) stays narrow:
 
 ```go
 type LeaderElector interface {
     Acquire(ctx context.Context) error
     IsLeader() bool
     Resign(ctx context.Context) error
-    Watch(ctx context.Context) <-chan bool
+    Watch() <-chan bool
 }
 ```
 
-- **Acquire** — attempt to become leader (blocking or best-effort, depending on implementation).
-- **IsLeader** — a cheap, synchronous check consulted on every reconciler tick.
-- **Resign** — voluntarily give up leadership (clean shutdown).
-- **Watch** — a channel of leadership transitions, for callers that want to react to gain/loss rather than poll.
+- **Acquire** — runs the lease until the context ends: a follower tries to acquire every second, the leader renews.
+- **IsLeader** — a cheap, synchronous check consulted before every decision.
+- **Resign** — releases the lease on clean shutdown.
+- **Watch** — emits `true` when this replica starts deciding and `false` when it stops.
 
-Everything downstream of election — scheduling, placement, dead-node cleanup — is written against `IsLeader()` alone. That narrow surface is what lets Forge swap Redis, Raft, or a no-op single-node elector underneath without touching a single line of reconciliation logic.
+`DBElector` is the only implementation. The Redis lock, Raft and single-node electors are gone; a server configured with `LeaderElectionMode: "raft"` refuses to start (`agent/server.go`).
 
-```mermaid
-flowchart TB
-    subgraph Server Replicas
-        A[Replica A: elector.IsLeader = true]
-        B[Replica B: elector.IsLeader = false]
-        C[Replica C: elector.IsLeader = false]
-    end
-    A -->|runs reconcile loop| R[Reconciler: dead nodes, retries, cleanup]
-    B -.->|skips tick| X[no-op]
-    C -.->|skips tick| X
-```
+## The `leader` row
 
-## The three implementations
+The table holds exactly one row (`id SMALLINT CHECK (id = 1)`), seeded with `ON CONFLICT DO NOTHING`, so replicas starting together on an empty database create one row. Its columns are the lease `token`, the `holder` (the replica's name), the `api_address` other replicas forward to, and `expires_at`.
 
-| Implementation | Consensus mechanism | Discovery | Persistence | Use case |
-|---|---|---|---|---|
-| `RedisElector` | Distributed lock (SET NX + TTL) | Shared Redis instance | None (lock expires) | Redis-backed control plane, multi-replica |
-| `RaftElector` | HashiCorp Raft log consensus | memberlist gossip | In-memory (per-process) | No shared Redis; peer-to-peer server cluster |
-| `SingleNodeElector` | None | None | None | Embedded / single-process mode |
+| Step | SQL shape | Clock |
+|---|---|---|
+| Acquire | `UPDATE leader SET token = token + 1, holder = …, api_address = …, expires_at = now() + ttl WHERE id = 1 AND expires_at < now()` | The database's |
+| Renew | `UPDATE leader SET expires_at = now() + ttl WHERE token = :mine` | The database's |
+| Release | `UPDATE leader SET expires_at = now() WHERE token = :mine` | The database's |
 
-### RedisElector
+Every acquisition raises the token, so each term has its own. Expiry is judged on the database's clock only; no replica compares `expires_at` with its own.
 
-`RedisElector` implements leadership as a distributed lock on a single well-known key, `forge:control:leader`, using the classic `SET NX EX` pattern with a 5-second TTL.
+| Setting | Value |
+|---|---|
+| `DBLeaseTTL` | 15 s |
+| `DBRenewEvery` | 5 s |
+| `DBAcquireEvery` (followers) | 1 s |
 
-**Acquisition.** `Acquire` attempts `SET forge:control:leader <owner-id> NX EX 5`. If the key is absent, the caller wins the lock and becomes leader immediately. If another replica already holds it, `Acquire` doesn't busy-loop — it backs off and retries at `ttl/2` (2.5s), which bounds worst-case failover latency: a dead leader's lock expires after 5s, and a waiting replica should notice and acquire within another ~2.5s.
+**Stepping down before expiry.** A leader stops deciding when a renewal fails, or once `DBLeaseTTL − DBRenewEvery` (10 s) has passed since it sent its last successful renewal, measured by the larger of its monotonic and wall-clock deltas. So it has stopped before any other replica can acquire, even after a pause or a clock jump. A renewal that finds another token in the row drops the term and returns to acquisition.
 
-**Renewal.** Once leader, the elector must keep the lock alive without ever mistakenly extending someone else's lock (which would happen if this process's TTL expired and another replica raced in before its own renewal ran). That's why renewal isn't a blind `EXPIRE` — it's a compare-and-extend Lua script that checks the stored owner ID matches before bumping the TTL:
+**Release on shutdown.** `Resign` expires the lease guarded by its own token, so a deposed leader shutting down can't release its successor's lease, and a replacement takes over within a second.
 
-```lua
--- conceptual shape of the renewal script
-if redis.call("GET", KEYS[1]) == ARGV[1] then
-    return redis.call("EXPIRE", KEYS[1], ARGV[2])
-else
-    return 0
-end
-```
-
-The renewal loop fires at `ttl/3` (roughly every 1.7s against the 5s TTL) — comfortably inside the TTL window so a single missed tick (GC pause, network blip) doesn't cost leadership. If the compare-and-extend fails (lock expired and someone else grabbed it, or the key vanished), the elector immediately flips its local state via `setLeader(false)` rather than waiting for the next tick to discover the loss.
-
-!!! note "Renewal cadence vs. retry cadence"
-    Notice the asymmetry: the *leader* renews at `ttl/3` (fast, to tolerate jitter) while a *challenger* retries acquisition at `ttl/2` (slower, since it's polling for someone else's failure). This spacing is what keeps the 5s TTL from producing thrashing between replicas that are both narrowly missing the lock.
-
-### RaftElector
-
-`RaftElector` is for deployments with no shared Redis — a cluster of Forge server replicas that only know about each other via gossip. It combines two HashiCorp libraries:
-
-- **raft** for leader consensus and term tracking.
-- **memberlist** for gossip-based peer discovery, so replicas can find each other without a central registry.
-
-Since Forge only needs to know *who is leader*, not replicate any log-backed state machine, `RaftElector` runs raft against a dummy FSM — `Apply` is effectively a no-op. The log store and stable store are in-memory (no disk persistence), which is fine because the only durable facts about the cluster (placements, node capacity, agent status) already live in Redis/NATS, not in raft.
-
-**Bootstrap and membership.** A `RaftElector` node either joins an existing gossip cluster or self-bootstraps as the seed if no join peers are configured. As memberlist observes peers joining and leaving, the elector dynamically adds/removes raft voters to match — there's no static voter list to maintain by hand.
-
-**Bind flags.** Raft mode is enabled by CLI flag and wired to two independent listeners — one for the raft transport, one for gossip:
-
-```bash
-forge server \
-  --raft-bind 0.0.0.0:7000 \
-  --gossip-bind 0.0.0.0:7946 \
-  --gossip-join 10.0.1.11:7946,10.0.1.12:7946
-```
-
-- `--raft-bind` — address raft uses for its own RPC transport (AppendEntries, RequestVote).
-- `--gossip-bind` — address memberlist binds for gossip traffic.
-- `--gossip-join` — seed peers to contact on startup; omit it on the first node in a fresh cluster and it self-bootstraps.
-
-!!! warning "Restart wipes raft history, not cluster state"
-    Because the log/stable stores are in-memory, restarting every node in the raft cluster simultaneously loses all raft term/log history — a fresh election just happens. This is safe by design: raft here carries no durable cluster facts, only the leadership decision itself.
-
-### SingleNodeElector
-
-For embedded or single-process deployments there's no election to run — `SingleNodeElector` reports leadership immediately and unconditionally. `Acquire` succeeds trivially, `IsLeader` always returns true, and `Resign`/`Watch` are effectively inert. This is the right default whenever there's exactly one server process and no coordination is needed.
-
-## Selection order
-
-The server picks exactly one elector at startup, in this priority order:
-
-1. **Raft**, if `LeaderElectionMode == "raft"` — an explicit opt-in, since it requires `--raft-bind`/`--gossip-bind` to be meaningful.
-2. **Redis**, if a Redis client is configured — the common case for multi-replica deployments already using Redis as the control transport.
-3. **SingleNodeElector**, otherwise — the fallback for embedded/single-process mode.
+**SQLite (desktop).** One process owns the database, so acquisition is unconditional and a failed renewal is retried without stepping down.
 
 ```mermaid
-flowchart TD
-    Start[Server startup] --> Q1{LeaderElectionMode == raft?}
-    Q1 -->|yes| Raft[RaftElector]
-    Q1 -->|no| Q2{Redis client configured?}
-    Q2 -->|yes| Redis[RedisElector]
-    Q2 -->|no| Single[SingleNodeElector]
+sequenceDiagram
+    participant A as Replica A (leader)
+    participant DB as leader row
+    participant B as Replica B
+    A->>DB: renew WHERE token = 7 (every 5 s)
+    B->>DB: acquire WHERE expires_at < now() (every 1 s) → no row
+    Note over A: A dies
+    B->>DB: acquire → token 8
+    Note over B: new term: load placements, recover intake
 ```
 
-Raft takes precedence over Redis even if both are configured, since choosing raft is an explicit operator decision; Redis is the sensible default when a Redis client exists but raft wasn't requested.
+## The token fences every write
 
-## Split-brain prevention in the reconciler
+The timer only keeps replicas apart in time. What makes a deposed leader harmless is the token: every placement, reservation and tombstone write, and every generation minted or raised in `agent_generations`, runs in a transaction that begins with `SELECT token FROM leader WHERE token = :mine` (`FOR SHARE` on Postgres) and aborts with `ErrNotLeader` when no row comes back (`guild/store/leader.go`). On Postgres the share lock makes a new acquisition wait for a write in flight, so the new leader's load sees it. A refused write changes nothing in the in-memory cache, and the command or event it would have caused is not sent.
 
-Every reconciliation tick checks leadership before doing anything else. This is the single point where election outcomes actually change cluster behavior:
+## A new term
 
-```go
-case <-ticker.C:
-    if r.elector != nil && !r.elector.IsLeader() {
-        continue
-    }
-    r.reconcile(ctx)
-```
+When a replica acquires, `OnNewTerm` callbacks run before it decides anything (`agent/leader_term.go`):
 
-Non-leader replicas still run their ticker, they just skip the body every time — `IsLeader()` gates the whole five-phase pass (`reconcileDeadNodes`, `reconcileAccepted`, `reconcileStaleDispatches`, `reconcileStaleAcks`, `cleanupFailedPlacements`). This is what prevents two replicas from concurrently deregistering the same dead node, double re-enqueuing an orphaned agent, or racing on `MarkFailed`/`Remove` for the same placement.
+1. It loads the `placements` table into its `PlacementMap` and restarts every placement timer from now ([Scheduler internals](scheduler-placement/)).
+2. It loads launch-preparation reservations.
+3. It moves every other replica's in-flight intake requests back to the head of the queue.
+4. It starts the reconciler's term: it acts on a node's record only once that node has written one since the takeover, or once a node lease's TTL has passed.
 
-Because the check is per-tick rather than held for the process lifetime, a leadership handoff is cheap and safe: the moment `RedisElector`'s renewal fails (lock lost to a partition) or `RaftElector` loses its term, `IsLeader()` flips to false on the next tick and the (former) leader simply stops reconciling — no explicit handoff protocol needed, since the new leader's own tick will pick up the exact same in-memory bookkeeping (`NodeRegistry`, `PlacementMap`) it already had access to.
+Until those finish, `IsLeader` reports false to intake and the reconciler, so a new leader never judges an empty cache. On desktop's first term, the placements of an earlier run are deleted: the built-in node took its agents down with the server.
 
-!!! tip "Leadership loss is silent by design"
-    There's no "step down" event the reconciler reacts to — losing leadership just means the next `if !elector.IsLeader() { continue }` check returns early. Don't build additional coordination on top of election transitions; the existing gate is sufficient and is exactly what keeps the scheduler single-writer.
+## What only the leader does
+
+- **Reconciliation.** Every reconciler pass checks `IsLeader()` first ([Reconciler internals](reconciler-recovery/)). Every replica still reads the node records into its own node registry.
+- **Intake.** Only the leader consumes the control queue (`control/intake.go`).
+- **Placement-deciding API routes.** A follower forwards relaunch, retry, app upgrade runs and launch preparations to the leader's `api_address`, and answers `503` with `Retry-After` when there is no live leader (`api/leader_forwarding.go`).
 
 ## Related
 
-- [Scheduler internals](scheduler-placement/) for how the reconciler's five phases interact with the `NodeRegistry` and `PlacementMap`.
-- [Deployment topologies](../getting-started/quickstart/) for choosing between embedded, Redis-backed, and raft-clustered server modes.
+- [Scheduler internals](scheduler-placement/) for durable placements and the reconciler passes.
+- [Distributed control plane](../concepts/distributed-control-plane/) for how intake, nodes and the leader fit together.

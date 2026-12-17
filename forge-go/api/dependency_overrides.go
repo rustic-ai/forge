@@ -217,7 +217,11 @@ func (s *Server) handleSaveAgentOverride() http.HandlerFunc {
 				return
 			}
 		}
-		row := store.AgentOverride{OrgID: ownerOrg, AppID: appID, ClassName: entry.ClassName, Entry: store.RawJSON(raw), UpdatedBy: s.storeUserID(r, "")}
+		updatedBy, userOK := s.storeUserID(w, r, "")
+		if !userOK {
+			return
+		}
+		row := store.AgentOverride{OrgID: ownerOrg, AppID: appID, ClassName: entry.ClassName, Entry: store.RawJSON(raw), UpdatedBy: updatedBy}
 		if err := s.store.SaveAgentOverride(&row); err != nil {
 			ReplyError(w, http.StatusInternalServerError, "failed to save agent override")
 			return

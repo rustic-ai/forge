@@ -96,7 +96,7 @@ flowchart LR
 |---|---|
 | HTTP API | Node registration, heartbeats, health/readiness, plus `/rustic/*` compatibility and `/manager/*` internal routes. |
 | Message broker | Redis (default, embedded miniredis) or NATS, selected via `--backend`. Async, persistent queueing over Redis Lists. |
-| Scheduler + reconciler | Places agents by CPU/memory/GPU capacity; the reconciler runs every 15s, evicts dead nodes, and resubmits orphaned agents. |
+| Scheduler + reconciler | Places agents by CPU/memory/GPU capacity; the leader's reconciler compares each node's reported inventory with its durable placements, and places a lost node's agents again elsewhere. |
 | Process supervisors | Own OS-level agent lifecycle — spawn via `exec.CommandContext`, stop via POSIX signals, isolate via `docker` or `bwrap`. |
 | Observability | OpenTelemetry-first, with a desktop SQLite exporter or an external OTLP endpoint. |
 | License | Apache 2.0. |

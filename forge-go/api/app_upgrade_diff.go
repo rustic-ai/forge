@@ -23,6 +23,10 @@ type AppUpgradeInfo struct {
 	// wasn't approved for the installed one. Installing it needs the
 	// approval (approve_access).
 	AccessToApprove []string `json:"access_to_approve"`
+	// EffectsToAgree are the agents' effects of this version no agreement
+	// covers yet for the reviewer: updating agrees to them, as AccessBeyond
+	// shows access.
+	EffectsToAgree []AppAgentEffect `json:"effects_to_agree"`
 	AppVersionDiff
 }
 

@@ -31,7 +31,10 @@ type IntrospectedClass struct {
 	// under PluginKey(class): its JSON schema and its default depends_on.
 	PluginSchema    map[string]interface{} `json:"plugin_schema,omitempty"`
 	PluginDependsOn []string               `json:"plugin_depends_on,omitempty"`
-	Error           string                 `json:"error,omitempty"`
+	// Effects is the class's rustic_effects: what it does outside the chat
+	// window. Pack copies it to the registry entry.
+	Effects []registry.Effect `json:"effects,omitempty"`
+	Error   string            `json:"error,omitempty"`
 }
 
 // PluginKey is where a plugin class's reading is kept among classes read.
@@ -205,6 +208,7 @@ func (p *Package) WithIntrospection(read map[string]IntrospectedClass, sourceNee
 		if len(raw) > 0 {
 			catalog[entry.ClassName] = raw
 		}
+		problems = append(problems, entryEffects(entry, read)...)
 	}
 	problems = append(problems, sharedLaunchFieldProblems(p.Blueprint.Spec, entries, platform)...)
 	problems = append(problems, launchPropertyProblems(p.Blueprint.Spec, read)...)
@@ -217,6 +221,23 @@ func (p *Package) WithIntrospection(read map[string]IntrospectedClass, sourceNee
 	manifest := p.Manifest
 	manifest.AgentNeeds = agentNeeds
 	return p.withFiles(manifest, entries, catalog)
+}
+
+// entryEffects copies a class's rustic_effects to its entry, validated. An
+// entry that already lists effects must agree with its class's; a class that
+// declares none keeps the entry's (a docker or binary agent states its own).
+func entryEffects(entry *registry.AgentRegistryEntry, read map[string]IntrospectedClass) []string {
+	var problems []string
+	if result, ok := read[entry.ClassName]; ok && result.Effects != nil {
+		if len(entry.Effects) > 0 && !registry.SameEffects(entry.Effects, result.Effects) {
+			return []string{fmt.Sprintf("%s lists effects in %s that differ from its class's rustic_effects; remove them, pack writes them", entry.ClassName, RegistryFile)}
+		}
+		entry.Effects = append([]registry.Effect(nil), result.Effects...)
+	}
+	for _, problem := range registry.ValidateEffects(entry.Effects) {
+		problems = append(problems, fmt.Sprintf("%s: %s", entry.ClassName, problem))
+	}
+	return problems
 }
 
 // entryNeeds returns an entry's needs and catalog entry: read from its class
@@ -261,6 +282,9 @@ func (p *Package) withFiles(manifest Manifest, entries []registry.AgentRegistryE
 		}
 	}
 	extra[RegistryFile] = registryYAML
+	if err := raiseForgeFloor(&manifest, registryYAML, p.Blueprint.Spec); err != nil {
+		return nil, err
+	}
 	if len(catalog) > 0 {
 		agentsJSON, err := json.MarshalIndent(catalog, "", "  ")
 		if err != nil {

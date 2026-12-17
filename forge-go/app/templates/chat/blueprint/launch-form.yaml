@@ -1,12 +1,12 @@
 # The form shown when the app is launched. Fields with x-rustic-profile pick a
-# dependency profile (such as a model) and bind it to an agent.
+# dependency profile (such as a model) and bind it to an agent. Left empty, such
+# a field takes the organization's default, so it has no default of its own.
 type: object
 required: [assistant_llm, system_prompt]
 properties:
   assistant_llm:
     type: string
     title: Model
-    default: llm
     x-rustic-profile:
       selection: single
       required_type: rustic_ai.core.guild.agent_ext.depends.llm.llm.LLM

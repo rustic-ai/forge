@@ -3,33 +3,93 @@ package control
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/rustic-ai/forge/forge-go/agentlog"
 	"github.com/rustic-ai/forge/forge-go/helper/envvars"
 	"github.com/rustic-ai/forge/forge-go/launchevents"
+	"github.com/rustic-ai/forge/forge-go/nodestate"
 	"github.com/rustic-ai/forge/forge-go/protocol"
 	"github.com/rustic-ai/forge/forge-go/supervisor"
+	"github.com/rustic-ai/forge/forge-go/uvfailure"
 )
 
 // StatePreparing is the status of a launch whose dependencies or image are being prepared.
 const StatePreparing = "preparing"
 
+// staleEpoch is the infra event reason, and the answer, for a spawn or prepare command sent before
+// the node's fence or restart (agent-state-authority.md, "A spawn sent before a fence or restart
+// never starts").
+const staleEpoch = "stale_epoch"
+
 const (
-	// preparingLeaseTTL and preparingRenewEvery keep a "preparing" status alive while a
-	// launch prepares, without outliving a node that died preparing.
-	preparingLeaseTTL   = 60 * time.Second
-	preparingRenewEvery = 20 * time.Second
+	// preparingAfter is how long a launch prepares before it is listed as preparing; the node's
+	// status keeper then writes its "preparing" status from the inventory.
+	preparingAfter = 20 * time.Second
 	// preparingEventEvery throttles the preparing events that keep the guild manager's
 	// launch deadline alive.
 	preparingEventEvery = 60 * time.Second
-	// failedStatusTTL keeps a failed launch's status long enough for the scheduler to see it.
-	failedStatusTTL = 300 * time.Second
-	// startingStatusTTL covers the gap between a spawn's acknowledgement and its process start.
-	startingStatusTTL = 120 * time.Second
 )
+
+// launchStatus is a status of the spawn's launch, under this node, with its attempt and generation.
+func (h *ControlQueueHandler) launchStatus(req *protocol.SpawnRequest, state string) *supervisor.AgentStatusJSON {
+	return &supervisor.AgentStatusJSON{
+		State: state, NodeID: h.nodeID, Timestamp: time.Now(),
+		LaunchID: req.LaunchID, Attempt: req.Attempt, Generation: req.Generation,
+	}
+}
+
+// dropStaleSpawn answers a spawn a higher generation of the agent has overtaken, here or on
+// another node. Nothing is launched, and no launch event is published: the launch that holds the
+// agent is the current one, and it has not failed.
+func (h *ControlQueueHandler) dropStaleSpawn(ctx context.Context, req *protocol.SpawnRequest, currentLaunchID string, currentGeneration int64) {
+	slog.Info("handleSpawn: dropping a stale spawn", "agent_id", req.AgentSpec.ID, "launch_id", req.LaunchID,
+		"generation", req.Generation, "current_launch_id", currentLaunchID, "current_generation", currentGeneration)
+	_ = h.emitSpawnRejected(ctx, req, "spawn dropped: a newer generation of the agent holds it", map[string]any{
+		"reason":             "stale_generation",
+		"launch_id":          req.LaunchID,
+		"generation":         req.Generation,
+		"current_launch_id":  currentLaunchID,
+		"current_generation": currentGeneration,
+	})
+	if !shouldSuppressSpawnResponse(req) {
+		h.sendError(ctx, req.RequestID, fmt.Sprintf("stale spawn: generation %d of the agent was overtaken (current generation %d)",
+			req.Generation, currentGeneration))
+	}
+}
+
+// dropStaleEpochSpawn answers a spawn sent before the node's fence or restart, or taken while the
+// node doesn't hold its lease. It started nothing, so nothing is reported failed: the leader resends
+// it with the node's current stamp, or re-places it.
+func (h *ControlQueueHandler) dropStaleEpochSpawn(ctx context.Context, req *protocol.SpawnRequest) {
+	stamp := stampOf(ctx)
+	slog.Info("handleSpawn: dropping a spawn of a past epoch", "agent_id", req.AgentSpec.ID, "launch_id", req.LaunchID,
+		"generation", req.Generation, "node_incarnation", stamp.NodeIncarnation, "node_epoch", stamp.NodeEpoch)
+	_ = h.emitSpawnRejected(ctx, req, "spawn dropped: sent before the node's fence or restart", map[string]any{
+		"reason":           staleEpoch,
+		"launch_id":        req.LaunchID,
+		"generation":       req.Generation,
+		"node_incarnation": stamp.NodeIncarnation,
+		"node_epoch":       stamp.NodeEpoch,
+	})
+	if !shouldSuppressSpawnResponse(req) {
+		h.sendError(ctx, req.RequestID, staleEpoch)
+	}
+}
+
+// answerAlreadyRunning answers a spawn of the launch this node already runs or prepares.
+func (h *ControlQueueHandler) answerAlreadyRunning(ctx context.Context, req *protocol.SpawnRequest) {
+	if !shouldSuppressSpawnResponse(req) {
+		_ = h.responder.SendResponse(ctx, req.RequestID, &protocol.SpawnResponse{
+			RequestID: req.RequestID, Success: true, NodeID: h.nodeID,
+			Message: "agent launch already running",
+		})
+	}
+}
 
 // reportLaunchFailure ends a launch that failed in the handler: its status becomes failed with
 // core's reason, the guild gets a typed AgentLaunchEvent(failed), the legacy InfraEvent stays as
@@ -43,26 +103,31 @@ func (h *ControlQueueHandler) reportLaunchFailure(ctx context.Context, req *prot
 func (h *ControlQueueHandler) reportLaunchFailureNeeding(ctx context.Context, req *protocol.SpawnRequest, reason launchevents.Reason, cause error, needs []launchevents.CredentialNeed, infraMessage, legacyReason, responseError string) {
 	message := responseError
 	if cause != nil {
-		message = cause.Error()
+		message = failureMessage(cause)
 	}
-	terminal := failureIsTerminal(req, reason)
+	launchCause := supervisor.LaunchFailureCause(cause)
+	h.logFailure(req, reason, message, cause)
+	terminal := failureIsTerminal(req, reason, launchCause)
+	cut := launchevents.CutMessage(message)
+	fingerprint := launchevents.Fingerprint(reason, launchCause, message)
+	// Listed failed, with its reason and cause, until the node receives its stop, so the leader
+	// learns the failure from the inventory too.
+	h.markFailed(req, failedLaunch{
+		reason: string(reason), cause: launchCause, terminal: terminal, message: cut, fingerprint: fingerprint,
+	})
 	if h.statusStore != nil {
-		if err := h.statusStore.WriteStatus(ctx, req.GuildID, req.AgentSpec.ID, &supervisor.AgentStatusJSON{
-			State:     "failed",
-			NodeID:    h.nodeID,
-			Timestamp: time.Now(),
-			LaunchID:  req.LaunchID,
-			Attempt:   req.Attempt,
-			Reason:    string(reason),
-			Terminal:  terminal,
-			Message:   truncate(message, 500),
-
-			MissingCredentials: needs,
-		}, failedStatusTTL); err != nil {
+		status := h.launchStatus(req, "failed")
+		status.Reason = string(reason)
+		status.Terminal = terminal
+		status.Message = cut
+		status.Cause = string(launchCause)
+		status.Fingerprint = fingerprint
+		status.MissingCredentials = needs
+		if _, err := h.statusStore.PutStatusGuarded(ctx, req.GuildID, req.AgentSpec.ID, status, supervisor.StatusTTL); err != nil {
 			slog.Warn("handleSpawn: failed to write failed status", "agent_id", req.AgentSpec.ID, "error", err)
 		}
 	}
-	event := launchevents.Failed(req.GuildID, req.AgentSpec.ID, req.LaunchID, reason, message)
+	event := launchevents.FailedWith(req.GuildID, req.AgentSpec.ID, req.LaunchID, reason, launchCause, message)
 	event.Terminal = terminal
 	event.MissingCredentials = needs
 	h.publishLaunchEvent(ctx, event)
@@ -81,39 +146,70 @@ func (h *ControlQueueHandler) reportLaunchFailureNeeding(ctx context.Context, re
 	}
 }
 
+// logKeyOf names a spawn's launch in the node's book of lines.
+func logKeyOf(req *protocol.SpawnRequest) agentlog.Key {
+	return agentlog.Key{GuildID: req.GuildID, AgentID: req.AgentSpec.ID, LaunchID: req.LaunchID}
+}
+
+// logFailure writes a failure in the handler to the launch's lines, which then end: the message,
+// and for a failed install uv's whole output, since a failed install starts no process whose
+// output would say why. Each launch waiting on a preparation gets its outcome this way.
+func (h *ControlQueueHandler) logFailure(req *protocol.SpawnRequest, reason launchevents.Reason, message string, cause error) {
+	key := logKeyOf(req)
+	agentlog.Default.Append(key, agentlog.SourceForge, fmt.Sprintf("launch failed (%s): %s", reason, message))
+	var uvErr *uvfailure.Error
+	if errors.As(cause, &uvErr) && uvErr.Output != "" {
+		agentlog.Default.Append(key, agentlog.SourceForge, "uv's output:")
+		agentlog.Default.AppendText(key, agentlog.SourceForge, uvErr.Output)
+	}
+	agentlog.Default.End(key)
+}
+
 // failureIsTerminal reports whether a launch failure on this node ends the launch. A missing agent
 // class is this node's fact only when the scheduler placed the launch (an attempt is set): another
 // node may have the class, so the scheduler decides, and reports the launch terminal once no
 // untried node is left.
-func failureIsTerminal(req *protocol.SpawnRequest, reason launchevents.Reason) bool {
+func failureIsTerminal(req *protocol.SpawnRequest, reason launchevents.Reason, cause launchevents.Cause) bool {
 	if reason == launchevents.ReasonAgentClassNotFound && req.Attempt > 0 {
 		return false
 	}
-	return launchevents.IsTerminal(reason)
+	return launchevents.Verdict(reason, cause)
 }
 
-// handleAlreadyManaged answers a spawn of an agent this node already runs. The same launch is
-// an idempotent no-op; another launch is refused while the running one lives, and its status
-// is left to the running launch.
-//
-// restore is set when this spawn already wrote its own status before the supervisor refused it;
-// that status is then handed back to the running launch.
-func (h *ControlQueueHandler) handleAlreadyManaged(ctx context.Context, req *protocol.SpawnRequest, orgID string, existing *supervisor.AlreadyManagedError, restore *statusRestore) {
-	if restore != nil {
-		h.restoreStatus(ctx, req, restore.previous)
+// failureMessage is the message a failure is reported with: the line naming the problem when the
+// error carries one (a uv failure), else the error's text.
+func failureMessage(err error) string {
+	var uvErr *uvfailure.Error
+	if errors.As(err, &uvErr) && uvErr.FailureLine(uvfailure.StagePackages) != "" {
+		return uvErr.FailureLine(uvfailure.StagePackages)
 	}
-	if existing.LaunchID != "" && existing.LaunchID == req.LaunchID {
+	return err.Error()
+}
+
+// handleAlreadyManaged answers a spawn of an agent this node already runs. The same launch and
+// generation is answered with its state: its status is written, under this node's id, before the
+// answer, so a re-dispatch after the status lapsed is acknowledged at once (agent-state-authority.md,
+// "Already running" answers with the state). Another launch is refused while the running one
+// lives, and its status is left to the running launch.
+func (h *ControlQueueHandler) handleAlreadyManaged(ctx context.Context, req *protocol.SpawnRequest, orgID string, sup supervisor.AgentSupervisor, existing *supervisor.AlreadyManagedError) {
+	if existing.LaunchID != "" && existing.LaunchID == req.LaunchID && existing.Generation == req.Generation {
 		slog.Info("handleSpawn: launch already running locally", "agent_id", req.AgentSpec.ID, "launch_id", req.LaunchID)
-		if !shouldSuppressSpawnResponse(req) {
-			_ = h.responder.SendResponse(ctx, req.RequestID, &protocol.SpawnResponse{
-				RequestID: req.RequestID, Success: true, NodeID: h.nodeID,
-				Message: "agent launch already running",
-			})
-		}
+		h.writeAlreadyRunningStatus(ctx, req, sup)
+		h.answerAlreadyRunning(ctx, req)
 		return
 	}
 	slog.Warn("handleSpawn: agent already managed locally", "agent_id", req.AgentSpec.ID, "org", orgID,
 		"launch_id", req.LaunchID, "running_launch_id", existing.LaunchID)
+	if req.Generation > 0 {
+		// The leader adopts the running launch: the refusal is listed in the node's record until
+		// the node receives a stop of the refused launch, and is not reported as a failure
+		// (agent-state-authority.md, "Already running" answers with the state).
+		h.recordRefused(req, existing)
+		if !shouldSuppressSpawnResponse(req) {
+			h.sendError(ctx, req.RequestID, "agent runs under another launch: "+existing.Error())
+		}
+		return
+	}
 	message := existing.Error()
 	event := launchevents.Failed(req.GuildID, req.AgentSpec.ID, req.LaunchID, launchevents.ReasonSpawnRejected,
 		"another launch of this agent is running on this node")
@@ -132,50 +228,34 @@ func (h *ControlQueueHandler) handleAlreadyManaged(ctx context.Context, req *pro
 	}
 }
 
-// statusRestore carries the status an agent had before a refused spawn overwrote it.
-type statusRestore struct {
-	previous *supervisor.AgentStatusJSON
+// writeAlreadyRunningStatus writes the status of the launch this node runs, in the state its
+// supervisor reports, as the status keeper does on each renewal.
+func (h *ControlQueueHandler) writeAlreadyRunningStatus(ctx context.Context, req *protocol.SpawnRequest, sup supervisor.AgentSupervisor) {
+	if h.statusStore == nil || sup == nil {
+		return
+	}
+	state, err := sup.Status(ctx, req.GuildID, req.AgentSpec.ID)
+	if err != nil {
+		return
+	}
+	switch state {
+	case string(supervisor.StateRunning), string(supervisor.StateRestarting), string(supervisor.StateStarting):
+	default:
+		return
+	}
+	h.keepStatus(ctx, nodestate.RunningLaunch{
+		GuildID: req.GuildID, AgentID: req.AgentSpec.ID, LaunchID: req.LaunchID, Generation: req.Generation, State: state,
+	}, time.Now())
 }
 
-// restoreStatus undoes a refused spawn's status write. It only touches a status that is still
-// this spawn's: a status the running launch wrote since is newer and stays. The previous status
-// is written back, or the entry removed when there was none, for the running launch to rewrite.
-func (h *ControlQueueHandler) restoreStatus(ctx context.Context, req *protocol.SpawnRequest, previous *supervisor.AgentStatusJSON) {
-	if h.statusStore == nil {
-		return
-	}
-	current, err := h.statusStore.GetStatus(ctx, req.GuildID, req.AgentSpec.ID)
-	if err != nil || current == nil || current.LaunchID != req.LaunchID {
-		return
-	}
-	if previous == nil || previous.LaunchID == req.LaunchID {
-		if err := h.statusStore.DeleteStatus(ctx, req.GuildID, req.AgentSpec.ID); err != nil {
-			slog.Warn("handleSpawn: failed to clear refused launch status", "agent_id", req.AgentSpec.ID, "error", err)
-		}
-		return
-	}
-	ttl := startingStatusTTL
-	if previous.ExpiresAt != nil {
-		if remaining := time.Until(*previous.ExpiresAt); remaining > 0 {
-			ttl = remaining
-		}
-	}
-	restored := *previous
-	if err := h.statusStore.WriteStatus(ctx, req.GuildID, req.AgentSpec.ID, &restored, ttl); err != nil {
-		slog.Warn("handleSpawn: failed to restore running launch status", "agent_id", req.AgentSpec.ID, "error", err)
-	}
-}
-
-// clearOwnStatus removes the agent's status while it is still this launch's.
+// clearOwnStatus removes the agent's status while it is still this launch's and generation's.
 func (h *ControlQueueHandler) clearOwnStatus(ctx context.Context, req *protocol.SpawnRequest) {
 	if h.statusStore == nil {
 		return
 	}
-	current, err := h.statusStore.GetStatus(ctx, req.GuildID, req.AgentSpec.ID)
-	if err != nil || current == nil || current.LaunchID != req.LaunchID {
-		return
+	if _, err := h.statusStore.DeleteStatusGuarded(ctx, req.GuildID, req.AgentSpec.ID, req.LaunchID, req.Generation); err != nil {
+		slog.Warn("handleSpawn: failed to clear the launch's status", "agent_id", req.AgentSpec.ID, "launch_id", req.LaunchID, "error", err)
 	}
-	_ = h.statusStore.DeleteStatus(ctx, req.GuildID, req.AgentSpec.ID)
 }
 
 func (h *ControlQueueHandler) publishLaunchEvent(ctx context.Context, event launchevents.Event) {
@@ -188,79 +268,117 @@ func (h *ControlQueueHandler) publishLaunchEvent(ctx context.Context, event laun
 	}
 }
 
-// preparingLease renews a launch's "preparing" status and publishes throttled preparing
+// preparationWatch lists a slow preparation as preparing and publishes throttled preparing
 // events until the launch's process starts or the launch fails.
-type preparingLease struct {
+type preparationWatch struct {
 	once sync.Once
 	quit chan struct{}
 	done chan struct{}
+
+	mu      sync.Mutex
+	current string // the stage under way: launchevents.StagePackages or StageImage
+	stopped bool   // stop was called: no stage is published after it
+	publish func(string)
 }
 
-func (p *preparingLease) stop() {
+// enter publishes a preparing event as soon as a stage starts (launch-verdicts-and-agent-status.md,
+// "Stages"), and the watcher's later events carry it. Entering the stage under way does nothing.
+func (p *preparationWatch) enter(stage string) {
 	if p == nil {
 		return
 	}
+	p.mu.Lock()
+	if p.stopped || p.current == stage {
+		p.mu.Unlock()
+		return
+	}
+	p.current = stage
+	publish := p.publish
+	p.mu.Unlock()
+	if publish != nil {
+		publish(stage)
+	}
+}
+
+func (p *preparationWatch) stage() string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.current
+}
+
+func (p *preparationWatch) stop() {
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	p.stopped = true
+	p.mu.Unlock()
 	p.once.Do(func() {
 		close(p.quit)
 		<-p.done
 	})
 }
 
-func (h *ControlQueueHandler) startPreparing(ctx context.Context, req *protocol.SpawnRequest) *preparingLease {
-	renewEvery, leaseTTL, eventEvery := h.preparingTimings()
-	lease := &preparingLease{quit: make(chan struct{}), done: make(chan struct{})}
-	guildID, agentID, launchID, attempt := req.GuildID, req.AgentSpec.ID, req.LaunchID, req.Attempt
+func (h *ControlQueueHandler) watchPreparing(ctx context.Context, req *protocol.SpawnRequest) *preparationWatch {
+	after, eventEvery := h.preparingTimings()
+	watch := &preparationWatch{quit: make(chan struct{}), done: make(chan struct{})}
+	guildID, agentID, launchID := req.GuildID, req.AgentSpec.ID, req.LaunchID
 	started := time.Now()
+	preparingEvent := func(now time.Time, stage string) launchevents.Event {
+		event := launchevents.Progress(guildID, agentID, launchID, launchevents.PhasePreparing, preparingMessage(stage))
+		event.Detail["elapsed_seconds"] = int(now.Sub(started).Seconds())
+		if stage != "" {
+			s := stage
+			event.PreparingStage = &s
+		}
+		return event
+	}
+	watch.publish = func(stage string) { h.publishLaunchEvent(ctx, preparingEvent(time.Now(), stage)) }
 	go func() {
-		defer close(lease.done)
-		ticker := time.NewTicker(renewEvery)
+		defer close(watch.done)
+		ticker := time.NewTicker(after)
 		defer ticker.Stop()
 		var lastEvent time.Time
 		for {
 			select {
-			case <-lease.quit:
+			case <-watch.quit:
 				return
 			case <-ctx.Done():
 				return
 			case now := <-ticker.C:
-				// A preparation that outlasts one renewal is slow enough to report.
-				if h.statusStore != nil {
-					_ = h.statusStore.WriteStatus(ctx, guildID, agentID, &supervisor.AgentStatusJSON{
-						State: StatePreparing, NodeID: h.nodeID, Timestamp: now, LaunchID: launchID, Attempt: attempt,
-					}, leaseTTL)
-				}
+				// A preparation that outlasts one period is slow enough to report. It is listed
+				// as preparing, and the status keeper writes that status.
+				h.markPreparing(req)
 				if lastEvent.IsZero() || now.Sub(lastEvent) >= eventEvery {
 					lastEvent = now
-					event := launchevents.Progress(guildID, agentID, launchID, launchevents.PhasePreparing,
-						"preparing the agent's dependencies")
-					event.Detail["elapsed_seconds"] = int(now.Sub(started).Seconds())
-					h.publishLaunchEvent(ctx, event)
+					h.publishLaunchEvent(ctx, preparingEvent(now, watch.stage()))
 				}
 			}
 		}
 	}()
-	return lease
+	return watch
 }
 
-func (h *ControlQueueHandler) preparingTimings() (renewEvery, leaseTTL, eventEvery time.Duration) {
-	renewEvery, leaseTTL, eventEvery = preparingRenewEvery, preparingLeaseTTL, preparingEventEvery
-	if h.preparingRenewEvery > 0 {
-		renewEvery = h.preparingRenewEvery
+// preparingMessage is the message of a preparing event in a stage.
+func preparingMessage(stage string) string {
+	switch stage {
+	case launchevents.StagePackages:
+		return "installing the agent's packages"
+	case launchevents.StageImage:
+		return "downloading the agent's image"
 	}
-	if h.preparingLeaseTTL > 0 {
-		leaseTTL = h.preparingLeaseTTL
+	return "preparing the agent's dependencies"
+}
+
+func (h *ControlQueueHandler) preparingTimings() (after, eventEvery time.Duration) {
+	after, eventEvery = preparingAfter, preparingEventEvery
+	if h.preparingAfter > 0 {
+		after = h.preparingAfter
 	}
 	if h.preparingEventEvery > 0 {
 		eventEvery = h.preparingEventEvery
 	}
 	return
-}
-
-func truncate(s string, n int) string {
-	if len(s) <= n {
-		return s
-	}
-	return s[:n]
 }
 
 // asAlreadyManaged recognizes a supervisor's refusal of a launch of an agent it already runs,

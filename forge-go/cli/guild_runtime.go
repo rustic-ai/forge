@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/nats-io/nats.go"
 	"github.com/redis/go-redis/v9"
 	"github.com/rustic-ai/forge/forge-go/guild"
@@ -46,8 +47,9 @@ type RuntimeConfig struct {
 	SupervisorType     string // "process", "docker", or "bubblewrap"
 	PythonPath         string // Path to Python executable (optional, will auto-detect)
 	UVPython           string // Interpreter to pin uv/uvx to for agents (e.g. "3.13"); empty uses registry.DefaultUVPython
-	// OnBinding is told each dependency the run binds itself; nil to say nothing.
-	OnBinding func(RunBinding)
+	// OnProfiles is told the profiles the launch binds its agents' needs
+	// to; nil to say nothing.
+	OnProfiles func([]string)
 }
 
 // GuildRuntime manages an embedded forge runtime for running guilds
@@ -384,22 +386,10 @@ func (r *GuildRuntime) LoadGuild(specPath string) (*protocol.GuildSpec, error) {
 	return spec, nil
 }
 
-// LaunchGuild launches a guild from a spec. Needs nobody has bound are
-// bound for this run from the built-in implementations (see
-// PlanRunBindings), and what was chosen is reported through OnBinding.
+// LaunchGuild launches a guild from a spec. Its needs resolve as for any
+// launch (checkRunNeeds); the run binds none itself, and the profiles the
+// launch uses are reported through OnProfiles.
 func (r *GuildRuntime) LaunchGuild(spec *protocol.GuildSpec) (string, error) {
-	plan, err := r.bindNeedsForRun(spec, nil)
-	if err != nil {
-		return "", fmt.Errorf("failed to bind the guild's dependencies: %w", err)
-	}
-	for _, binding := range plan {
-		if r.config.OnBinding != nil {
-			r.config.OnBinding(binding)
-		}
-		slog.Info("bound a dependency for this run", "key", binding.Need.Key, "type", binding.Need.Type,
-			"implementation", binding.Implementation, "profile", binding.Profile)
-	}
-
 	// Create blueprint in catalog
 	blueprintResp, err := r.createBlueprint(spec)
 	if err != nil {
@@ -411,8 +401,22 @@ func (r *GuildRuntime) LaunchGuild(spec *protocol.GuildSpec) (string, error) {
 		return "", fmt.Errorf("blueprint response missing id")
 	}
 
+	// The preflight and the launch name one guild id, so the launch is the
+	// one checked.
+	guildID := uuid.NewString()
+	profiles, err := r.checkRunNeeds(blueprintID, guildID, spec.Name)
+	if err != nil {
+		return "", fmt.Errorf("the guild's dependencies: %w", err)
+	}
+	if len(profiles) > 0 {
+		if r.config.OnProfiles != nil {
+			r.config.OnProfiles(profiles)
+		}
+		slog.Info("the guild's dependencies resolve", "profiles", profiles)
+	}
+
 	// Launch guild from blueprint
-	guildID, err := r.launchFromBlueprint(blueprintID, spec.Name)
+	guildID, err = r.launchFromBlueprint(blueprintID, guildID, spec.Name)
 	if err != nil {
 		return "", fmt.Errorf("failed to launch guild: %w", err)
 	}
@@ -794,8 +798,9 @@ func (r *GuildRuntime) createBlueprint(spec *protocol.GuildSpec) (map[string]any
 	return result, nil
 }
 
-func (r *GuildRuntime) launchFromBlueprint(blueprintID, guildName string) (string, error) {
+func (r *GuildRuntime) launchFromBlueprint(blueprintID, guildID, guildName string) (string, error) {
 	launchReq := map[string]any{
+		"guild_id":   guildID,
 		"guild_name": guildName,
 		"user_id":    r.config.UserID,
 		"org_id":     r.config.OrgID,

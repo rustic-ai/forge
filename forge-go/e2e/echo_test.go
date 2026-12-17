@@ -133,7 +133,7 @@ func TestLevel1_EchoAgentIntegration(t *testing.T) {
 
 			// 4. Construct the environment variables for the Python agent runner.
 			secretProvider := secrets.NewEnvSecretProvider() // Use env provider for basic mock
-			launch, err := envvars.BuildAgentLaunch(ctx, "", &guildSpec, &agentSpec, entry.Requirements, secretProvider, "")
+			launch, err := envvars.BuildAgentLaunch(ctx, "", &guildSpec, &agentSpec, entry.Requirements, secretProvider, "", envvars.SignIns{})
 			require.NoError(t, err)
 
 			launch.Env = append(launch.Env, "PYTHONUNBUFFERED=1")

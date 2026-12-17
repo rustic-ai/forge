@@ -902,7 +902,7 @@ func exportDependencies(ctx context.Context, w *siteWriter, config *appstore.Con
 			}, appstore.CatalogDependencyVersion{
 				Version: pkg.Manifest.Version, URL: rel, SHA256: digest, Size: int64(len(data)),
 				ProvidedType: pkg.Manifest.ProvidedType, Capabilities: append([]string(nil), pkg.Implementation.Capabilities...),
-				SignedBy: catalogSigners(trust),
+				SignedBy: catalogSigners(trust), Engines: pkg.Manifest.Engines,
 			})
 			count++
 		}

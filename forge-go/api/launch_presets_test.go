@@ -227,14 +227,17 @@ func TestWithDefaultProfilesNamesEachDependencyFieldsDefault(t *testing.T) {
 		Bindings: []store.DependencyBinding{{OrgID: "org", Level: dependencies.LevelOrg, Key: "llm", Type: "t.LLM", ProfileID: "org-llm"}},
 	}
 
-	got := withDefaultProfiles(spec, catalog, "com.example.a")
+	got := withDefaultProfiles(spec, catalog, "com.example.a", nil, nil)
 	properties := got["configuration_schema"].(map[string]interface{})["properties"].(map[string]interface{})
 	annotation := func(field string) map[string]interface{} {
 		return properties[field].(map[string]interface{})[dependencyAnnotationKey].(map[string]interface{})
 	}
 	require.Equal(t, "org-llm", annotation("model")[defaultProfileKey])
+	require.Equal(t, map[string]interface{}{"level": "org", "match": "key"}, annotation("model")[defaultSourceKey])
+	require.Equal(t, []interface{}{"org-llm"}, annotation("model")[choiceOrderKey])
 	require.NotContains(t, annotation("search"), defaultProfileKey, "nothing binds search")
 
 	stored := spec["configuration_schema"].(map[string]interface{})["properties"].(map[string]interface{})
 	require.NotContains(t, stored["model"].(map[string]interface{})[dependencyAnnotationKey], defaultProfileKey, "the stored spec is not changed")
+
 }

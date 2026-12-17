@@ -45,6 +45,51 @@ func TestOneActiveUpgradePerGuild(t *testing.T) {
 	require.Len(t, history, 2)
 }
 
+// An update keeps its preparation's id, in a column the migration adds.
+func TestAppGuildUpgradePreparationID(t *testing.T) {
+	db := newUpgradeTestStore(t)
+	require.True(t, db.(*gormStore).db.Migrator().HasColumn(&AppGuildUpgrade{}, "PreparationID"))
+	require.NoError(t, db.CreateAppGuildUpgrade(&AppGuildUpgrade{ID: "u1", GuildID: "g1", Status: UpgradePreparing}))
+	require.NoError(t, db.SetAppGuildUpgradePreparation("u1", "prep_1"))
+	upgrade, err := db.GetAppGuildUpgrade("u1")
+	require.NoError(t, err)
+	require.Equal(t, "prep_1", upgrade.PreparationID)
+	require.Equal(t, UpgradePreparing, upgrade.Status, "only the id changes")
+	require.ErrorIs(t, db.SetAppGuildUpgradePreparation("nope", "prep_2"), ErrNotFound)
+}
+
+// A failed preparation's snapshot is written in the same guarded update as the change to failed:
+// an update no longer in a from status gets neither.
+func TestFailAppGuildUpgradePreparation(t *testing.T) {
+	db := newUpgradeTestStore(t)
+	require.True(t, db.(*gormStore).db.Migrator().HasColumn(&AppGuildUpgrade{}, "Preparation"))
+	require.NoError(t, db.CreateAppGuildUpgrade(&AppGuildUpgrade{ID: "u1", GuildID: "g1", Status: UpgradePreparing}))
+	require.NoError(t, db.CreateAppGuildUpgrade(&AppGuildUpgrade{ID: "u2", GuildID: "g2", Status: UpgradePreparing}))
+	snapshot := RawJSON(`{"id":"prep_1","status":"failed"}`)
+
+	require.NoError(t, db.SetAppGuildUpgradeStatus("u2", []string{UpgradePreparing}, UpgradeCancelled, "", ""))
+	require.ErrorIs(t, db.FailAppGuildUpgradePreparation("u2", []string{UpgradePreparing}, "x", snapshot), ErrConflict)
+	cancelled, err := db.GetAppGuildUpgrade("u2")
+	require.NoError(t, err)
+	require.Equal(t, UpgradeCancelled, cancelled.Status)
+	require.Contains(t, []string{"", "null"}, string(cancelled.Preparation), "a cancelled update saves nothing")
+
+	require.NoError(t, db.FailAppGuildUpgradePreparation("u1", []string{UpgradePreparing}, "it failed", snapshot))
+	failed, err := db.GetAppGuildUpgrade("u1")
+	require.NoError(t, err)
+	require.Equal(t, UpgradeFailed, failed.Status)
+	require.Equal(t, "it failed", failed.Problem)
+	require.NotNil(t, failed.FinishedAt)
+	require.JSONEq(t, string(snapshot), string(failed.Preparation))
+	_, err = db.GetActiveAppGuildUpgrade("g1")
+	require.ErrorIs(t, err, ErrNotFound, "failing frees the guild")
+
+	require.NoError(t, db.SetAppGuildUpgradeStatus("u1", nil, UpgradeFailed, "", "again"))
+	again, err := db.GetAppGuildUpgrade("u1")
+	require.NoError(t, err)
+	require.JSONEq(t, string(snapshot), string(again.Preparation), "a status change without a snapshot keeps it")
+}
+
 func TestClaimAppGuildUpgrade(t *testing.T) {
 	db := newUpgradeTestStore(t)
 	require.NoError(t, db.CreateAppGuildUpgrade(&AppGuildUpgrade{ID: "u1", GuildID: "g1", Status: UpgradeSwitching}))

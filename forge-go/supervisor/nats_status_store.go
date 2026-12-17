@@ -9,50 +9,82 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 )
 
 const agentStatusKVBucket = "agent-status"
 
+// agentStatusBucketTTL bounds how long any entry stays in the bucket; each status carries its own,
+// shorter, per-message TTL.
+const agentStatusBucketTTL = 300 * time.Second
+
+// agentStatusMarkerTTL is how long the bucket keeps the marker a status's expiry leaves.
+const agentStatusMarkerTTL = time.Minute
+
 // NATSAgentStatusStore implements AgentStatusStore using a NATS JetStream KV bucket.
-// A single bucket "agent-status" with TTL 300s (max needed) is used for all guilds/agents.
-// Per-entry lease expiry is stored in the value because legacy NATS KV only exposes
-// a bucket-wide TTL. Entries written by Forge 0.8.1 and earlier have no expiry in
-// the value; they stay live until the bucket TTL removes them.
+//
+// Expiry is the store's own: every write carries a JetStream per-message TTL (NATS server 2.11
+// or later, bucket with AllowMsgTTL), so a status is present exactly while it is live, whatever
+// the clocks of its writer and its readers say.
 type NATSAgentStatusStore struct {
-	js  nats.JetStreamContext
-	kv  nats.KeyValue
-	now func() time.Time
+	js     nats.JetStreamContext
+	jsAPI  jetstream.JetStream
+	status jetstream.KeyValue
 	// environments holds locked environment records (environment_records.go).
 	environments natsEnvironments
 }
 
 var _ AgentStatusStore = (*NATSAgentStatusStore)(nil)
 
-// NewNATSAgentStatusStore creates a NATSAgentStatusStore, ensuring the KV bucket exists.
+// NewNATSAgentStatusStore creates a NATSAgentStatusStore, creating the KV bucket or updating it
+// to allow per-message TTLs. It refuses a NATS server that can't.
 func NewNATSAgentStatusStore(nc *nats.Conn) (*NATSAgentStatusStore, error) {
 	js, err := nc.JetStream()
 	if err != nil {
 		return nil, fmt.Errorf("supervisor: failed to get JetStream context: %w", err)
 	}
-	const maxTTL = 300 * time.Second
-	kv, err := js.CreateKeyValue(&nats.KeyValueConfig{
-		Bucket: agentStatusKVBucket,
-		TTL:    maxTTL,
+	jsAPI, err := jetstream.New(nc)
+	if err != nil {
+		return nil, fmt.Errorf("supervisor: failed to get JetStream context: %w", err)
+	}
+	status, err := EnsureTTLBucket(jsAPI, nc.ConnectedServerVersion(), agentStatusKVBucket, agentStatusBucketTTL)
+	if err != nil {
+		return nil, err
+	}
+	return &NATSAgentStatusStore{js: js, jsAPI: jsAPI, status: status}, nil
+}
+
+// EnsureTTLBucket creates a KV bucket whose entries may carry per-message TTLs, or updates an
+// existing bucket to allow them.
+//
+// Every Forge bucket whose entries carry their own TTL goes through it: nodes and servers create or
+// update their buckets idempotently at start, so neither depends on the other having prepared them.
+func EnsureTTLBucket(js jetstream.JetStream, serverVersion, bucket string, maxAge time.Duration) (jetstream.KeyValue, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	kv, err := js.CreateOrUpdateKeyValue(ctx, jetstream.KeyValueConfig{
+		Bucket:         bucket,
+		TTL:            maxAge,
+		LimitMarkerTTL: agentStatusMarkerTTL,
 	})
 	if err != nil {
-		// Bucket may already exist — try to bind.
-		kv, err = js.KeyValue(agentStatusKVBucket)
-		if err != nil {
-			return nil, fmt.Errorf("supervisor: failed to ensure KV bucket %q: %w", agentStatusKVBucket, err)
+		if errors.Is(err, jetstream.ErrLimitMarkerTTLNotSupported) {
+			return nil, fmt.Errorf("supervisor: KV bucket %q needs per-message TTLs, which need NATS server 2.11 or later (server %s): %w",
+				bucket, serverVersion, err)
 		}
+		return nil, fmt.Errorf("supervisor: failed to create or update KV bucket %q with per-message TTLs (NATS server %s; 2.11 or later is required): %w",
+			bucket, serverVersion, err)
 	}
-	return &NATSAgentStatusStore{js: js, kv: kv, now: time.Now}, nil
+	return kv, nil
 }
 
 // statusKVKey builds the KV key for guildID+agentID, sanitizing each component.
 func statusKVKey(guildID, agentID string) string {
 	return kvSanitize(guildID) + "." + kvSanitize(agentID)
 }
+
+// KVSanitize is kvSanitize, for the other stores that key NATS KV entries by a name.
+func KVSanitize(name string) string { return kvSanitize(name) }
 
 // kvSanitize replaces any character not valid in a NATS KV key component with underscore.
 // NATS KV keys allow only alphanumeric, '-', '_', '.'.
@@ -65,84 +97,38 @@ func kvSanitize(name string) string {
 	}, name)
 }
 
-// WriteStatus serialises status to JSON and stores it in the KV bucket.
-func (s *NATSAgentStatusStore) WriteStatus(ctx context.Context, guildID, agentID string, status *AgentStatusJSON, ttl time.Duration) error {
+// PutStatusGuarded writes the status when StatusWriteAllowed lets it replace the stored one, as
+// a compare-and-swap on the revision it judged.
+func (s *NATSAgentStatusStore) PutStatusGuarded(ctx context.Context, guildID, agentID string, status *AgentStatusJSON, ttl time.Duration) (bool, error) {
 	if ttl <= 0 {
-		return fmt.Errorf("supervisor: agent status TTL must be positive")
+		return false, fmt.Errorf("supervisor: agent status TTL must be positive")
 	}
-	stored := *status
-	expiresAt := s.now().Add(ttl)
-	stored.ExpiresAt = &expiresAt
-	b, err := json.Marshal(&stored)
+	b, err := json.Marshal(status)
 	if err != nil {
-		return fmt.Errorf("supervisor: failed to marshal status: %w", err)
-	}
-	_, err = s.kv.Put(statusKVKey(guildID, agentID), b)
-	return err
-}
-
-// RefreshStatus renews the existing value without overwriting a concurrent state transition.
-func (s *NATSAgentStatusStore) RefreshStatus(ctx context.Context, guildID, agentID string, ttl time.Duration) error {
-	if ttl <= 0 {
-		return fmt.Errorf("supervisor: agent status TTL must be positive")
+		return false, fmt.Errorf("supervisor: failed to marshal status: %w", err)
 	}
 	key := statusKVKey(guildID, agentID)
-	entry, err := s.kv.Get(key)
-	if err == nats.ErrKeyNotFound {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	var status AgentStatusJSON
-	if err := json.Unmarshal(entry.Value(), &status); err != nil {
-		return fmt.Errorf("supervisor: failed to unmarshal status: %w", err)
-	}
-	if status.ExpiresAt != nil && !s.now().Before(*status.ExpiresAt) {
-		err := s.kv.Delete(key, nats.LastRevision(entry.Revision()))
-		if errors.Is(err, nats.ErrKeyRevisionMismatch) {
-			return nil
+	for {
+		stored, rev, err := s.read(ctx, key)
+		if err != nil {
+			return false, err
 		}
-		return err
+		if !StatusWriteAllowed(stored, status) {
+			return false, nil
+		}
+		err = s.writeAt(ctx, key, b, rev, ttl)
+		if isRevisionMismatch(err) {
+			continue
+		}
+		return err == nil, err
 	}
-	expiresAt := s.now().Add(ttl)
-	status.ExpiresAt = &expiresAt
-	b, err := json.Marshal(&status)
-	if err != nil {
-		return fmt.Errorf("supervisor: failed to marshal status: %w", err)
-	}
-	_, err = s.kv.Update(key, b, entry.Revision())
-	if errors.Is(err, nats.ErrKeyRevisionMismatch) {
-		return nil
-	}
-	return err
 }
 
-// GetStatus returns the parsed AgentStatusJSON for an agent, or (nil, nil) if not found.
+// GetStatus returns the stored status for an agent, or (nil, nil) when there is none. A stored
+// status is live: the store removes it when its TTL passes.
 func (s *NATSAgentStatusStore) GetStatus(ctx context.Context, guildID, agentID string) (*AgentStatusJSON, error) {
-	key := statusKVKey(guildID, agentID)
-	entry, err := s.kv.Get(key)
-	if err == nats.ErrKeyNotFound {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	var status AgentStatusJSON
-	if err := json.Unmarshal(entry.Value(), &status); err != nil {
-		return nil, fmt.Errorf("supervisor: failed to unmarshal status: %w", err)
-	}
-	if status.ExpiresAt != nil && !s.now().Before(*status.ExpiresAt) {
-		err := s.kv.Delete(key, nats.LastRevision(entry.Revision()))
-		if errors.Is(err, nats.ErrKeyRevisionMismatch) {
-			return s.GetStatus(ctx, guildID, agentID)
-		}
-		if err != nil && !errors.Is(err, nats.ErrKeyNotFound) {
-			return nil, err
-		}
-		return nil, nil
-	}
-	return &status, nil
+	stored, _, err := s.read(ctx, statusKVKey(guildID, agentID))
+	return stored, err
 }
 
 // Clear removes every status entry and returns how many it removed.
@@ -151,17 +137,18 @@ func (s *NATSAgentStatusStore) GetStatus(ctx context.Context, guildID, agentID s
 // previous run describe processes that ended with that run, and would
 // otherwise read as live until their lease expires.
 func (s *NATSAgentStatusStore) Clear(ctx context.Context) (int, error) {
-	keys, err := s.kv.Keys(nats.Context(ctx))
-	if errors.Is(err, nats.ErrNoKeysFound) {
-		return 0, nil
-	}
+	lister, err := s.status.ListKeys(ctx)
 	if err != nil {
 		return 0, fmt.Errorf("supervisor: failed to list agent statuses: %w", err)
 	}
+	var keys []string
+	for key := range lister.Keys() {
+		keys = append(keys, key)
+	}
 	removed := 0
 	for _, key := range keys {
-		err := s.kv.Delete(key)
-		if errors.Is(err, nats.ErrKeyNotFound) {
+		err := s.status.Delete(ctx, key)
+		if isAbsent(err) {
 			continue
 		}
 		if err != nil {
@@ -172,11 +159,75 @@ func (s *NATSAgentStatusStore) Clear(ctx context.Context) (int, error) {
 	return removed, nil
 }
 
-// DeleteStatus removes the status entry for an agent.
-func (s *NATSAgentStatusStore) DeleteStatus(ctx context.Context, guildID, agentID string) error {
-	err := s.kv.Delete(statusKVKey(guildID, agentID))
-	if err == nats.ErrKeyNotFound {
-		return nil
+// DeleteStatusGuarded removes the status only when it belongs to that launch and generation, as
+// a compare-and-swap on the revision it judged.
+func (s *NATSAgentStatusStore) DeleteStatusGuarded(ctx context.Context, guildID, agentID, launchID string, generation int64) (bool, error) {
+	key := statusKVKey(guildID, agentID)
+	for {
+		stored, rev, err := s.read(ctx, key)
+		if err != nil {
+			return false, err
+		}
+		if !StatusOfLaunch(stored, launchID, generation) {
+			return false, nil
+		}
+		err = s.status.Delete(ctx, key, jetstream.LastRevision(rev))
+		if isRevisionMismatch(err) {
+			continue
+		}
+		if isAbsent(err) {
+			return false, nil
+		}
+		return err == nil, err
 	}
+}
+
+// read returns the stored status and the revision to compare-and-swap on; a missing, deleted or
+// expired key is (nil, its last revision or 0).
+func (s *NATSAgentStatusStore) read(ctx context.Context, key string) (*AgentStatusJSON, uint64, error) {
+	entry, err := s.status.Get(ctx, key)
+	if isAbsent(err) {
+		return nil, 0, nil
+	}
+	if err != nil {
+		return nil, 0, err
+	}
+	var status AgentStatusJSON
+	if err := json.Unmarshal(entry.Value(), &status); err != nil {
+		return nil, 0, fmt.Errorf("supervisor: failed to unmarshal status: %w", err)
+	}
+	return &status, entry.Revision(), nil
+}
+
+// writeAt writes value with the store's own expiry: a first write (rev 0) creates the key, any
+// other write requires the key to be at rev still. KV Update takes no TTL, so an update is a
+// publish to the key's subject with the expected last sequence and the TTL.
+func (s *NATSAgentStatusStore) writeAt(ctx context.Context, key string, value []byte, rev uint64, ttl time.Duration) error {
+	ttl = WholeSeconds(ttl)
+	if rev == 0 {
+		_, err := s.status.Create(ctx, key, value, jetstream.KeyTTL(ttl))
+		return err
+	}
+	_, err := s.jsAPI.Publish(ctx, "$KV."+agentStatusKVBucket+"."+key, value,
+		jetstream.WithExpectLastSequencePerSubject(rev), jetstream.WithMsgTTL(ttl))
 	return err
+}
+
+func isAbsent(err error) bool {
+	return errors.Is(err, jetstream.ErrKeyNotFound) || errors.Is(err, jetstream.ErrKeyDeleted)
+}
+
+// isRevisionMismatch reports a compare-and-swap that lost: the key moved since it was read.
+func isRevisionMismatch(err error) bool {
+	if errors.Is(err, jetstream.ErrKeyExists) || errors.Is(err, jetstream.ErrKeyRevisionMismatch) {
+		return true
+	}
+	var apiErr *jetstream.APIError
+	return errors.As(err, &apiErr) && (apiErr.ErrorCode == jetstream.JSErrCodeStreamWrongLastSequence ||
+		apiErr.ErrorCode == jetstream.JSErrCodeStreamWrongLastSequenceConstant)
+}
+
+// WholeSeconds rounds a TTL up to whole seconds, the unit of JetStream's per-message TTLs.
+func WholeSeconds(ttl time.Duration) time.Duration {
+	return ((ttl + time.Second - 1) / time.Second) * time.Second
 }

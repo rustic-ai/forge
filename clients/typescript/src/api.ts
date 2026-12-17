@@ -2,7 +2,7 @@
 /* eslint-disable */
 /**
  * Rustic AI API
- * Dependency administration (the dependencies tag) is scoped to one organization: the one a front end vouches for in X-Forge-Effective-Org, and a request naming another is refused with 403. Outside local identity mode (FORGE_IDENTITY_MODE other than local), a request without the X-Forge-Effective-Org header a front end sets is refused with 403; in local identity mode, as Studio runs Forge, such a request is trusted with the organization it names. A host administrator, who may set global agent overrides and app overrides beyond an organization\'s approved access, exists only in local identity mode: a request without effective identity headers, or one for the local user and organization.
+ * Dependency administration (the dependencies tag) is scoped to one organization: the one a front end vouches for in X-Forge-Effective-Org, and a request naming another is refused with 403. Outside local identity mode (FORGE_IDENTITY_MODE other than local), a request without the X-Forge-Effective-Org header a front end sets is refused with 403; in local identity mode, as Studio runs Forge, every request is the local organization\'s, whatever headers it carries, and a request naming another organization is refused with 403. A host administrator, who may set global agent overrides and app overrides beyond an organization\'s approved access, exists only in local identity mode: a request without effective identity headers, or one for the local user and organization. Every route takes the caller the same way: in local identity mode the local user and organization, whatever headers a request carries; otherwise the user and organization the front end vouches for in X-Forge-Effective-User and X-Forge-Effective-Org, and a request without them is refused with 403. A body or query may name only the caller; naming another user or organization is refused with 403. Every guild-scoped route (/api/guilds/{guild_id}/..., the guild\'s members, sockets, files, history, logs, SBOM, app and updates, spans, boards) answers 404 to anyone but the guild\'s creator and its members (/catalog/guilds/{guild_id}/users), and acting on a guild (relaunch, retry, stop, remove an agent, update the chat, add or remove members) is the creator\'s alone: a member gets 403. The creator is never removed (409).
  *
  * The version of the OpenAPI document: 0.0.9
  * 
@@ -144,6 +144,47 @@ export const AgentLaunchFailureLifecycleEnum = {
 
 export type AgentLaunchFailureLifecycleEnum = typeof AgentLaunchFailureLifecycleEnum[keyof typeof AgentLaunchFailureLifecycleEnum];
 
+/**
+ * One line of an agent\'s log: its output, or the node\'s own line about its launch.
+ */
+export interface AgentLogLine {
+    'at': string;
+    /**
+     * agent_stdout, agent_stderr, or forge for the node\'s own line
+     */
+    'source': string;
+    'text': string;
+    /**
+     * The node that ran the attempt the line is from
+     */
+    'node_id'?: string;
+}
+/**
+ * An agent\'s recent lines, oldest first, read from the shared log store the nodes that ran its launch write, scrubbed of secrets on the node.
+ */
+export interface AgentLogResponse {
+    'launch_id'?: string;
+    'lines': Array<AgentLogLine>;
+    /**
+     * Older lines not returned, of the newest segments read; older segments aren\'t counted
+     */
+    'dropped'?: number;
+    /**
+     * Why there are no lines, when there are none: no_launch, the agent has no launch in the log store; not_retained, the launch is past the store\'s 7-day retention; not_supported, the node running the launch writes no log store; store_mismatch, it writes another store than this server reads. node_gone is no longer sent.
+     */
+    'reason'?: AgentLogResponseReasonEnum;
+}
+
+export const AgentLogResponseReasonEnum = {
+    NoLaunch: 'no_launch',
+    NodeGone: 'node_gone',
+    NotRetained: 'not_retained',
+    NotSupported: 'not_supported',
+    StoreMismatch: 'store_mismatch',
+} as const;
+
+export type AgentLogResponseReasonEnum = typeof AgentLogResponseReasonEnum[keyof typeof AgentLogResponseReasonEnum];
+
 export interface AgentNameWithIcon {
     'agent_name': string;
     'icon': string;
@@ -224,6 +265,41 @@ export interface AppAgentChanges {
     'removed': Array<string>;
     'changed': Array<AppAgentChange>;
 }
+/**
+ * One effect of an app\'s agents, as the install and update review shows it.
+ */
+export interface AppAgentEffect {
+    'id': string;
+    'summary': string;
+    'where'?: AppAgentEffectWhereEnum;
+    'when'?: { [key: string]: any; };
+    'declaration_sha256': string;
+    'source_kind': AppAgentEffectSourceKindEnum;
+    'source_id': string;
+    'class_name': string;
+    'agent_names': Array<string>;
+    /**
+     * An agreement covers the reviewer already.
+     */
+    'agreed': boolean;
+    /**
+     * A desktop-only effect on hosted Forge: no agreement allows it.
+     */
+    'unavailable'?: boolean;
+}
+
+export const AppAgentEffectWhereEnum = {
+    Desktop: 'desktop',
+    Hosted: 'hosted',
+} as const;
+
+export type AppAgentEffectWhereEnum = typeof AppAgentEffectWhereEnum[keyof typeof AppAgentEffectWhereEnum];
+export const AppAgentEffectSourceKindEnum = {
+    Agent: 'agent',
+} as const;
+
+export type AppAgentEffectSourceKindEnum = typeof AppAgentEffectSourceKindEnum[keyof typeof AppAgentEffectSourceKindEnum];
+
 export interface AppAgentInfo {
     'class_name': string;
     'source': AppAgentInfoSourceEnum;
@@ -292,6 +368,14 @@ export interface AppGuildUpgrade {
     'apply': AppGuildUpgradeApplyEnum;
     'step'?: string;
     'problem'?: string;
+    /**
+     * The update\'s preparation run, once it has started: poll GET /catalog/launch-preparations/{preparation_id} for its units and failures
+     */
+    'preparation_id'?: string;
+    /**
+     * The final snapshot of the update\'s preparation run, kept on the update when the run failed with units: its status, error and failed units, with node ids as stored. Absent for every other update, including a cancelled one and one that failed before or without a run\'s units. The chat\'s last_upgrade and the list of updates send it without the units\' lines; GET /api/guilds/{guild_id}/upgrades/{upgrade_id} sends the lines too. It lasts as long as the update.
+     */
+    'preparation'?: LaunchPreparationResponse;
     'created_by': string;
     'created_at': string;
     'updated_at': string;
@@ -341,6 +425,14 @@ export interface AppInspectResponse {
     'software'?: AppSoftwareSummary;
     'vulnerabilities'?: AppVulnerabilities;
     'upgrade'?: AppUpgradeInfo;
+    /**
+     * What the app\'s agents do outside the chat window on this server, each marked agreed when an agreement covers the reviewer. Installing records the rest.
+     */
+    'effects'?: Array<AppAgentEffect>;
+    /**
+     * The scope installing records the agreements in: org for an organization admin, user for anyone else.
+     */
+    'effect_agreement_scope'?: AppInspectResponseEffectAgreementScopeEnum;
 }
 
 export const AppInspectResponseTrustModeEnum = {
@@ -350,6 +442,12 @@ export const AppInspectResponseTrustModeEnum = {
 } as const;
 
 export type AppInspectResponseTrustModeEnum = typeof AppInspectResponseTrustModeEnum[keyof typeof AppInspectResponseTrustModeEnum];
+export const AppInspectResponseEffectAgreementScopeEnum = {
+    Org: 'org',
+    User: 'user',
+} as const;
+
+export type AppInspectResponseEffectAgreementScopeEnum = typeof AppInspectResponseEffectAgreementScopeEnum[keyof typeof AppInspectResponseEffectAgreementScopeEnum];
 
 /**
  * Why an install was refused with 409: the version is already installed (blueprint_id), or it asks for agent access that wasn\'t approved for the installed version (access_to_approve; install again with approve_access).
@@ -453,6 +551,11 @@ export interface AppNeed {
     'shared': boolean;
     'agent_names': Array<string>;
 }
+export interface AppNeedsResolution {
+    'app_id': string;
+    'version': string;
+    'needs': Array<NeedResolution>;
+}
 export interface AppPackageChange {
     'name': string;
     'from': string;
@@ -461,6 +564,13 @@ export interface AppPackageChange {
 export interface AppPackageVersion {
     'name': string;
     'version': string;
+}
+/**
+ * Who an install run prepares for, as the install endpoints\' user_id and organization_id. Both may name only the caller (403 otherwise): in local identity mode the local user and organization, else the user and organization the front end vouches for (X-Forge-Effective-User, X-Forge-Effective-Org). Omitted, they are the caller\'s.
+ */
+export interface AppPreparationRequest {
+    'user_id'?: string;
+    'organization_id'?: string;
 }
 export interface AppSignatureCheck {
     'file': string;
@@ -742,6 +852,10 @@ export interface AppUpgradeInfo {
      * The agent access this version asks for that wasn\'t approved for the installed version. Installing it needs approve_access.
      */
     'access_to_approve': Array<string>;
+    /**
+     * The agents\' effects of this version no agreement covers yet for the reviewer. Updating agrees to them.
+     */
+    'effects_to_agree'?: Array<AppAgentEffect>;
 }
 /**
  * Known advisories for the SBOM\'s Python packages, from OSV. Informational only.
@@ -830,6 +944,14 @@ export interface BasicGuildInfo {
      * Whether the guild\'s manager is up or starting. A guild whose status is running but that is not live (after a restart of Forge) starts again when it is relaunched, as opening its chat does. Null when Forge cannot tell.
      */
     'is_live'?: boolean | null;
+    /**
+     * The guild was launched as a service.
+     */
+    'service'?: boolean;
+    /**
+     * The id of the app the guild was launched from, if any.
+     */
+    'app_id'?: string | null;
 }
 export interface BlueprintAgentsIconReqRes {
     'agent_icons': Array<AgentNameWithIcon>;
@@ -862,6 +984,10 @@ export interface BlueprintCreate {
 
 
 export interface BlueprintDetailsResponse {
+    /**
+     * The blueprint can be launched as a service: it has a gateway that takes requests from other guilds.
+     */
+    'can_serve'?: boolean;
     'author_id': string;
     'category_id': string | null;
     'category_name': string | null;
@@ -891,6 +1017,10 @@ export interface BlueprintDetailsResponse {
     'tags': Array<string>;
     'updated_at': string;
     'version': string;
+    /**
+     * The installed app the blueprint came from.
+     */
+    'app_id'?: string;
 }
 
 
@@ -1001,6 +1131,29 @@ export interface CreateBoardRequest {
     'is_private'?: boolean | null;
     'name': string;
 }
+export interface CreateGuild422Response {
+    /**
+     * Names each effect and its source.
+     */
+    'detail': string;
+    'reason': CreateGuild422ResponseReasonEnum;
+    'requirements': Array<LaunchRequirement>;
+}
+
+export const CreateGuild422ResponseReasonEnum = {
+    EffectNotAgreed: 'effect_not_agreed',
+    EffectUnavailableHere: 'effect_unavailable_here',
+    UnknownResolver: 'unknown_resolver',
+    EffectCheckFailed: 'effect_check_failed',
+} as const;
+
+export type CreateGuild422ResponseReasonEnum = typeof CreateGuild422ResponseReasonEnum[keyof typeof CreateGuild422ResponseReasonEnum];
+
+/**
+ * @type CreateLaunchPreparation503Response
+ */
+export type CreateLaunchPreparation503Response = LaunchPreparationResponse | { [key: string]: any; };
+
 export interface CreateSecretRequest {
     'name': string;
     /**
@@ -1031,7 +1184,17 @@ export const CredentialNeedKindEnum = {
 
 export type CredentialNeedKindEnum = typeof CredentialNeedKindEnum[keyof typeof CredentialNeedKindEnum];
 
+export interface CredentialSlot {
+    'env': string;
+    'label': string;
+}
 export interface CustomResourcesValue {
+}
+export interface DeleteDependencyProfileResponse {
+    /**
+     * How many people\'s own defaults named the profile and were removed with it.
+     */
+    'personal_defaults_removed': number;
 }
 export interface DependencyAvailability {
     'status': DependencyAvailabilityStatusEnum;
@@ -1050,6 +1213,14 @@ export type DependencyAvailabilityStatusEnum = typeof DependencyAvailabilityStat
 export interface DependencyBinding {
     'level': DependencyBindingLevelEnum;
     'app_id'?: string;
+    'match'?: DependencyBindingMatchEnum;
+    /**
+     * The app\'s agent an agent default is for, by its blueprint id.
+     */
+    'agent_id'?: string;
+    /**
+     * The need key; empty for a type default.
+     */
     'key': string;
     'provided_type'?: string;
     'profile_id': string;
@@ -1062,11 +1233,29 @@ export const DependencyBindingLevelEnum = {
 } as const;
 
 export type DependencyBindingLevelEnum = typeof DependencyBindingLevelEnum[keyof typeof DependencyBindingLevelEnum];
+export const DependencyBindingMatchEnum = {
+    Key: 'key',
+    Type: 'type',
+    Agent: 'agent',
+} as const;
+
+export type DependencyBindingMatchEnum = typeof DependencyBindingMatchEnum[keyof typeof DependencyBindingMatchEnum];
 
 export interface DependencyBindingRequest {
     'level': DependencyBindingRequestLevelEnum;
     'app_id'?: string;
-    'key': string;
+    /**
+     * key (the default): a key default, for needs of this key. type: a type default, naming no key, for every need of provided_type. agent: an agent default, for one agent\'s need of an app, naming agent_id, key and provided_type (level app).
+     */
+    'match'?: DependencyBindingRequestMatchEnum;
+    /**
+     * The app\'s agent an agent default is for, by its blueprint id.
+     */
+    'agent_id'?: string;
+    /**
+     * The need key; empty for a type default.
+     */
+    'key'?: string;
     'provided_type'?: string;
     'profile_id': string;
 }
@@ -1077,7 +1266,60 @@ export const DependencyBindingRequestLevelEnum = {
 } as const;
 
 export type DependencyBindingRequestLevelEnum = typeof DependencyBindingRequestLevelEnum[keyof typeof DependencyBindingRequestLevelEnum];
+export const DependencyBindingRequestMatchEnum = {
+    Key: 'key',
+    Type: 'type',
+    Agent: 'agent',
+} as const;
 
+export type DependencyBindingRequestMatchEnum = typeof DependencyBindingRequestMatchEnum[keyof typeof DependencyBindingRequestMatchEnum];
+
+export interface DependencyChoice {
+    'kind': DependencyChoiceKindEnum;
+    'profile_id'?: string;
+    'implementation_id': string;
+    /**
+     * The implementation version a preset or implementation is set up at: the newest stored.
+     */
+    'version'?: string;
+    /**
+     * The preset\'s profile id.
+     */
+    'preset'?: string;
+    'display_name': string;
+    'preferred'?: boolean;
+    /**
+     * A profile whose credentials are all configured.
+     */
+    'ready'?: boolean;
+}
+
+export const DependencyChoiceKindEnum = {
+    Profile: 'profile',
+    Preset: 'preset',
+    Implementation: 'implementation',
+} as const;
+
+export type DependencyChoiceKindEnum = typeof DependencyChoiceKindEnum[keyof typeof DependencyChoiceKindEnum];
+
+export interface DependencyDefaults {
+    /**
+     * The system defaults, by type.
+     */
+    'system': Array<SystemDependencyDefault>;
+    /**
+     * Needs of the organization\'s installed apps that nothing binds, each with its app, agents and reasons.
+     */
+    'unbound': Array<string>;
+    /**
+     * Each installed app version\'s needs, its resolvers\' included, with what each resolves to when a launch chooses nothing.
+     */
+    'apps': Array<AppNeedsResolution>;
+    /**
+     * Agent defaults no installed app version uses, each with why.
+     */
+    'unused_agent_defaults': Array<UnusedAgentDefault>;
+}
 export interface DependencyFitConflict {
     'app_id': string;
     'version': string;
@@ -1095,6 +1337,14 @@ export interface DependencyFitFailure {
     'conflicts'?: Array<DependencyFitConflict>;
 }
 export interface DependencyImplementation {
+    /**
+     * The variables the resolver reads a credential from. A profile\'s own keys and sign-ins may use only these; an implementation that declares none offers none.
+     */
+    'credential_slots'?: Array<CredentialSlot>;
+    /**
+     * The objects the resolver makes keep their storage by dependency key: a type or system default serves one key of an agent.
+     */
+    'per_key'?: boolean;
     'id': string;
     'version': string;
     'display_name': string;
@@ -1127,7 +1377,44 @@ export interface DependencyImplementation {
      */
     'publisher'?: string;
     'added_at': string;
+    /**
+     * The implementation\'s effects as the launch evaluator reads them: its id\'s newest stored version\'s declaration, those whose where is this Forge\'s deployment (desktop or hosted) or absent, so every version of an id lists the same. Empty when it declares none here.
+     */
+    'effects': Array<DependencyImplementationEffect>;
 }
+/**
+ * One effect a dependency implementation declares for this deployment, with the hash an agreement to it names.
+ */
+export interface DependencyImplementationEffect {
+    /**
+     * The effect\'s kind: opens-window or browser-profile.
+     */
+    'id': string;
+    /**
+     * The declaration\'s text.
+     */
+    'summary': string;
+    /**
+     * Where the declaration applies; absent for both.
+     */
+    'where'?: DependencyImplementationEffectWhereEnum;
+    /**
+     * The property values that switch the effect on; absent for always.
+     */
+    'when'?: { [key: string]: any; };
+    /**
+     * The SHA-256 of the declaration\'s id, where and summary: what an agreement covers (an effect agreement\'s declaration_sha256).
+     */
+    'declaration_sha256': string;
+}
+
+export const DependencyImplementationEffectWhereEnum = {
+    Desktop: 'desktop',
+    Hosted: 'hosted',
+} as const;
+
+export type DependencyImplementationEffectWhereEnum = typeof DependencyImplementationEffectWhereEnum[keyof typeof DependencyImplementationEffectWhereEnum];
+
 export interface DependencyPreset {
     /**
      * The profile id a preset creates; defaults to the implementation id.
@@ -1153,6 +1440,7 @@ export interface DependencyProfile {
     'aliases': Array<string>;
     'properties': { [key: string]: any; };
     'requirements': { [key: string]: any; };
+    'own_requirements'?: { [key: string]: any; };
     /**
      * Why the profile can\'t be used, when it can\'t.
      */
@@ -1182,6 +1470,7 @@ export interface DependencyProfileListItem {
     'aliases': Array<string>;
     'properties': { [key: string]: any; };
     'requirements': { [key: string]: any; };
+    'own_requirements'?: { [key: string]: any; };
     /**
      * Why the profile can\'t be used, when it can\'t.
      */
@@ -1208,6 +1497,110 @@ export interface DependencySpec {
     'class_name': string;
     'properties'?: { [key: string]: any; };
 }
+/**
+ * An agreement to an effect, active until withdrawn.
+ */
+export interface EffectAgreement {
+    'id': string;
+    'org_id': string;
+    'scope': EffectAgreementScopeEnum;
+    /**
+     * The user it covers, for scope user; empty for scope org.
+     */
+    'user_id': string;
+    'source_kind': EffectAgreementSourceKindEnum;
+    'source_id': string;
+    'effect_id': string;
+    'declaration_sha256': string;
+    'agreed_by': string;
+    'agreed_at': string;
+    'withdrawn_by'?: string;
+    'withdrawn_at'?: string;
+}
+
+export const EffectAgreementScopeEnum = {
+    Org: 'org',
+    User: 'user',
+} as const;
+
+export type EffectAgreementScopeEnum = typeof EffectAgreementScopeEnum[keyof typeof EffectAgreementScopeEnum];
+export const EffectAgreementSourceKindEnum = {
+    Implementation: 'implementation',
+    Agent: 'agent',
+} as const;
+
+export type EffectAgreementSourceKindEnum = typeof EffectAgreementSourceKindEnum[keyof typeof EffectAgreementSourceKindEnum];
+
+/**
+ * An agreement to one effect of one source, as an effect requirement\'s allow_effect action sends it.
+ */
+export interface EffectAgreementRequest {
+    /**
+     * user covers the caller\'s own guilds; org, which needs an organization admin, every guild of the organization.
+     */
+    'scope': EffectAgreementRequestScopeEnum;
+    'source_kind': EffectAgreementRequestSourceKindEnum;
+    'source_id': string | null;
+    'effect_id': EffectAgreementRequestEffectIdEnum;
+    'declaration_sha256': string;
+    /**
+     * The caller\'s organization, for older clients; another is refused with 403.
+     */
+    'org_id'?: string;
+}
+
+export const EffectAgreementRequestScopeEnum = {
+    User: 'user',
+    Org: 'org',
+} as const;
+
+export type EffectAgreementRequestScopeEnum = typeof EffectAgreementRequestScopeEnum[keyof typeof EffectAgreementRequestScopeEnum];
+export const EffectAgreementRequestSourceKindEnum = {
+    Implementation: 'implementation',
+    Agent: 'agent',
+} as const;
+
+export type EffectAgreementRequestSourceKindEnum = typeof EffectAgreementRequestSourceKindEnum[keyof typeof EffectAgreementRequestSourceKindEnum];
+export const EffectAgreementRequestEffectIdEnum = {
+    OpensWindow: 'opens-window',
+    BrowserProfile: 'browser-profile',
+} as const;
+
+export type EffectAgreementRequestEffectIdEnum = typeof EffectAgreementRequestEffectIdEnum[keyof typeof EffectAgreementRequestEffectIdEnum];
+
+/**
+ * A source\'s active agreements: the organization\'s, the caller\'s own, and whether the caller may give or withdraw the organization\'s.
+ */
+export interface EffectAgreementsResponse {
+    'organization': Array<EffectAgreement>;
+    'own': Array<EffectAgreement>;
+    /**
+     * Whether the caller holds org.effects.manage. Read GET /api/me/permissions instead; kept for one release.
+     * @deprecated
+     */
+    'can_manage': boolean;
+}
+/**
+ * A launch refused for its agents\' effects: those not agreed (effect_not_agreed, effect_unavailable_here, unknown_resolver), or a check that couldn\'t run (effect_check_failed).
+ */
+export interface EffectRefusal {
+    /**
+     * Names each effect and its source.
+     */
+    'detail': string;
+    'reason': EffectRefusalReasonEnum;
+    'requirements': Array<LaunchRequirement>;
+}
+
+export const EffectRefusalReasonEnum = {
+    EffectNotAgreed: 'effect_not_agreed',
+    EffectUnavailableHere: 'effect_unavailable_here',
+    UnknownResolver: 'unknown_resolver',
+    EffectCheckFailed: 'effect_check_failed',
+} as const;
+
+export type EffectRefusalReasonEnum = typeof EffectRefusalReasonEnum[keyof typeof EffectRefusalReasonEnum];
+
 /**
  * Represents the header for a forwarded message.  Attributes:     origin_message_id (int): ID of the original message.     on_behalf_of (AgentTag): The agent on whose behalf the message is forwarded.
  */
@@ -1274,7 +1667,8 @@ export interface GuildApp {
      */
     'reason'?: string;
     /**
-     * Whether the caller may update it (the chat\'s creator).
+     * Whether the caller holds guild.update. Read the guild\'s permissions instead; kept for one release.
+     * @deprecated
      */
     'can_update': boolean;
     'pending': GuildAppPending | null;
@@ -1350,6 +1744,10 @@ export interface GuildSpecResponse {
      * Why the guild\'s manager could not start; null unless the guild is in error.
      */
     'last_error'?: AgentLaunchFailure | null;
+    /**
+     * The guild permissions the caller holds that this Forge accepts now: guild.open, guild.files.write, guild.boards.write, guild.relaunch, guild.retry, guild.stop, guild.agents.manage, guild.update, guild.members.manage, guild.delete. Ignore a name you don\'t know. Absent from a Forge without the permissions_v1 capability.
+     */
+    'permissions'?: Array<string>;
 }
 
 
@@ -1462,6 +1860,14 @@ export const JSONataPredicatePredicateTypeEnum = {
 
 export type JSONataPredicatePredicateTypeEnum = typeof JSONataPredicatePredicateTypeEnum[keyof typeof JSONataPredicatePredicateTypeEnum];
 
+/**
+ * A profile chosen for one launch, for every need of a key and type.
+ */
+export interface LaunchDependencyChoice {
+    'key': string;
+    'provided_type': string;
+    'profile_id': string;
+}
 export interface LaunchDependencyNeed {
     'key': string;
     'provided_type'?: string;
@@ -1490,11 +1896,105 @@ export interface LaunchDependencyNeed {
      * Why bindings that exist for the key don\'t satisfy it.
      */
     'reasons'?: Array<string>;
+    /**
+     * Present when the need is unbound because its profile has no stored version that fits the agent\'s lock.
+     */
+    'no_fitting_version'?: LaunchNoFittingVersion;
+    /**
+     * What the need can be bound to, in the order to offer them: the app\'s preferred implementation, the organization\'s profiles that are ready, those missing credentials, then presets and implementations not set up yet, each by name. Implementations an app store offers aren\'t among them.
+     */
+    'choices'?: Array<DependencyChoice>;
 }
+/**
+ * The effect of an effect requirement: what an agent or a dependency implementation does outside the chat window, who declares it and who uses it.
+ */
+export interface LaunchEffect {
+    /**
+     * The effect\'s kind: opens-window or browser-profile. Empty on an unknown_resolver row, whose source_id is the resolver class.
+     */
+    'id': string;
+    /**
+     * The declaration\'s text, shown as the row\'s label.
+     */
+    'summary': string;
+    /**
+     * Where the declaration applies; absent for both.
+     */
+    'where'?: LaunchEffectWhereEnum;
+    /**
+     * The property values that switch the effect on; absent for always.
+     */
+    'when'?: { [key: string]: any; };
+    /**
+     * The SHA-256 of the declaration\'s id, where and summary: what an agreement covers.
+     */
+    'declaration_sha256': string;
+    'source_kind': LaunchEffectSourceKindEnum;
+    /**
+     * The implementation id, or <app id>:<class> (platform:<class> for a platform class) for an agent\'s class.
+     */
+    'source_id': string;
+    /**
+     * The profile\'s or the agent\'s name, which the row names the cause by.
+     */
+    'source_name': string;
+    /**
+     * The dependency profile that causes it, when one does.
+     */
+    'profile_id'?: string;
+    'implementation_id'?: string | null;
+    /**
+     * The newest version, whose declaration is evaluated.
+     */
+    'implementation_version'?: string;
+    'agent_class'?: string | null;
+    'app_id'?: string | null;
+    /**
+     * The dependency keys the profile is bound to: what Change profile rebinds.
+     */
+    'need_keys'?: Array<string>;
+    /**
+     * The type those keys need.
+     */
+    'provided_type'?: string;
+    /**
+     * A binding in the guild\'s dependency map, which every agent may use.
+     */
+    'guild': boolean;
+    /**
+     * The agreement that covers it, on a configured row.
+     */
+    'agreement_id'?: string;
+    'agreement_scope'?: LaunchEffectAgreementScopeEnum;
+}
+
+export const LaunchEffectWhereEnum = {
+    Desktop: 'desktop',
+    Hosted: 'hosted',
+} as const;
+
+export type LaunchEffectWhereEnum = typeof LaunchEffectWhereEnum[keyof typeof LaunchEffectWhereEnum];
+export const LaunchEffectSourceKindEnum = {
+    Implementation: 'implementation',
+    Agent: 'agent',
+} as const;
+
+export type LaunchEffectSourceKindEnum = typeof LaunchEffectSourceKindEnum[keyof typeof LaunchEffectSourceKindEnum];
+export const LaunchEffectAgreementScopeEnum = {
+    Org: 'org',
+    User: 'user',
+} as const;
+
+export type LaunchEffectAgreementScopeEnum = typeof LaunchEffectAgreementScopeEnum[keyof typeof LaunchEffectAgreementScopeEnum];
+
 /**
  * Request to launch a guild from a blueprint.
  */
 export interface LaunchGuildFromBlueprintRequest {
+    /**
+     * Launch the app as a service: listed apart from chats, and usable by other apps\' chats. Only for a blueprint that can serve.
+     */
+    'as_service'?: boolean;
     'configuration'?: { [key: string]: any; };
     'description'?: string | null;
     'fingerprint': string;
@@ -1504,6 +2004,10 @@ export interface LaunchGuildFromBlueprintRequest {
      * The id of the preset the chat starts from, recorded on the guild\'s app record.
      */
     'launch_preset'?: string;
+    /**
+     * The profiles chosen for this launch in its requirements step, as the preflight was sent them.
+     */
+    'dependency_choices'?: Array<LaunchDependencyChoice>;
     'org_id': string;
     'preflight_id': string;
     'preparation_id': string;
@@ -1514,6 +2018,30 @@ export interface LaunchGuildReq {
     'spec': GuildSpec;
     'user_id': string;
 }
+/**
+ * A profile none of whose stored implementation versions fits an app version\'s lock.
+ */
+export interface LaunchNoFittingVersion {
+    'profile_id': string;
+    /**
+     * The profile\'s display name, else its id.
+     */
+    'profile_name': string;
+    'implementation_id': string;
+    /**
+     * The implementation version the profile names.
+     */
+    'saved_version': string;
+    /**
+     * Every stored version of the implementation, oldest first.
+     */
+    'versions_considered': Array<string>;
+    'app_id': string;
+    /**
+     * The app version whose lock no version fits.
+     */
+    'app_version': string;
+}
 export interface LaunchOAuthActionRequest {
     'clientId'?: string;
     'clientSecret'?: string;
@@ -1522,6 +2050,10 @@ export interface LaunchOAuthActionRequest {
  * Request to evaluate the exact blueprint launch plan before launch.
  */
 export interface LaunchPreflightRequest {
+    /**
+     * Launch the app as a service: listed apart from chats, and usable by other apps\' chats. Only for a blueprint that can serve.
+     */
+    'as_service'?: boolean;
     'configuration'?: { [key: string]: any; };
     'description'?: string | null;
     'guild_id': string;
@@ -1530,6 +2062,10 @@ export interface LaunchPreflightRequest {
      * The id of the preset the chat starts from. Send the same id at launch.
      */
     'launch_preset'?: string;
+    /**
+     * Profiles chosen for this launch in its requirements step, each for every need of a key and type, by someone who may not set a default. Send the same ones at launch.
+     */
+    'dependency_choices'?: Array<LaunchDependencyChoice>;
     'org_id': string;
     'user_id': string;
 }
@@ -1553,14 +2089,26 @@ export const LaunchPreflightResponseStatusEnum = {
 
 export type LaunchPreflightResponseStatusEnum = typeof LaunchPreflightResponseStatusEnum[keyof typeof LaunchPreflightResponseStatusEnum];
 
+/**
+ * Why a preparation failed. A failure of its units lists them: message is the first failed unit\'s, and terminal is true when every failed unit\'s cause is final. Units appear while the run continues, without their lines; lines are sent once the status is failed.
+ */
 export interface LaunchPreparationError {
     'code': string;
     'message': string;
+    /**
+     * True when every failed unit\'s cause is final, so retrying won\'t help; set when units are listed
+     */
+    'terminal'?: boolean;
+    'units'?: Array<PreparationUnitFailure>;
 }
 /**
  * Exact blueprint launch intent to prepare before launch.
  */
 export interface LaunchPreparationRequest {
+    /**
+     * Launch the app as a service: listed apart from chats, and usable by other apps\' chats. Only for a blueprint that can serve.
+     */
+    'as_service'?: boolean;
     'configuration'?: { [key: string]: any; };
     'description'?: string | null;
     'fingerprint': string | null;
@@ -1572,16 +2120,39 @@ export interface LaunchPreparationRequest {
 }
 export interface LaunchPreparationResponse {
     'id': string;
+    /**
+     * What the run prepares for: a launch, which reserves its placements, or an app\'s install or update, which reserves nothing
+     */
+    'kind'?: LaunchPreparationResponseKindEnum;
     'fingerprint': string;
+    /**
+     * Stays preparing while failed units are recorded and the others continue; failed once the run ends with any unit failed
+     */
     'status': LaunchPreparationResponseStatusEnum;
     'phase': LaunchPreparationResponsePhaseEnum;
     'completed_units': number;
+    /**
+     * Units that failed, blocked ones included; with completed_units, the run\'s progress
+     */
+    'failed_units'?: number;
     'total_units': number;
     'cached_units': number;
     'expires_at': string;
+    /**
+     * When the server produced this response; retrying.retry_in_s counts from it
+     */
+    'generated_at'?: string;
+    'retrying'?: PreparationRetrying;
     'error'?: LaunchPreparationError;
 }
 
+export const LaunchPreparationResponseKindEnum = {
+    Launch: 'launch',
+    Install: 'install',
+    Update: 'update',
+} as const;
+
+export type LaunchPreparationResponseKindEnum = typeof LaunchPreparationResponseKindEnum[keyof typeof LaunchPreparationResponseKindEnum];
 export const LaunchPreparationResponseStatusEnum = {
     Queued: 'queued',
     Preparing: 'preparing',
@@ -1611,6 +2182,10 @@ export interface LaunchPreset {
     'ask'?: Array<string>;
 }
 export interface LaunchRequirement {
+    /**
+     * Why a sign-in is unavailable, when Forge can say: a per-person sign-in a launch no one started can\'t use.
+     */
+    'detail'?: string;
     'action'?: LaunchRequirementAction | null;
     'id': string;
     'kind': LaunchRequirementKindEnum;
@@ -1620,6 +2195,15 @@ export interface LaunchRequirement {
     'scopes'?: Array<string>;
     'sources': Array<LaunchRequirementSource>;
     'status': LaunchRequirementStatusEnum;
+    /**
+     * Every action that resolves the requirement, action first: an effect\'s allow_effect, then bind_dependency (Change profile) when a profile causes it on a new launch.
+     */
+    'actions'?: Array<LaunchRequirementAction>;
+    /**
+     * Why an effect requirement isn\'t met.
+     */
+    'reason'?: LaunchRequirementReasonEnum;
+    'effect'?: LaunchEffect;
     'dependency'?: LaunchDependencyNeed | null;
 }
 
@@ -1627,6 +2211,7 @@ export const LaunchRequirementKindEnum = {
     Secret: 'secret',
     Oauth: 'oauth',
     Dependency: 'dependency',
+    Effect: 'effect',
 } as const;
 
 export type LaunchRequirementKindEnum = typeof LaunchRequirementKindEnum[keyof typeof LaunchRequirementKindEnum];
@@ -1636,15 +2221,29 @@ export const LaunchRequirementStatusEnum = {
     InsufficientScope: 'insufficient_scope',
     ProviderUnavailable: 'provider_unavailable',
     Expired: 'expired',
+    Unavailable: 'unavailable',
+    CheckFailed: 'check_failed',
 } as const;
 
 export type LaunchRequirementStatusEnum = typeof LaunchRequirementStatusEnum[keyof typeof LaunchRequirementStatusEnum];
+export const LaunchRequirementReasonEnum = {
+    EffectNotAgreed: 'effect_not_agreed',
+    EffectUnavailableHere: 'effect_unavailable_here',
+    EffectCheckFailed: 'effect_check_failed',
+    UnknownResolver: 'unknown_resolver',
+} as const;
+
+export type LaunchRequirementReasonEnum = typeof LaunchRequirementReasonEnum[keyof typeof LaunchRequirementReasonEnum];
 
 export interface LaunchRequirementAction {
     'href': string;
     'kind': string;
     'method': string;
     'requires_client_credentials'?: boolean;
+    /**
+     * What the action sends: the agreement an allow_effect action records.
+     */
+    'body'?: EffectAgreementRequest;
 }
 export interface LaunchRequirementConfiguredResponse {
     'configured': boolean;
@@ -1751,6 +2350,10 @@ export interface Message {
     'origin_guild_stack'?: Array<GuildStackEntry>;
     'payload': { [key: string]: any; };
     /**
+     * How Studio shows the message: step marks work toward a turn\'s answer. Omitted when unset.
+     */
+    'presentation'?: Presentation | null;
+    /**
      * Read-only property to get the priority of the message.  Returns:     Priority: The priority of the message.
      */
     'priority': Priority;
@@ -1775,8 +2378,65 @@ export interface Message {
 }
 
 
+export interface NeedResolution {
+    'key': string;
+    'provided_type': string;
+    'agent_names': Array<string>;
+    /**
+     * The row\'s agents, as agent_names names them. A need whose agents resolve differently has a row per agent.
+     */
+    'agent_ids': Array<string>;
+    /**
+     * The agents share the need: no agent default sets it.
+     */
+    'shared'?: boolean;
+    /**
+     * The row\'s agents an agent default can be set for: named by an explicit id, for a need they don\'t share.
+     */
+    'agent_default_ids': Array<string>;
+    /**
+     * The profiles whose resolvers need it.
+     */
+    'via': Array<string>;
+    /**
+     * The profile it gets; empty when nothing binds it.
+     */
+    'profile_id'?: string;
+    'profile_name'?: string;
+    'level'?: NeedResolutionLevelEnum;
+    'match'?: NeedResolutionMatchEnum;
+    /**
+     * Why bindings were passed over.
+     */
+    'reasons'?: Array<string>;
+}
+
+export const NeedResolutionLevelEnum = {
+    App: 'app',
+    Org: 'org',
+    System: 'system',
+} as const;
+
+export type NeedResolutionLevelEnum = typeof NeedResolutionLevelEnum[keyof typeof NeedResolutionLevelEnum];
+export const NeedResolutionMatchEnum = {
+    Agent: 'agent',
+    Key: 'key',
+    Type: 'type',
+    System: 'system',
+} as const;
+
+export type NeedResolutionMatchEnum = typeof NeedResolutionMatchEnum[keyof typeof NeedResolutionMatchEnum];
+
 export interface NodeHeartbeatRequest {
     'ready_dependency_profiles'?: Array<string>;
+}
+/**
+ * A node\'s Forge and uv versions, from its record.
+ */
+export interface NodeVersion {
+    'node_id': string;
+    'forge_version': string;
+    'uv_version'?: string;
 }
 export interface NumCpus {
 }
@@ -1814,9 +2474,149 @@ export const PayloadTransformerStyleEnum = {
 export type PayloadTransformerStyleEnum = typeof PayloadTransformerStyleEnum[keyof typeof PayloadTransformerStyleEnum];
 
 /**
+ * A 403 for a permission the caller lacks. Fetch the caller\'s permissions again on it: a member may have been removed, or a role changed.
+ */
+export interface PermissionRefused {
+    'detail': string;
+    /**
+     * The permission the route needs, such as guild.retry.
+     */
+    'permission': string;
+}
+/**
+ * The organization permissions the caller holds that this Forge accepts now.
+ */
+export interface PermissionsResponse {
+    /**
+     * Today only org.effects.manage, held by an organization admin. Ignore a name you don\'t know.
+     */
+    'permissions': Array<string>;
+}
+export interface PersonalDependencyDefault {
+    'app_id': string;
+    'match': PersonalDependencyDefaultMatchEnum;
+    'agent_id'?: string;
+    /**
+     * The agent\'s name, as the app\'s blueprint gives it, for an agent\'s default.
+     */
+    'agent_name'?: string;
+    'key'?: string;
+    'provided_type'?: string;
+    'profile_id': string;
+    /**
+     * The profile\'s display name, when it can be used.
+     */
+    'profile_name'?: string;
+    'updated_at': string;
+}
+
+export const PersonalDependencyDefaultMatchEnum = {
+    Agent: 'agent',
+    Key: 'key',
+    Type: 'type',
+} as const;
+
+export type PersonalDependencyDefaultMatchEnum = typeof PersonalDependencyDefaultMatchEnum[keyof typeof PersonalDependencyDefaultMatchEnum];
+
+export interface PersonalDependencyDefaultRequest {
+    'app_id': string;
+    /**
+     * agent: one agent\'s need, naming agent_id, key and provided_type. key: the app\'s needs of key. type: the app\'s needs of provided_type, naming no key.
+     */
+    'match': PersonalDependencyDefaultRequestMatchEnum;
+    'agent_id'?: string;
+    'key'?: string;
+    'provided_type'?: string;
+    'profile_id': string;
+}
+
+export const PersonalDependencyDefaultRequestMatchEnum = {
+    Agent: 'agent',
+    Key: 'key',
+    Type: 'type',
+} as const;
+
+export type PersonalDependencyDefaultRequestMatchEnum = typeof PersonalDependencyDefaultRequestMatchEnum[keyof typeof PersonalDependencyDefaultRequestMatchEnum];
+
+/**
  * @type PredicatesValue
  */
 export type PredicatesValue = CelPredicate | JSONataPredicate | TypeEqualsPredicate;
+
+/**
+ * A unit waiting to be tried again after a temporary failure.
+ */
+export interface PreparationRetrying {
+    /**
+     * python_runtime or agent_environment
+     */
+    'kind': string;
+    'agents': Array<PreparationUnitAgent>;
+    'reason': string;
+    'cause'?: string;
+    /**
+     * The attempt that comes next
+     */
+    'attempt': number;
+    'max_attempts': number;
+    /**
+     * Seconds from generated_at until the next attempt
+     */
+    'retry_in_s': number;
+}
+/**
+ * An agent a preparation unit prepares for.
+ */
+export interface PreparationUnitAgent {
+    'agent_id': string;
+    'agent_name': string;
+}
+/**
+ * A failed unit of a launch preparation: Python on a node, or an agent environment shared by every agent with its key.
+ */
+export interface PreparationUnitFailure {
+    /**
+     * python_runtime or agent_environment
+     */
+    'kind': string;
+    'node_id': string;
+    'env_key'?: string;
+    /**
+     * Empty for Python
+     */
+    'agents': Array<PreparationUnitAgent>;
+    /**
+     * The launch failure reason, such as dependency_install_failed
+     */
+    'reason': string;
+    /**
+     * The launch failure cause, such as dependency_unresolvable or forge_misconfigured
+     */
+    'cause'?: string;
+    'terminal': boolean;
+    /**
+     * The stage and the line naming the problem
+     */
+    'message': string;
+    /**
+     * The tail of the tool\'s output, scrubbed of secrets; sent once the preparation has failed
+     */
+    'lines'?: Array<string>;
+    /**
+     * Not tried: its node\'s Python failed
+     */
+    'blocked'?: boolean;
+}
+/**
+ * How Studio shows a message sent to the user. step marks work toward a turn\'s answer, not the answer.
+ */
+
+export const Presentation = {
+    Step: 'step',
+} as const;
+
+export type Presentation = typeof Presentation[keyof typeof Presentation];
+
 
 /**
  * Priority levels for messages.
@@ -1870,6 +2670,10 @@ export interface RegisterNodeRequest {
     'node_id': string | null;
     'capacity': RegisterNodeRequestCapacity;
     'ready_dependency_profiles'?: Array<string>;
+    /**
+     * The node binary\'s Forge version. A server refuses a node that sends none or an older one.
+     */
+    'forge_version'?: string;
 }
 export interface RegisterNodeRequestCapacity {
     'cpus': number;
@@ -1931,6 +2735,10 @@ export interface RoutingRuleInput {
     'message_format'?: string | null;
     'method_name'?: string | null;
     'origin_filter'?: RoutingOrigin | null;
+    /**
+     * How Studio shows the messages this rule produces: step marks work toward a turn\'s answer. Omitted when unset.
+     */
+    'presentation'?: Presentation | null;
     'process_status'?: ProcessStatus | null;
     'reason'?: string | null;
     'route_times'?: number;
@@ -1953,6 +2761,14 @@ export interface RoutingSlipOutput {
 export interface RusticCapabilitiesResponse {
     'capabilities': Array<string>;
     'version': string;
+    /**
+     * This Forge\'s version
+     */
+    'forge_version'?: string;
+    /**
+     * The versions of the nodes with a live record
+     */
+    'nodes'?: Array<NodeVersion>;
 }
 export interface SaveDependencyProfileRequest {
     'display_name'?: string;
@@ -2041,6 +2857,36 @@ export type StateUpdateFormat = typeof StateUpdateFormat[keyof typeof StateUpdat
 export interface StopGuildReq {
     'user_id': string;
 }
+export interface SystemDependencyDefault {
+    'provided_type': string;
+    /**
+     * Forge\'s configuration (dependency-defaults.yaml), or an implementation\'s preset marked default.
+     */
+    'source': SystemDependencyDefaultSourceEnum;
+    /**
+     * The profile the default binds; empty when it doesn\'t apply.
+     */
+    'profile_id'?: string;
+    'profile_name'?: string;
+    'implementation_id'?: string;
+    'preset'?: string;
+    /**
+     * Whether the profile is stored; a profile not yet stored is created by the first launch that uses it.
+     */
+    'stored'?: boolean;
+    /**
+     * Why the default doesn\'t apply.
+     */
+    'problem'?: string;
+}
+
+export const SystemDependencyDefaultSourceEnum = {
+    Config: 'config',
+    Implementation: 'implementation',
+} as const;
+
+export type SystemDependencyDefaultSourceEnum = typeof SystemDependencyDefaultSourceEnum[keyof typeof SystemDependencyDefaultSourceEnum];
+
 export interface Topics {
 }
 export interface Topics1 {
@@ -2071,6 +2917,18 @@ export const TypeEqualsPredicatePredicateTypeEnum = {
 
 export type TypeEqualsPredicatePredicateTypeEnum = typeof TypeEqualsPredicatePredicateTypeEnum[keyof typeof TypeEqualsPredicatePredicateTypeEnum];
 
+export interface UnusedAgentDefault {
+    'app_id': string;
+    'agent_id': string;
+    /**
+     * The agent\'s name, when an installed version of the app has it.
+     */
+    'agent_name'?: string;
+    'key': string;
+    'provided_type': string;
+    'profile_id': string;
+    'reason': string;
+}
 export interface UpdateProfileImplementationRequest {
     'version': string;
 }
@@ -2582,6 +3440,47 @@ export const AppsApiAxiosParamCreator = function (configuration?: Configuration)
             let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
             localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
             localVarRequestOptions.data = serializeDataIfNeeded(addAppStoreRequest, localVarRequestOptions, configuration)
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
+         * Starts an install run of the launch preparation for the caller\'s organization: Python on each node, then each agent environment, on the nodes the scheduler would place the app\'s agents on, with the organization\'s default configuration. It reserves nothing. Poll GET /catalog/launch-preparations/{preparation_id} and cancel with DELETE; any member of the organization may. Any replica sends it to the leader.
+         * @summary Prepare an Installed App
+         * @param {string} appId 
+         * @param {string} version 
+         * @param {AppPreparationRequest} [appPreparationRequest] 
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        createAppPreparation: async (appId: string, version: string, appPreparationRequest?: AppPreparationRequest, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'appId' is not null or undefined
+            assertParamExists('createAppPreparation', 'appId', appId)
+            // verify required parameter 'version' is not null or undefined
+            assertParamExists('createAppPreparation', 'version', version)
+            const localVarPath = `/catalog/apps/{app_id}/{version}/preparations`
+                .replace('{app_id}', encodeURIComponent(String(appId)))
+                .replace('{version}', encodeURIComponent(String(version)));
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'POST', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            localVarHeaderParameter['Content-Type'] = 'application/json';
+            localVarHeaderParameter['Accept'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+            localVarRequestOptions.data = serializeDataIfNeeded(appPreparationRequest, localVarRequestOptions, configuration)
 
             return {
                 url: toPathString(localVarUrlObj),
@@ -3135,6 +4034,21 @@ export const AppsApiFp = function(configuration?: Configuration) {
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
+         * Starts an install run of the launch preparation for the caller\'s organization: Python on each node, then each agent environment, on the nodes the scheduler would place the app\'s agents on, with the organization\'s default configuration. It reserves nothing. Poll GET /catalog/launch-preparations/{preparation_id} and cancel with DELETE; any member of the organization may. Any replica sends it to the leader.
+         * @summary Prepare an Installed App
+         * @param {string} appId 
+         * @param {string} version 
+         * @param {AppPreparationRequest} [appPreparationRequest] 
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async createAppPreparation(appId: string, version: string, appPreparationRequest?: AppPreparationRequest, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<LaunchPreparationResponse>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.createAppPreparation(appId, version, appPreparationRequest, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['AppsApi.createAppPreparation']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
          * 
          * @summary Export Blueprint As App Package
          * @param {string | null} blueprintId 
@@ -3332,6 +4246,16 @@ export const AppsApiFactory = function (configuration?: Configuration, basePath?
             return localVarFp.addAppStore(requestParameters.addAppStoreRequest, requestParameters.organizationId, options).then((request) => request(axios, basePath));
         },
         /**
+         * Starts an install run of the launch preparation for the caller\'s organization: Python on each node, then each agent environment, on the nodes the scheduler would place the app\'s agents on, with the organization\'s default configuration. It reserves nothing. Poll GET /catalog/launch-preparations/{preparation_id} and cancel with DELETE; any member of the organization may. Any replica sends it to the leader.
+         * @summary Prepare an Installed App
+         * @param {AppsApiCreateAppPreparationRequest} requestParameters Request parameters.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        createAppPreparation(requestParameters: AppsApiCreateAppPreparationRequest, options?: RawAxiosRequestConfig): AxiosPromise<LaunchPreparationResponse> {
+            return localVarFp.createAppPreparation(requestParameters.appId, requestParameters.version, requestParameters.appPreparationRequest, options).then((request) => request(axios, basePath));
+        },
+        /**
          * 
          * @summary Export Blueprint As App Package
          * @param {AppsApiExportBlueprintRequest} requestParameters Request parameters.
@@ -3464,6 +4388,17 @@ export interface AppsApiAddAppStoreRequest {
      * The organization whose stores these are. Defaults to Forge\&#39;s local organization.
      */
     readonly organizationId?: string
+}
+
+/**
+ * Request parameters for createAppPreparation operation in AppsApi.
+ */
+export interface AppsApiCreateAppPreparationRequest {
+    readonly appId: string
+
+    readonly version: string
+
+    readonly appPreparationRequest?: AppPreparationRequest
 }
 
 /**
@@ -3664,6 +4599,17 @@ export class AppsApi extends BaseAPI {
      */
     public addAppStore(requestParameters: AppsApiAddAppStoreRequest, options?: RawAxiosRequestConfig) {
         return AppsApiFp(this.configuration).addAppStore(requestParameters.addAppStoreRequest, requestParameters.organizationId, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
+     * Starts an install run of the launch preparation for the caller\'s organization: Python on each node, then each agent environment, on the nodes the scheduler would place the app\'s agents on, with the organization\'s default configuration. It reserves nothing. Poll GET /catalog/launch-preparations/{preparation_id} and cancel with DELETE; any member of the organization may. Any replica sends it to the leader.
+     * @summary Prepare an Installed App
+     * @param {AppsApiCreateAppPreparationRequest} requestParameters Request parameters.
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public createAppPreparation(requestParameters: AppsApiCreateAppPreparationRequest, options?: RawAxiosRequestConfig) {
+        return AppsApiFp(this.configuration).createAppPreparation(requestParameters.appId, requestParameters.version, requestParameters.appPreparationRequest, options).then((request) => request(this.axios, this.basePath));
     }
 
     /**
@@ -6573,22 +7519,18 @@ export const DefaultApiAxiosParamCreator = function (configuration?: Configurati
             };
         },
         /**
-         * 
+         * Needs guild.delete: the guild\'s creator, in its organization. The caller deletes (the local user in local identity mode, else the one X-Forge-Effective-User vouches for); user_id and org_id, which older clients send, may name only the caller and the caller\'s organization.
          * @summary Permanently delete a quiescent guild
          * @param {string | null} guildId 
-         * @param {string | null} userId 
-         * @param {string | null} orgId 
+         * @param {string | null} [userId] Deprecated: the caller. May name only the caller.
+         * @param {string | null} [orgId] Deprecated: the caller\&#39;s organization. May name only it.
          * @param {boolean} [force] 
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        deleteGuild: async (guildId: string | null, userId: string | null, orgId: string | null, force?: boolean, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+        deleteGuild: async (guildId: string | null, userId?: string | null, orgId?: string | null, force?: boolean, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
             // verify required parameter 'guildId' is not null or undefined
             assertParamExists('deleteGuild', 'guildId', guildId)
-            // verify required parameter 'userId' is not null or undefined
-            assertParamExists('deleteGuild', 'userId', userId)
-            // verify required parameter 'orgId' is not null or undefined
-            assertParamExists('deleteGuild', 'orgId', orgId)
             const localVarPath = `/api/guilds/{guild_id}`
                 .replace('{guild_id}', encodeURIComponent(String(guildId)));
             // use dummy base URL string because the URL constructor only accepts absolute URLs.
@@ -6614,6 +7556,7 @@ export const DefaultApiAxiosParamCreator = function (configuration?: Configurati
                 localVarQueryParameter['force'] = force;
             }
 
+            localVarHeaderParameter['Accept'] = 'application/json';
 
             setSearchParams(localVarUrlObj, localVarQueryParameter);
             let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
@@ -6654,6 +7597,54 @@ export const DefaultApiAxiosParamCreator = function (configuration?: Configurati
 
             if (sqldb !== undefined) {
                 localVarQueryParameter['sqldb'] = sqldb;
+            }
+
+            localVarHeaderParameter['Accept'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
+         * An agent\'s recent lines (the last 500 per launch, kept an hour after the launch ends), from the nodes that ran the launch, through any server replica. Without launch_id it answers for the agent\'s current launch, or with no lines and reason no_launch when it has none. Readable by the guild\'s creator and by a user whose own agent is in the guild; a user agent\'s lines only by its own user.
+         * @summary Get Agent Log
+         * @param {string} guildId 
+         * @param {string} agentId 
+         * @param {string | null} [launchId] 
+         * @param {number} [limit] 
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        getAgentLog: async (guildId: string, agentId: string, launchId?: string | null, limit?: number, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'guildId' is not null or undefined
+            assertParamExists('getAgentLog', 'guildId', guildId)
+            // verify required parameter 'agentId' is not null or undefined
+            assertParamExists('getAgentLog', 'agentId', agentId)
+            const localVarPath = `/api/guilds/{guild_id}/agents/{agent_id}/log`
+                .replace('{guild_id}', encodeURIComponent(String(guildId)))
+                .replace('{agent_id}', encodeURIComponent(String(agentId)));
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'GET', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            if (launchId !== undefined) {
+                localVarQueryParameter['launch_id'] = launchId;
+            }
+
+            if (limit !== undefined) {
+                localVarQueryParameter['limit'] = limit;
             }
 
             localVarHeaderParameter['Accept'] = 'application/json';
@@ -7036,7 +8027,7 @@ export const DefaultApiAxiosParamCreator = function (configuration?: Configurati
             };
         },
         /**
-         * An update\'s status and step.
+         * An update\'s status and step, and its saved preparation with its units\' lines.
          * @summary Get Guild Upgrade
          * @param {string} guildId 
          * @param {string | null} upgradeId 
@@ -7435,7 +8426,7 @@ export const DefaultApiAxiosParamCreator = function (configuration?: Configurati
             };
         },
         /**
-         * The chat\'s updates, newest first.
+         * The chat\'s updates, newest first. A saved preparation comes without its units\' lines.
          * @summary List Guild Upgrades
          * @param {string} guildId 
          * @param {string} userId The caller; updating needs the chat\&#39;s creator.
@@ -8073,16 +9064,16 @@ export const DefaultApiFp = function(configuration?: Configuration) {
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
-         * 
+         * Needs guild.delete: the guild\'s creator, in its organization. The caller deletes (the local user in local identity mode, else the one X-Forge-Effective-User vouches for); user_id and org_id, which older clients send, may name only the caller and the caller\'s organization.
          * @summary Permanently delete a quiescent guild
          * @param {string | null} guildId 
-         * @param {string | null} userId 
-         * @param {string | null} orgId 
+         * @param {string | null} [userId] Deprecated: the caller. May name only the caller.
+         * @param {string | null} [orgId] Deprecated: the caller\&#39;s organization. May name only it.
          * @param {boolean} [force] 
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        async deleteGuild(guildId: string | null, userId: string | null, orgId: string | null, force?: boolean, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<void>> {
+        async deleteGuild(guildId: string | null, userId?: string | null, orgId?: string | null, force?: boolean, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<void>> {
             const localVarAxiosArgs = await localVarAxiosParamCreator.deleteGuild(guildId, userId, orgId, force, options);
             const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
             const localVarOperationServerBasePath = operationServerMap['DefaultApi.deleteGuild']?.[localVarOperationServerIndex]?.url;
@@ -8101,6 +9092,22 @@ export const DefaultApiFp = function(configuration?: Configuration) {
             const localVarAxiosArgs = await localVarAxiosParamCreator.deleteGuildFile(guildId, filename, sqldb, options);
             const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
             const localVarOperationServerBasePath = operationServerMap['DefaultApi.deleteGuildFile']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
+         * An agent\'s recent lines (the last 500 per launch, kept an hour after the launch ends), from the nodes that ran the launch, through any server replica. Without launch_id it answers for the agent\'s current launch, or with no lines and reason no_launch when it has none. Readable by the guild\'s creator and by a user whose own agent is in the guild; a user agent\'s lines only by its own user.
+         * @summary Get Agent Log
+         * @param {string} guildId 
+         * @param {string} agentId 
+         * @param {string | null} [launchId] 
+         * @param {number} [limit] 
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async getAgentLog(guildId: string, agentId: string, launchId?: string | null, limit?: number, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<AgentLogResponse>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.getAgentLog(guildId, agentId, launchId, limit, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['DefaultApi.getAgentLog']?.[localVarOperationServerIndex]?.url;
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
@@ -8233,7 +9240,7 @@ export const DefaultApiFp = function(configuration?: Configuration) {
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
-         * An update\'s status and step.
+         * An update\'s status and step, and its saved preparation with its units\' lines.
          * @summary Get Guild Upgrade
          * @param {string} guildId 
          * @param {string | null} upgradeId 
@@ -8379,7 +9386,7 @@ export const DefaultApiFp = function(configuration?: Configuration) {
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
-         * The chat\'s updates, newest first.
+         * The chat\'s updates, newest first. A saved preparation comes without its units\' lines.
          * @summary List Guild Upgrades
          * @param {string} guildId 
          * @param {string} userId The caller; updating needs the chat\&#39;s creator.
@@ -8626,7 +9633,7 @@ export const DefaultApiFactory = function (configuration?: Configuration, basePa
             return localVarFp.deleteAgentFile(requestParameters.guildId, requestParameters.agentId, requestParameters.filename, requestParameters.sqldb, options).then((request) => request(axios, basePath));
         },
         /**
-         * 
+         * Needs guild.delete: the guild\'s creator, in its organization. The caller deletes (the local user in local identity mode, else the one X-Forge-Effective-User vouches for); user_id and org_id, which older clients send, may name only the caller and the caller\'s organization.
          * @summary Permanently delete a quiescent guild
          * @param {DefaultApiDeleteGuildRequest} requestParameters Request parameters.
          * @param {*} [options] Override http request option.
@@ -8644,6 +9651,16 @@ export const DefaultApiFactory = function (configuration?: Configuration, basePa
          */
         deleteGuildFile(requestParameters: DefaultApiDeleteGuildFileRequest, options?: RawAxiosRequestConfig): AxiosPromise<void> {
             return localVarFp.deleteGuildFile(requestParameters.guildId, requestParameters.filename, requestParameters.sqldb, options).then((request) => request(axios, basePath));
+        },
+        /**
+         * An agent\'s recent lines (the last 500 per launch, kept an hour after the launch ends), from the nodes that ran the launch, through any server replica. Without launch_id it answers for the agent\'s current launch, or with no lines and reason no_launch when it has none. Readable by the guild\'s creator and by a user whose own agent is in the guild; a user agent\'s lines only by its own user.
+         * @summary Get Agent Log
+         * @param {DefaultApiGetAgentLogRequest} requestParameters Request parameters.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        getAgentLog(requestParameters: DefaultApiGetAgentLogRequest, options?: RawAxiosRequestConfig): AxiosPromise<AgentLogResponse> {
+            return localVarFp.getAgentLog(requestParameters.guildId, requestParameters.agentId, requestParameters.launchId, requestParameters.limit, options).then((request) => request(axios, basePath));
         },
         /**
          * 
@@ -8735,7 +9752,7 @@ export const DefaultApiFactory = function (configuration?: Configuration, basePa
             return localVarFp.getGuildSBOM(requestParameters.guildId, options).then((request) => request(axios, basePath));
         },
         /**
-         * An update\'s status and step.
+         * An update\'s status and step, and its saved preparation with its units\' lines.
          * @summary Get Guild Upgrade
          * @param {DefaultApiGetGuildUpgradeRequest} requestParameters Request parameters.
          * @param {*} [options] Override http request option.
@@ -8840,7 +9857,7 @@ export const DefaultApiFactory = function (configuration?: Configuration, basePa
             return localVarFp.listFilesForGuild(requestParameters.guildId, requestParameters.sqldb, options).then((request) => request(axios, basePath));
         },
         /**
-         * The chat\'s updates, newest first.
+         * The chat\'s updates, newest first. A saved preparation comes without its units\' lines.
          * @summary List Guild Upgrades
          * @param {DefaultApiListGuildUpgradesRequest} requestParameters Request parameters.
          * @param {*} [options] Override http request option.
@@ -9043,9 +10060,15 @@ export interface DefaultApiDeleteAgentFileRequest {
 export interface DefaultApiDeleteGuildRequest {
     readonly guildId: string | null
 
-    readonly userId: string | null
+    /**
+     * Deprecated: the caller. May name only the caller.
+     */
+    readonly userId?: string | null
 
-    readonly orgId: string | null
+    /**
+     * Deprecated: the caller\&#39;s organization. May name only it.
+     */
+    readonly orgId?: string | null
 
     readonly force?: boolean
 }
@@ -9059,6 +10082,19 @@ export interface DefaultApiDeleteGuildFileRequest {
     readonly filename: string
 
     readonly sqldb?: string
+}
+
+/**
+ * Request parameters for getAgentLog operation in DefaultApi.
+ */
+export interface DefaultApiGetAgentLogRequest {
+    readonly guildId: string
+
+    readonly agentId: string
+
+    readonly launchId?: string | null
+
+    readonly limit?: number
 }
 
 /**
@@ -9422,7 +10458,7 @@ export class DefaultApi extends BaseAPI {
     }
 
     /**
-     * 
+     * Needs guild.delete: the guild\'s creator, in its organization. The caller deletes (the local user in local identity mode, else the one X-Forge-Effective-User vouches for); user_id and org_id, which older clients send, may name only the caller and the caller\'s organization.
      * @summary Permanently delete a quiescent guild
      * @param {DefaultApiDeleteGuildRequest} requestParameters Request parameters.
      * @param {*} [options] Override http request option.
@@ -9441,6 +10477,17 @@ export class DefaultApi extends BaseAPI {
      */
     public deleteGuildFile(requestParameters: DefaultApiDeleteGuildFileRequest, options?: RawAxiosRequestConfig) {
         return DefaultApiFp(this.configuration).deleteGuildFile(requestParameters.guildId, requestParameters.filename, requestParameters.sqldb, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
+     * An agent\'s recent lines (the last 500 per launch, kept an hour after the launch ends), from the nodes that ran the launch, through any server replica. Without launch_id it answers for the agent\'s current launch, or with no lines and reason no_launch when it has none. Readable by the guild\'s creator and by a user whose own agent is in the guild; a user agent\'s lines only by its own user.
+     * @summary Get Agent Log
+     * @param {DefaultApiGetAgentLogRequest} requestParameters Request parameters.
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public getAgentLog(requestParameters: DefaultApiGetAgentLogRequest, options?: RawAxiosRequestConfig) {
+        return DefaultApiFp(this.configuration).getAgentLog(requestParameters.guildId, requestParameters.agentId, requestParameters.launchId, requestParameters.limit, options).then((request) => request(this.axios, this.basePath));
     }
 
     /**
@@ -9542,7 +10589,7 @@ export class DefaultApi extends BaseAPI {
     }
 
     /**
-     * An update\'s status and step.
+     * An update\'s status and step, and its saved preparation with its units\' lines.
      * @summary Get Guild Upgrade
      * @param {DefaultApiGetGuildUpgradeRequest} requestParameters Request parameters.
      * @param {*} [options] Override http request option.
@@ -9658,7 +10705,7 @@ export class DefaultApi extends BaseAPI {
     }
 
     /**
-     * The chat\'s updates, newest first.
+     * The chat\'s updates, newest first. A saved preparation comes without its units\' lines.
      * @summary List Guild Upgrades
      * @param {DefaultApiListGuildUpgradesRequest} requestParameters Request parameters.
      * @param {*} [options] Override http request option.
@@ -9850,7 +10897,7 @@ export const DependenciesApiAxiosParamCreator = function (configuration?: Config
          * 
          * @summary Delete Agent Override
          * @param {string | null} className The class.
-         * @param {string} [organizationId] The organization. Defaults to Forge\&#39;s local organization; a front end\&#39;s X-Forge-Effective-Org wins, and naming another is refused.
+         * @param {string} [organizationId] The organization. It may name only the caller\&#39;s (403 otherwise): Forge\&#39;s local organization in local identity mode, else the front end\&#39;s X-Forge-Effective-Org.
          * @param {string | null} [appId] The app; empty for a global override.
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
@@ -9897,18 +10944,18 @@ export const DependenciesApiAxiosParamCreator = function (configuration?: Config
          * 
          * @summary Delete Dependency Binding
          * @param {string | null} level org or app
-         * @param {string | null} key The need key.
          * @param {string} [organizationId] The organization. Defaults to Forge\&#39;s local organization.
          * @param {string | null} [appId] The app, for an app binding.
+         * @param {DeleteDependencyBindingMatchEnum} [match] key (the default), type, or agent (with agent_id).
+         * @param {string | null} [agentId] The agent of an agent default (match agent).
+         * @param {string | null} [key] The need key; omitted for a type default.
          * @param {string | null} [providedType] The need type.
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        deleteDependencyBinding: async (level: string | null, key: string | null, organizationId?: string, appId?: string | null, providedType?: string | null, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+        deleteDependencyBinding: async (level: string | null, organizationId?: string, appId?: string | null, match?: DeleteDependencyBindingMatchEnum, agentId?: string | null, key?: string | null, providedType?: string | null, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
             // verify required parameter 'level' is not null or undefined
             assertParamExists('deleteDependencyBinding', 'level', level)
-            // verify required parameter 'key' is not null or undefined
-            assertParamExists('deleteDependencyBinding', 'key', key)
             const localVarPath = `/catalog/dependency-bindings`;
             // use dummy base URL string because the URL constructor only accepts absolute URLs.
             const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
@@ -9931,6 +10978,14 @@ export const DependenciesApiAxiosParamCreator = function (configuration?: Config
 
             if (appId !== undefined) {
                 localVarQueryParameter['app_id'] = appId;
+            }
+
+            if (match !== undefined) {
+                localVarQueryParameter['match'] = match;
+            }
+
+            if (agentId !== undefined) {
+                localVarQueryParameter['agent_id'] = agentId;
             }
 
             if (key !== undefined) {
@@ -9997,6 +11052,112 @@ export const DependenciesApiAxiosParamCreator = function (configuration?: Config
             };
         },
         /**
+         * Removes one of the caller\'s own defaults. Takes the identity rule: the caller and organization are the local ones in local identity mode, else those X-Forge-Effective-User and X-Forge-Effective-Org vouch for. A person reads and writes only their own defaults; membership is all it needs.
+         * @summary Delete My Dependency Default
+         * @param {string | null} appId 
+         * @param {string | null} match 
+         * @param {string} [organizationId] 
+         * @param {string | null} [agentId] 
+         * @param {string | null} [key] 
+         * @param {string} [providedType] 
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        deleteMyDependencyDefault: async (appId: string | null, match: string | null, organizationId?: string, agentId?: string | null, key?: string | null, providedType?: string, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'appId' is not null or undefined
+            assertParamExists('deleteMyDependencyDefault', 'appId', appId)
+            // verify required parameter 'match' is not null or undefined
+            assertParamExists('deleteMyDependencyDefault', 'match', match)
+            const localVarPath = `/api/me/dependency-defaults`;
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'DELETE', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            if (organizationId !== undefined) {
+                localVarQueryParameter['organization_id'] = organizationId;
+            }
+
+            if (appId !== undefined) {
+                localVarQueryParameter['app_id'] = appId;
+            }
+
+            if (match !== undefined) {
+                localVarQueryParameter['match'] = match;
+            }
+
+            if (agentId !== undefined) {
+                localVarQueryParameter['agent_id'] = agentId;
+            }
+
+            if (key !== undefined) {
+                localVarQueryParameter['key'] = key;
+            }
+
+            if (providedType !== undefined) {
+                localVarQueryParameter['provided_type'] = providedType;
+            }
+
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
+         * The JSON schema of everything a profile of an implementation version may set, for the caller in the organization: its settings, capabilities, provider, description, other names and, when the implementation declares credential slots, its own keys and sign-ins. Fields only an admin may change are readOnly for a member. Forge applies the same rules when a profile is saved.
+         * @summary Get Dependency Profile Schema
+         * @param {string} implementationId 
+         * @param {string} version 
+         * @param {string} [organizationId] The organization. Defaults to Forge\&#39;s local organization.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        getDependencyProfileSchema: async (implementationId: string, version: string, organizationId?: string, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'implementationId' is not null or undefined
+            assertParamExists('getDependencyProfileSchema', 'implementationId', implementationId)
+            // verify required parameter 'version' is not null or undefined
+            assertParamExists('getDependencyProfileSchema', 'version', version)
+            const localVarPath = `/catalog/dependency-implementations/{implementation_id}/versions/{version}/profile-schema`
+                .replace('{implementation_id}', encodeURIComponent(String(implementationId)))
+                .replace('{version}', encodeURIComponent(String(version)));
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'GET', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            if (organizationId !== undefined) {
+                localVarQueryParameter['organization_id'] = organizationId;
+            }
+
+            localVarHeaderParameter['Accept'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
          * Lists the bindings and chats that use a profile, as deleting it would report them.
          * @summary Get Dependency Profile Usage
          * @param {string} profileId 
@@ -10038,7 +11199,7 @@ export const DependenciesApiAxiosParamCreator = function (configuration?: Config
         /**
          * The organization\'s app overrides and the global ones. With app_id, that app\'s overrides and the global overrides of classes it uses; global marks the latter. An app override applies to the organization\'s own chats of the app only, never to another organization\'s.
          * @summary List Agent Overrides
-         * @param {string | null} [organizationId] The organization. Defaults to Forge\&#39;s local organization; a front end\&#39;s X-Forge-Effective-Org wins, and naming another is refused.
+         * @param {string | null} [organizationId] The organization. It may name only the caller\&#39;s (403 otherwise): Forge\&#39;s local organization in local identity mode, else the front end\&#39;s X-Forge-Effective-Org.
          * @param {string | null} [appId] An app the organization installed: list only the overrides that apply to it.
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
@@ -10156,14 +11317,15 @@ export const DependenciesApiAxiosParamCreator = function (configuration?: Config
             };
         },
         /**
-         * The organization\'s bindings. Outside local identity mode (FORGE_IDENTITY_MODE other than local), a request without the X-Forge-Effective-Org header a front end sets is refused with 403; in local identity mode, as Studio runs Forge, such a request is trusted with the organization it names.
+         * The organization\'s bindings. Outside local identity mode (FORGE_IDENTITY_MODE other than local), a request without the X-Forge-Effective-Org header a front end sets is refused with 403; in local identity mode, as Studio runs Forge, every request is the local organization\'s, whatever headers it carries, and a request naming another organization is refused with 403.
          * @summary List Dependency Bindings
-         * @param {string | null} [organizationId] The organization. Defaults to Forge\&#39;s local organization.
+         * @param {string} [organizationId] The organization. Defaults to Forge\&#39;s local organization.
          * @param {string | null} [appId] Only this app\&#39;s bindings.
+         * @param {boolean | null} [agentDefaults] Include agent defaults (match agent). Left out, the list has only key and type defaults, as before agent defaults.
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        listDependencyBindings: async (organizationId?: string | null, appId?: string | null, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+        listDependencyBindings: async (organizationId?: string, appId?: string | null, agentDefaults?: boolean | null, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
             const localVarPath = `/catalog/dependency-bindings`;
             // use dummy base URL string because the URL constructor only accepts absolute URLs.
             const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
@@ -10184,6 +11346,10 @@ export const DependenciesApiAxiosParamCreator = function (configuration?: Config
                 localVarQueryParameter['app_id'] = appId;
             }
 
+            if (agentDefaults !== undefined) {
+                localVarQueryParameter['agent_defaults'] = agentDefaults;
+            }
+
             localVarHeaderParameter['Accept'] = 'application/json';
 
             setSearchParams(localVarUrlObj, localVarQueryParameter);
@@ -10196,7 +11362,42 @@ export const DependenciesApiAxiosParamCreator = function (configuration?: Config
             };
         },
         /**
-         * The built-in implementations and those the organization added. Outside local identity mode (FORGE_IDENTITY_MODE other than local), a request without the X-Forge-Effective-Org header a front end sets is refused with 403; in local identity mode, as Studio runs Forge, such a request is trusted with the organization it names.
+         * The system defaults by type, read-only: what a need of each type gets when no binding covers it, and where that comes from (Forge\'s configuration or an implementation\'s default preset). Also the needs of the organization\'s installed apps that nothing binds. Identity rules are those of listDependencyBindings.
+         * @summary List Dependency Defaults
+         * @param {string | null} [organizationId] The organization. Defaults to Forge\&#39;s local organization.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        listDependencyDefaults: async (organizationId?: string | null, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            const localVarPath = `/catalog/dependency-defaults`;
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'GET', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            if (organizationId !== undefined) {
+                localVarQueryParameter['organization_id'] = organizationId;
+            }
+
+            localVarHeaderParameter['Accept'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
+         * The built-in implementations and those the organization added. Outside local identity mode (FORGE_IDENTITY_MODE other than local), a request without the X-Forge-Effective-Org header a front end sets is refused with 403; in local identity mode, as Studio runs Forge, every request is the local organization\'s, whatever headers it carries, and a request naming another organization is refused with 403.
          * @summary List Dependency Implementations
          * @param {string} [organizationId] The organization. Defaults to Forge\&#39;s local organization.
          * @param {string | null} [providedType] Only implementations of this type.
@@ -10271,10 +11472,124 @@ export const DependenciesApiAxiosParamCreator = function (configuration?: Config
             };
         },
         /**
+         * A source\'s active agreements: the organization\'s, the caller\'s own, and can_manage. Takes the identity rule: the caller and organization are the local ones in local identity mode, else those X-Forge-Effective-User and X-Forge-Effective-Org vouch for.
+         * @summary List Effect Agreements
+         * @param {ListEffectAgreementsSourceKindEnum} sourceKind 
+         * @param {string | null} sourceId 
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        listEffectAgreements: async (sourceKind: ListEffectAgreementsSourceKindEnum, sourceId: string | null, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'sourceKind' is not null or undefined
+            assertParamExists('listEffectAgreements', 'sourceKind', sourceKind)
+            // verify required parameter 'sourceId' is not null or undefined
+            assertParamExists('listEffectAgreements', 'sourceId', sourceId)
+            const localVarPath = `/api/effect-agreements`;
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'GET', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            if (sourceKind !== undefined) {
+                localVarQueryParameter['source_kind'] = sourceKind;
+            }
+
+            if (sourceId !== undefined) {
+                localVarQueryParameter['source_id'] = sourceId;
+            }
+
+            localVarHeaderParameter['Accept'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
+         * The caller\'s own defaults in the organization, for its apps (agent-and-personal-defaults.md). Takes the identity rule: the caller and organization are the local ones in local identity mode, else those X-Forge-Effective-User and X-Forge-Effective-Org vouch for. A person reads and writes only their own defaults; membership is all it needs.
+         * @summary List My Dependency Defaults
+         * @param {string | null} [organizationId] 
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        listMyDependencyDefaults: async (organizationId?: string | null, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            const localVarPath = `/api/me/dependency-defaults`;
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'GET', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            if (organizationId !== undefined) {
+                localVarQueryParameter['organization_id'] = organizationId;
+            }
+
+            localVarHeaderParameter['Accept'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
+         * Records an agreement to an effect the source declares now. scope org needs an organization admin (the local user in local identity mode; otherwise X-Forge-Effective-Role: org_admin, honoured only with FORGE_TRUST_ROLE_HEADER=1). Recording an agreement that is already active returns it with 200; concurrent requests end with one row.
+         * @summary Record Effect Agreement
+         * @param {EffectAgreementRequest} effectAgreementRequest 
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        recordEffectAgreement: async (effectAgreementRequest: EffectAgreementRequest, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'effectAgreementRequest' is not null or undefined
+            assertParamExists('recordEffectAgreement', 'effectAgreementRequest', effectAgreementRequest)
+            const localVarPath = `/api/effect-agreements`;
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'POST', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            localVarHeaderParameter['Content-Type'] = 'application/json';
+            localVarHeaderParameter['Accept'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+            localVarRequestOptions.data = serializeDataIfNeeded(effectAgreementRequest, localVarRequestOptions, configuration)
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
          * Replaces an agent class\'s registry entry for one app the organization installed, in the organization\'s own chats of the app only, or, for a host administrator only, for every app. An app override whose access (runtime, executable and arguments, image, package and extra packages, network, filesystem) goes beyond what the organization approved for the app\'s installed versions also needs a host administrator. Several organizations may each override the same app\'s class. A host administrator exists only in local identity mode: a request without effective identity headers, or one for the local user and organization.
          * @summary Save Agent Override
          * @param {AgentOverrideRequest} agentOverrideRequest 
-         * @param {string} [organizationId] The organization. Defaults to Forge\&#39;s local organization; a front end\&#39;s X-Forge-Effective-Org wins, and naming another is refused.
+         * @param {string} [organizationId] The organization. It may name only the caller\&#39;s (403 otherwise): Forge\&#39;s local organization in local identity mode, else the front end\&#39;s X-Forge-Effective-Org.
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
@@ -10395,6 +11710,46 @@ export const DependenciesApiAxiosParamCreator = function (configuration?: Config
             };
         },
         /**
+         * Saves the caller\'s own default for an installed app, replacing one for the same need. Used only for the caller\'s launches, read before everyone\'s at each match. Takes the identity rule: the caller and organization are the local ones in local identity mode, else those X-Forge-Effective-User and X-Forge-Effective-Org vouch for. A person reads and writes only their own defaults; membership is all it needs.
+         * @summary Save My Dependency Default
+         * @param {PersonalDependencyDefaultRequest} personalDependencyDefaultRequest 
+         * @param {string} [organizationId] 
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        saveMyDependencyDefault: async (personalDependencyDefaultRequest: PersonalDependencyDefaultRequest, organizationId?: string, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'personalDependencyDefaultRequest' is not null or undefined
+            assertParamExists('saveMyDependencyDefault', 'personalDependencyDefaultRequest', personalDependencyDefaultRequest)
+            const localVarPath = `/api/me/dependency-defaults`;
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'PUT', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            if (organizationId !== undefined) {
+                localVarQueryParameter['organization_id'] = organizationId;
+            }
+
+            localVarHeaderParameter['Content-Type'] = 'application/json';
+            localVarHeaderParameter['Accept'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+            localVarRequestOptions.data = serializeDataIfNeeded(personalDependencyDefaultRequest, localVarRequestOptions, configuration)
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
          * Moves a profile to another stored version of its implementation.
          * @summary Update Profile Implementation
          * @param {string | null} profileId 
@@ -10438,6 +11793,40 @@ export const DependenciesApiAxiosParamCreator = function (configuration?: Config
                 options: localVarRequestOptions,
             };
         },
+        /**
+         * Withdraws an agreement: an organization admin the organization\'s, any user their own. It applies at the next new launch; running agents continue.
+         * @summary Withdraw Effect Agreement
+         * @param {string | null} agreementId 
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        withdrawEffectAgreement: async (agreementId: string | null, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'agreementId' is not null or undefined
+            assertParamExists('withdrawEffectAgreement', 'agreementId', agreementId)
+            const localVarPath = `/api/effect-agreements/{agreement_id}`
+                .replace('{agreement_id}', encodeURIComponent(String(agreementId)));
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'DELETE', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            localVarHeaderParameter['Accept'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
     }
 };
 
@@ -10465,7 +11854,7 @@ export const DependenciesApiFp = function(configuration?: Configuration) {
          * 
          * @summary Delete Agent Override
          * @param {string | null} className The class.
-         * @param {string} [organizationId] The organization. Defaults to Forge\&#39;s local organization; a front end\&#39;s X-Forge-Effective-Org wins, and naming another is refused.
+         * @param {string} [organizationId] The organization. It may name only the caller\&#39;s (403 otherwise): Forge\&#39;s local organization in local identity mode, else the front end\&#39;s X-Forge-Effective-Org.
          * @param {string | null} [appId] The app; empty for a global override.
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
@@ -10480,15 +11869,17 @@ export const DependenciesApiFp = function(configuration?: Configuration) {
          * 
          * @summary Delete Dependency Binding
          * @param {string | null} level org or app
-         * @param {string | null} key The need key.
          * @param {string} [organizationId] The organization. Defaults to Forge\&#39;s local organization.
          * @param {string | null} [appId] The app, for an app binding.
+         * @param {DeleteDependencyBindingMatchEnum} [match] key (the default), type, or agent (with agent_id).
+         * @param {string | null} [agentId] The agent of an agent default (match agent).
+         * @param {string | null} [key] The need key; omitted for a type default.
          * @param {string | null} [providedType] The need type.
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        async deleteDependencyBinding(level: string | null, key: string | null, organizationId?: string, appId?: string | null, providedType?: string | null, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<void>> {
-            const localVarAxiosArgs = await localVarAxiosParamCreator.deleteDependencyBinding(level, key, organizationId, appId, providedType, options);
+        async deleteDependencyBinding(level: string | null, organizationId?: string, appId?: string | null, match?: DeleteDependencyBindingMatchEnum, agentId?: string | null, key?: string | null, providedType?: string | null, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<void>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.deleteDependencyBinding(level, organizationId, appId, match, agentId, key, providedType, options);
             const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
             const localVarOperationServerBasePath = operationServerMap['DependenciesApi.deleteDependencyBinding']?.[localVarOperationServerIndex]?.url;
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
@@ -10502,10 +11893,43 @@ export const DependenciesApiFp = function(configuration?: Configuration) {
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        async deleteDependencyProfile(profileId: string, organizationId?: string, rebindTo?: string | null, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<void>> {
+        async deleteDependencyProfile(profileId: string, organizationId?: string, rebindTo?: string | null, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<DeleteDependencyProfileResponse>> {
             const localVarAxiosArgs = await localVarAxiosParamCreator.deleteDependencyProfile(profileId, organizationId, rebindTo, options);
             const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
             const localVarOperationServerBasePath = operationServerMap['DependenciesApi.deleteDependencyProfile']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
+         * Removes one of the caller\'s own defaults. Takes the identity rule: the caller and organization are the local ones in local identity mode, else those X-Forge-Effective-User and X-Forge-Effective-Org vouch for. A person reads and writes only their own defaults; membership is all it needs.
+         * @summary Delete My Dependency Default
+         * @param {string | null} appId 
+         * @param {string | null} match 
+         * @param {string} [organizationId] 
+         * @param {string | null} [agentId] 
+         * @param {string | null} [key] 
+         * @param {string} [providedType] 
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async deleteMyDependencyDefault(appId: string | null, match: string | null, organizationId?: string, agentId?: string | null, key?: string | null, providedType?: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<void>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.deleteMyDependencyDefault(appId, match, organizationId, agentId, key, providedType, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['DependenciesApi.deleteMyDependencyDefault']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
+         * The JSON schema of everything a profile of an implementation version may set, for the caller in the organization: its settings, capabilities, provider, description, other names and, when the implementation declares credential slots, its own keys and sign-ins. Fields only an admin may change are readOnly for a member. Forge applies the same rules when a profile is saved.
+         * @summary Get Dependency Profile Schema
+         * @param {string} implementationId 
+         * @param {string} version 
+         * @param {string} [organizationId] The organization. Defaults to Forge\&#39;s local organization.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async getDependencyProfileSchema(implementationId: string, version: string, organizationId?: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<{ [key: string]: any; }>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.getDependencyProfileSchema(implementationId, version, organizationId, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['DependenciesApi.getDependencyProfileSchema']?.[localVarOperationServerIndex]?.url;
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
@@ -10525,7 +11949,7 @@ export const DependenciesApiFp = function(configuration?: Configuration) {
         /**
          * The organization\'s app overrides and the global ones. With app_id, that app\'s overrides and the global overrides of classes it uses; global marks the latter. An app override applies to the organization\'s own chats of the app only, never to another organization\'s.
          * @summary List Agent Overrides
-         * @param {string | null} [organizationId] The organization. Defaults to Forge\&#39;s local organization; a front end\&#39;s X-Forge-Effective-Org wins, and naming another is refused.
+         * @param {string | null} [organizationId] The organization. It may name only the caller\&#39;s (403 otherwise): Forge\&#39;s local organization in local identity mode, else the front end\&#39;s X-Forge-Effective-Org.
          * @param {string | null} [appId] An app the organization installed: list only the overrides that apply to it.
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
@@ -10565,21 +11989,35 @@ export const DependenciesApiFp = function(configuration?: Configuration) {
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
-         * The organization\'s bindings. Outside local identity mode (FORGE_IDENTITY_MODE other than local), a request without the X-Forge-Effective-Org header a front end sets is refused with 403; in local identity mode, as Studio runs Forge, such a request is trusted with the organization it names.
+         * The organization\'s bindings. Outside local identity mode (FORGE_IDENTITY_MODE other than local), a request without the X-Forge-Effective-Org header a front end sets is refused with 403; in local identity mode, as Studio runs Forge, every request is the local organization\'s, whatever headers it carries, and a request naming another organization is refused with 403.
          * @summary List Dependency Bindings
-         * @param {string | null} [organizationId] The organization. Defaults to Forge\&#39;s local organization.
+         * @param {string} [organizationId] The organization. Defaults to Forge\&#39;s local organization.
          * @param {string | null} [appId] Only this app\&#39;s bindings.
+         * @param {boolean | null} [agentDefaults] Include agent defaults (match agent). Left out, the list has only key and type defaults, as before agent defaults.
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        async listDependencyBindings(organizationId?: string | null, appId?: string | null, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<Array<DependencyBinding>>> {
-            const localVarAxiosArgs = await localVarAxiosParamCreator.listDependencyBindings(organizationId, appId, options);
+        async listDependencyBindings(organizationId?: string, appId?: string | null, agentDefaults?: boolean | null, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<Array<DependencyBinding>>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.listDependencyBindings(organizationId, appId, agentDefaults, options);
             const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
             const localVarOperationServerBasePath = operationServerMap['DependenciesApi.listDependencyBindings']?.[localVarOperationServerIndex]?.url;
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
-         * The built-in implementations and those the organization added. Outside local identity mode (FORGE_IDENTITY_MODE other than local), a request without the X-Forge-Effective-Org header a front end sets is refused with 403; in local identity mode, as Studio runs Forge, such a request is trusted with the organization it names.
+         * The system defaults by type, read-only: what a need of each type gets when no binding covers it, and where that comes from (Forge\'s configuration or an implementation\'s default preset). Also the needs of the organization\'s installed apps that nothing binds. Identity rules are those of listDependencyBindings.
+         * @summary List Dependency Defaults
+         * @param {string | null} [organizationId] The organization. Defaults to Forge\&#39;s local organization.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async listDependencyDefaults(organizationId?: string | null, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<DependencyDefaults>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.listDependencyDefaults(organizationId, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['DependenciesApi.listDependencyDefaults']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
+         * The built-in implementations and those the organization added. Outside local identity mode (FORGE_IDENTITY_MODE other than local), a request without the X-Forge-Effective-Org header a front end sets is refused with 403; in local identity mode, as Studio runs Forge, every request is the local organization\'s, whatever headers it carries, and a request naming another organization is refused with 403.
          * @summary List Dependency Implementations
          * @param {string} [organizationId] The organization. Defaults to Forge\&#39;s local organization.
          * @param {string | null} [providedType] Only implementations of this type.
@@ -10606,10 +12044,50 @@ export const DependenciesApiFp = function(configuration?: Configuration) {
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
+         * A source\'s active agreements: the organization\'s, the caller\'s own, and can_manage. Takes the identity rule: the caller and organization are the local ones in local identity mode, else those X-Forge-Effective-User and X-Forge-Effective-Org vouch for.
+         * @summary List Effect Agreements
+         * @param {ListEffectAgreementsSourceKindEnum} sourceKind 
+         * @param {string | null} sourceId 
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async listEffectAgreements(sourceKind: ListEffectAgreementsSourceKindEnum, sourceId: string | null, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<EffectAgreementsResponse>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.listEffectAgreements(sourceKind, sourceId, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['DependenciesApi.listEffectAgreements']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
+         * The caller\'s own defaults in the organization, for its apps (agent-and-personal-defaults.md). Takes the identity rule: the caller and organization are the local ones in local identity mode, else those X-Forge-Effective-User and X-Forge-Effective-Org vouch for. A person reads and writes only their own defaults; membership is all it needs.
+         * @summary List My Dependency Defaults
+         * @param {string | null} [organizationId] 
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async listMyDependencyDefaults(organizationId?: string | null, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<Array<PersonalDependencyDefault>>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.listMyDependencyDefaults(organizationId, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['DependenciesApi.listMyDependencyDefaults']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
+         * Records an agreement to an effect the source declares now. scope org needs an organization admin (the local user in local identity mode; otherwise X-Forge-Effective-Role: org_admin, honoured only with FORGE_TRUST_ROLE_HEADER=1). Recording an agreement that is already active returns it with 200; concurrent requests end with one row.
+         * @summary Record Effect Agreement
+         * @param {EffectAgreementRequest} effectAgreementRequest 
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async recordEffectAgreement(effectAgreementRequest: EffectAgreementRequest, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<EffectAgreement>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.recordEffectAgreement(effectAgreementRequest, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['DependenciesApi.recordEffectAgreement']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
          * Replaces an agent class\'s registry entry for one app the organization installed, in the organization\'s own chats of the app only, or, for a host administrator only, for every app. An app override whose access (runtime, executable and arguments, image, package and extra packages, network, filesystem) goes beyond what the organization approved for the app\'s installed versions also needs a host administrator. Several organizations may each override the same app\'s class. A host administrator exists only in local identity mode: a request without effective identity headers, or one for the local user and organization.
          * @summary Save Agent Override
          * @param {AgentOverrideRequest} agentOverrideRequest 
-         * @param {string} [organizationId] The organization. Defaults to Forge\&#39;s local organization; a front end\&#39;s X-Forge-Effective-Org wins, and naming another is refused.
+         * @param {string} [organizationId] The organization. It may name only the caller\&#39;s (403 otherwise): Forge\&#39;s local organization in local identity mode, else the front end\&#39;s X-Forge-Effective-Org.
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
@@ -10649,6 +12127,20 @@ export const DependenciesApiFp = function(configuration?: Configuration) {
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
+         * Saves the caller\'s own default for an installed app, replacing one for the same need. Used only for the caller\'s launches, read before everyone\'s at each match. Takes the identity rule: the caller and organization are the local ones in local identity mode, else those X-Forge-Effective-User and X-Forge-Effective-Org vouch for. A person reads and writes only their own defaults; membership is all it needs.
+         * @summary Save My Dependency Default
+         * @param {PersonalDependencyDefaultRequest} personalDependencyDefaultRequest 
+         * @param {string} [organizationId] 
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async saveMyDependencyDefault(personalDependencyDefaultRequest: PersonalDependencyDefaultRequest, organizationId?: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<PersonalDependencyDefault>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.saveMyDependencyDefault(personalDependencyDefaultRequest, organizationId, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['DependenciesApi.saveMyDependencyDefault']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
          * Moves a profile to another stored version of its implementation.
          * @summary Update Profile Implementation
          * @param {string | null} profileId 
@@ -10661,6 +12153,19 @@ export const DependenciesApiFp = function(configuration?: Configuration) {
             const localVarAxiosArgs = await localVarAxiosParamCreator.updateDependencyProfileImplementation(profileId, updateProfileImplementationRequest, organizationId, options);
             const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
             const localVarOperationServerBasePath = operationServerMap['DependenciesApi.updateDependencyProfileImplementation']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
+         * Withdraws an agreement: an organization admin the organization\'s, any user their own. It applies at the next new launch; running agents continue.
+         * @summary Withdraw Effect Agreement
+         * @param {string | null} agreementId 
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async withdrawEffectAgreement(agreementId: string | null, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<EffectAgreement>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.withdrawEffectAgreement(agreementId, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['DependenciesApi.withdrawEffectAgreement']?.[localVarOperationServerIndex]?.url;
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
     }
@@ -10700,7 +12205,7 @@ export const DependenciesApiFactory = function (configuration?: Configuration, b
          * @throws {RequiredError}
          */
         deleteDependencyBinding(requestParameters: DependenciesApiDeleteDependencyBindingRequest, options?: RawAxiosRequestConfig): AxiosPromise<void> {
-            return localVarFp.deleteDependencyBinding(requestParameters.level, requestParameters.key, requestParameters.organizationId, requestParameters.appId, requestParameters.providedType, options).then((request) => request(axios, basePath));
+            return localVarFp.deleteDependencyBinding(requestParameters.level, requestParameters.organizationId, requestParameters.appId, requestParameters.match, requestParameters.agentId, requestParameters.key, requestParameters.providedType, options).then((request) => request(axios, basePath));
         },
         /**
          * Deletes a profile no chat uses. In one transaction, every binding that names it moves to rebind_to, or is deleted without it; a refusal changes nothing.
@@ -10709,8 +12214,28 @@ export const DependenciesApiFactory = function (configuration?: Configuration, b
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        deleteDependencyProfile(requestParameters: DependenciesApiDeleteDependencyProfileRequest, options?: RawAxiosRequestConfig): AxiosPromise<void> {
+        deleteDependencyProfile(requestParameters: DependenciesApiDeleteDependencyProfileRequest, options?: RawAxiosRequestConfig): AxiosPromise<DeleteDependencyProfileResponse> {
             return localVarFp.deleteDependencyProfile(requestParameters.profileId, requestParameters.organizationId, requestParameters.rebindTo, options).then((request) => request(axios, basePath));
+        },
+        /**
+         * Removes one of the caller\'s own defaults. Takes the identity rule: the caller and organization are the local ones in local identity mode, else those X-Forge-Effective-User and X-Forge-Effective-Org vouch for. A person reads and writes only their own defaults; membership is all it needs.
+         * @summary Delete My Dependency Default
+         * @param {DependenciesApiDeleteMyDependencyDefaultRequest} requestParameters Request parameters.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        deleteMyDependencyDefault(requestParameters: DependenciesApiDeleteMyDependencyDefaultRequest, options?: RawAxiosRequestConfig): AxiosPromise<void> {
+            return localVarFp.deleteMyDependencyDefault(requestParameters.appId, requestParameters.match, requestParameters.organizationId, requestParameters.agentId, requestParameters.key, requestParameters.providedType, options).then((request) => request(axios, basePath));
+        },
+        /**
+         * The JSON schema of everything a profile of an implementation version may set, for the caller in the organization: its settings, capabilities, provider, description, other names and, when the implementation declares credential slots, its own keys and sign-ins. Fields only an admin may change are readOnly for a member. Forge applies the same rules when a profile is saved.
+         * @summary Get Dependency Profile Schema
+         * @param {DependenciesApiGetDependencyProfileSchemaRequest} requestParameters Request parameters.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        getDependencyProfileSchema(requestParameters: DependenciesApiGetDependencyProfileSchemaRequest, options?: RawAxiosRequestConfig): AxiosPromise<{ [key: string]: any; }> {
+            return localVarFp.getDependencyProfileSchema(requestParameters.implementationId, requestParameters.version, requestParameters.organizationId, options).then((request) => request(axios, basePath));
         },
         /**
          * Lists the bindings and chats that use a profile, as deleting it would report them.
@@ -10753,17 +12278,27 @@ export const DependenciesApiFactory = function (configuration?: Configuration, b
             return localVarFp.listConfiguredDependencies(requestParameters.providedType, requestParameters.capability, requestParameters.includeUnavailable, options).then((request) => request(axios, basePath));
         },
         /**
-         * The organization\'s bindings. Outside local identity mode (FORGE_IDENTITY_MODE other than local), a request without the X-Forge-Effective-Org header a front end sets is refused with 403; in local identity mode, as Studio runs Forge, such a request is trusted with the organization it names.
+         * The organization\'s bindings. Outside local identity mode (FORGE_IDENTITY_MODE other than local), a request without the X-Forge-Effective-Org header a front end sets is refused with 403; in local identity mode, as Studio runs Forge, every request is the local organization\'s, whatever headers it carries, and a request naming another organization is refused with 403.
          * @summary List Dependency Bindings
          * @param {DependenciesApiListDependencyBindingsRequest} requestParameters Request parameters.
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
         listDependencyBindings(requestParameters: DependenciesApiListDependencyBindingsRequest = {}, options?: RawAxiosRequestConfig): AxiosPromise<Array<DependencyBinding>> {
-            return localVarFp.listDependencyBindings(requestParameters.organizationId, requestParameters.appId, options).then((request) => request(axios, basePath));
+            return localVarFp.listDependencyBindings(requestParameters.organizationId, requestParameters.appId, requestParameters.agentDefaults, options).then((request) => request(axios, basePath));
         },
         /**
-         * The built-in implementations and those the organization added. Outside local identity mode (FORGE_IDENTITY_MODE other than local), a request without the X-Forge-Effective-Org header a front end sets is refused with 403; in local identity mode, as Studio runs Forge, such a request is trusted with the organization it names.
+         * The system defaults by type, read-only: what a need of each type gets when no binding covers it, and where that comes from (Forge\'s configuration or an implementation\'s default preset). Also the needs of the organization\'s installed apps that nothing binds. Identity rules are those of listDependencyBindings.
+         * @summary List Dependency Defaults
+         * @param {DependenciesApiListDependencyDefaultsRequest} requestParameters Request parameters.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        listDependencyDefaults(requestParameters: DependenciesApiListDependencyDefaultsRequest = {}, options?: RawAxiosRequestConfig): AxiosPromise<DependencyDefaults> {
+            return localVarFp.listDependencyDefaults(requestParameters.organizationId, options).then((request) => request(axios, basePath));
+        },
+        /**
+         * The built-in implementations and those the organization added. Outside local identity mode (FORGE_IDENTITY_MODE other than local), a request without the X-Forge-Effective-Org header a front end sets is refused with 403; in local identity mode, as Studio runs Forge, every request is the local organization\'s, whatever headers it carries, and a request naming another organization is refused with 403.
          * @summary List Dependency Implementations
          * @param {DependenciesApiListDependencyImplementationsRequest} requestParameters Request parameters.
          * @param {*} [options] Override http request option.
@@ -10781,6 +12316,36 @@ export const DependenciesApiFactory = function (configuration?: Configuration, b
          */
         listDependencyProfiles(requestParameters: DependenciesApiListDependencyProfilesRequest = {}, options?: RawAxiosRequestConfig): AxiosPromise<Array<DependencyProfileListItem>> {
             return localVarFp.listDependencyProfiles(requestParameters.organizationId, options).then((request) => request(axios, basePath));
+        },
+        /**
+         * A source\'s active agreements: the organization\'s, the caller\'s own, and can_manage. Takes the identity rule: the caller and organization are the local ones in local identity mode, else those X-Forge-Effective-User and X-Forge-Effective-Org vouch for.
+         * @summary List Effect Agreements
+         * @param {DependenciesApiListEffectAgreementsRequest} requestParameters Request parameters.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        listEffectAgreements(requestParameters: DependenciesApiListEffectAgreementsRequest, options?: RawAxiosRequestConfig): AxiosPromise<EffectAgreementsResponse> {
+            return localVarFp.listEffectAgreements(requestParameters.sourceKind, requestParameters.sourceId, options).then((request) => request(axios, basePath));
+        },
+        /**
+         * The caller\'s own defaults in the organization, for its apps (agent-and-personal-defaults.md). Takes the identity rule: the caller and organization are the local ones in local identity mode, else those X-Forge-Effective-User and X-Forge-Effective-Org vouch for. A person reads and writes only their own defaults; membership is all it needs.
+         * @summary List My Dependency Defaults
+         * @param {DependenciesApiListMyDependencyDefaultsRequest} requestParameters Request parameters.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        listMyDependencyDefaults(requestParameters: DependenciesApiListMyDependencyDefaultsRequest = {}, options?: RawAxiosRequestConfig): AxiosPromise<Array<PersonalDependencyDefault>> {
+            return localVarFp.listMyDependencyDefaults(requestParameters.organizationId, options).then((request) => request(axios, basePath));
+        },
+        /**
+         * Records an agreement to an effect the source declares now. scope org needs an organization admin (the local user in local identity mode; otherwise X-Forge-Effective-Role: org_admin, honoured only with FORGE_TRUST_ROLE_HEADER=1). Recording an agreement that is already active returns it with 200; concurrent requests end with one row.
+         * @summary Record Effect Agreement
+         * @param {DependenciesApiRecordEffectAgreementRequest} requestParameters Request parameters.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        recordEffectAgreement(requestParameters: DependenciesApiRecordEffectAgreementRequest, options?: RawAxiosRequestConfig): AxiosPromise<EffectAgreement> {
+            return localVarFp.recordEffectAgreement(requestParameters.effectAgreementRequest, options).then((request) => request(axios, basePath));
         },
         /**
          * Replaces an agent class\'s registry entry for one app the organization installed, in the organization\'s own chats of the app only, or, for a host administrator only, for every app. An app override whose access (runtime, executable and arguments, image, package and extra packages, network, filesystem) goes beyond what the organization approved for the app\'s installed versions also needs a host administrator. Several organizations may each override the same app\'s class. A host administrator exists only in local identity mode: a request without effective identity headers, or one for the local user and organization.
@@ -10813,6 +12378,16 @@ export const DependenciesApiFactory = function (configuration?: Configuration, b
             return localVarFp.saveDependencyProfile(requestParameters.profileId, requestParameters.saveDependencyProfileRequest, requestParameters.organizationId, options).then((request) => request(axios, basePath));
         },
         /**
+         * Saves the caller\'s own default for an installed app, replacing one for the same need. Used only for the caller\'s launches, read before everyone\'s at each match. Takes the identity rule: the caller and organization are the local ones in local identity mode, else those X-Forge-Effective-User and X-Forge-Effective-Org vouch for. A person reads and writes only their own defaults; membership is all it needs.
+         * @summary Save My Dependency Default
+         * @param {DependenciesApiSaveMyDependencyDefaultRequest} requestParameters Request parameters.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        saveMyDependencyDefault(requestParameters: DependenciesApiSaveMyDependencyDefaultRequest, options?: RawAxiosRequestConfig): AxiosPromise<PersonalDependencyDefault> {
+            return localVarFp.saveMyDependencyDefault(requestParameters.personalDependencyDefaultRequest, requestParameters.organizationId, options).then((request) => request(axios, basePath));
+        },
+        /**
          * Moves a profile to another stored version of its implementation.
          * @summary Update Profile Implementation
          * @param {DependenciesApiUpdateDependencyProfileImplementationRequest} requestParameters Request parameters.
@@ -10821,6 +12396,16 @@ export const DependenciesApiFactory = function (configuration?: Configuration, b
          */
         updateDependencyProfileImplementation(requestParameters: DependenciesApiUpdateDependencyProfileImplementationRequest, options?: RawAxiosRequestConfig): AxiosPromise<DependencyProfile> {
             return localVarFp.updateDependencyProfileImplementation(requestParameters.profileId, requestParameters.updateProfileImplementationRequest, requestParameters.organizationId, options).then((request) => request(axios, basePath));
+        },
+        /**
+         * Withdraws an agreement: an organization admin the organization\'s, any user their own. It applies at the next new launch; running agents continue.
+         * @summary Withdraw Effect Agreement
+         * @param {DependenciesApiWithdrawEffectAgreementRequest} requestParameters Request parameters.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        withdrawEffectAgreement(requestParameters: DependenciesApiWithdrawEffectAgreementRequest, options?: RawAxiosRequestConfig): AxiosPromise<EffectAgreement> {
+            return localVarFp.withdrawEffectAgreement(requestParameters.agreementId, options).then((request) => request(axios, basePath));
         },
     };
 };
@@ -10847,7 +12432,7 @@ export interface DependenciesApiDeleteAgentOverrideRequest {
     readonly className: string | null
 
     /**
-     * The organization. Defaults to Forge\&#39;s local organization; a front end\&#39;s X-Forge-Effective-Org wins, and naming another is refused.
+     * The organization. It may name only the caller\&#39;s (403 otherwise): Forge\&#39;s local organization in local identity mode, else the front end\&#39;s X-Forge-Effective-Org.
      */
     readonly organizationId?: string
 
@@ -10867,11 +12452,6 @@ export interface DependenciesApiDeleteDependencyBindingRequest {
     readonly level: string | null
 
     /**
-     * The need key.
-     */
-    readonly key: string | null
-
-    /**
      * The organization. Defaults to Forge\&#39;s local organization.
      */
     readonly organizationId?: string
@@ -10880,6 +12460,21 @@ export interface DependenciesApiDeleteDependencyBindingRequest {
      * The app, for an app binding.
      */
     readonly appId?: string | null
+
+    /**
+     * key (the default), type, or agent (with agent_id).
+     */
+    readonly match?: DeleteDependencyBindingMatchEnum
+
+    /**
+     * The agent of an agent default (match agent).
+     */
+    readonly agentId?: string | null
+
+    /**
+     * The need key; omitted for a type default.
+     */
+    readonly key?: string | null
 
     /**
      * The need type.
@@ -10905,6 +12500,37 @@ export interface DependenciesApiDeleteDependencyProfileRequest {
 }
 
 /**
+ * Request parameters for deleteMyDependencyDefault operation in DependenciesApi.
+ */
+export interface DependenciesApiDeleteMyDependencyDefaultRequest {
+    readonly appId: string | null
+
+    readonly match: string | null
+
+    readonly organizationId?: string
+
+    readonly agentId?: string | null
+
+    readonly key?: string | null
+
+    readonly providedType?: string
+}
+
+/**
+ * Request parameters for getDependencyProfileSchema operation in DependenciesApi.
+ */
+export interface DependenciesApiGetDependencyProfileSchemaRequest {
+    readonly implementationId: string
+
+    readonly version: string
+
+    /**
+     * The organization. Defaults to Forge\&#39;s local organization.
+     */
+    readonly organizationId?: string
+}
+
+/**
  * Request parameters for getDependencyProfileUsage operation in DependenciesApi.
  */
 export interface DependenciesApiGetDependencyProfileUsageRequest {
@@ -10921,7 +12547,7 @@ export interface DependenciesApiGetDependencyProfileUsageRequest {
  */
 export interface DependenciesApiListAgentOverridesRequest {
     /**
-     * The organization. Defaults to Forge\&#39;s local organization; a front end\&#39;s X-Forge-Effective-Org wins, and naming another is refused.
+     * The organization. It may name only the caller\&#39;s (403 otherwise): Forge\&#39;s local organization in local identity mode, else the front end\&#39;s X-Forge-Effective-Org.
      */
     readonly organizationId?: string | null
 
@@ -10959,12 +12585,27 @@ export interface DependenciesApiListDependencyBindingsRequest {
     /**
      * The organization. Defaults to Forge\&#39;s local organization.
      */
-    readonly organizationId?: string | null
+    readonly organizationId?: string
 
     /**
      * Only this app\&#39;s bindings.
      */
     readonly appId?: string | null
+
+    /**
+     * Include agent defaults (match agent). Left out, the list has only key and type defaults, as before agent defaults.
+     */
+    readonly agentDefaults?: boolean | null
+}
+
+/**
+ * Request parameters for listDependencyDefaults operation in DependenciesApi.
+ */
+export interface DependenciesApiListDependencyDefaultsRequest {
+    /**
+     * The organization. Defaults to Forge\&#39;s local organization.
+     */
+    readonly organizationId?: string | null
 }
 
 /**
@@ -10993,13 +12634,36 @@ export interface DependenciesApiListDependencyProfilesRequest {
 }
 
 /**
+ * Request parameters for listEffectAgreements operation in DependenciesApi.
+ */
+export interface DependenciesApiListEffectAgreementsRequest {
+    readonly sourceKind: ListEffectAgreementsSourceKindEnum
+
+    readonly sourceId: string | null
+}
+
+/**
+ * Request parameters for listMyDependencyDefaults operation in DependenciesApi.
+ */
+export interface DependenciesApiListMyDependencyDefaultsRequest {
+    readonly organizationId?: string | null
+}
+
+/**
+ * Request parameters for recordEffectAgreement operation in DependenciesApi.
+ */
+export interface DependenciesApiRecordEffectAgreementRequest {
+    readonly effectAgreementRequest: EffectAgreementRequest
+}
+
+/**
  * Request parameters for saveAgentOverride operation in DependenciesApi.
  */
 export interface DependenciesApiSaveAgentOverrideRequest {
     readonly agentOverrideRequest: AgentOverrideRequest
 
     /**
-     * The organization. Defaults to Forge\&#39;s local organization; a front end\&#39;s X-Forge-Effective-Org wins, and naming another is refused.
+     * The organization. It may name only the caller\&#39;s (403 otherwise): Forge\&#39;s local organization in local identity mode, else the front end\&#39;s X-Forge-Effective-Org.
      */
     readonly organizationId?: string
 }
@@ -11031,6 +12695,15 @@ export interface DependenciesApiSaveDependencyProfileRequest {
 }
 
 /**
+ * Request parameters for saveMyDependencyDefault operation in DependenciesApi.
+ */
+export interface DependenciesApiSaveMyDependencyDefaultRequest {
+    readonly personalDependencyDefaultRequest: PersonalDependencyDefaultRequest
+
+    readonly organizationId?: string
+}
+
+/**
  * Request parameters for updateDependencyProfileImplementation operation in DependenciesApi.
  */
 export interface DependenciesApiUpdateDependencyProfileImplementationRequest {
@@ -11042,6 +12715,13 @@ export interface DependenciesApiUpdateDependencyProfileImplementationRequest {
      * The organization. Defaults to Forge\&#39;s local organization.
      */
     readonly organizationId?: string
+}
+
+/**
+ * Request parameters for withdrawEffectAgreement operation in DependenciesApi.
+ */
+export interface DependenciesApiWithdrawEffectAgreementRequest {
+    readonly agreementId: string | null
 }
 
 /**
@@ -11078,7 +12758,7 @@ export class DependenciesApi extends BaseAPI {
      * @throws {RequiredError}
      */
     public deleteDependencyBinding(requestParameters: DependenciesApiDeleteDependencyBindingRequest, options?: RawAxiosRequestConfig) {
-        return DependenciesApiFp(this.configuration).deleteDependencyBinding(requestParameters.level, requestParameters.key, requestParameters.organizationId, requestParameters.appId, requestParameters.providedType, options).then((request) => request(this.axios, this.basePath));
+        return DependenciesApiFp(this.configuration).deleteDependencyBinding(requestParameters.level, requestParameters.organizationId, requestParameters.appId, requestParameters.match, requestParameters.agentId, requestParameters.key, requestParameters.providedType, options).then((request) => request(this.axios, this.basePath));
     }
 
     /**
@@ -11090,6 +12770,28 @@ export class DependenciesApi extends BaseAPI {
      */
     public deleteDependencyProfile(requestParameters: DependenciesApiDeleteDependencyProfileRequest, options?: RawAxiosRequestConfig) {
         return DependenciesApiFp(this.configuration).deleteDependencyProfile(requestParameters.profileId, requestParameters.organizationId, requestParameters.rebindTo, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
+     * Removes one of the caller\'s own defaults. Takes the identity rule: the caller and organization are the local ones in local identity mode, else those X-Forge-Effective-User and X-Forge-Effective-Org vouch for. A person reads and writes only their own defaults; membership is all it needs.
+     * @summary Delete My Dependency Default
+     * @param {DependenciesApiDeleteMyDependencyDefaultRequest} requestParameters Request parameters.
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public deleteMyDependencyDefault(requestParameters: DependenciesApiDeleteMyDependencyDefaultRequest, options?: RawAxiosRequestConfig) {
+        return DependenciesApiFp(this.configuration).deleteMyDependencyDefault(requestParameters.appId, requestParameters.match, requestParameters.organizationId, requestParameters.agentId, requestParameters.key, requestParameters.providedType, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
+     * The JSON schema of everything a profile of an implementation version may set, for the caller in the organization: its settings, capabilities, provider, description, other names and, when the implementation declares credential slots, its own keys and sign-ins. Fields only an admin may change are readOnly for a member. Forge applies the same rules when a profile is saved.
+     * @summary Get Dependency Profile Schema
+     * @param {DependenciesApiGetDependencyProfileSchemaRequest} requestParameters Request parameters.
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public getDependencyProfileSchema(requestParameters: DependenciesApiGetDependencyProfileSchemaRequest, options?: RawAxiosRequestConfig) {
+        return DependenciesApiFp(this.configuration).getDependencyProfileSchema(requestParameters.implementationId, requestParameters.version, requestParameters.organizationId, options).then((request) => request(this.axios, this.basePath));
     }
 
     /**
@@ -11137,18 +12839,29 @@ export class DependenciesApi extends BaseAPI {
     }
 
     /**
-     * The organization\'s bindings. Outside local identity mode (FORGE_IDENTITY_MODE other than local), a request without the X-Forge-Effective-Org header a front end sets is refused with 403; in local identity mode, as Studio runs Forge, such a request is trusted with the organization it names.
+     * The organization\'s bindings. Outside local identity mode (FORGE_IDENTITY_MODE other than local), a request without the X-Forge-Effective-Org header a front end sets is refused with 403; in local identity mode, as Studio runs Forge, every request is the local organization\'s, whatever headers it carries, and a request naming another organization is refused with 403.
      * @summary List Dependency Bindings
      * @param {DependenciesApiListDependencyBindingsRequest} requestParameters Request parameters.
      * @param {*} [options] Override http request option.
      * @throws {RequiredError}
      */
     public listDependencyBindings(requestParameters: DependenciesApiListDependencyBindingsRequest = {}, options?: RawAxiosRequestConfig) {
-        return DependenciesApiFp(this.configuration).listDependencyBindings(requestParameters.organizationId, requestParameters.appId, options).then((request) => request(this.axios, this.basePath));
+        return DependenciesApiFp(this.configuration).listDependencyBindings(requestParameters.organizationId, requestParameters.appId, requestParameters.agentDefaults, options).then((request) => request(this.axios, this.basePath));
     }
 
     /**
-     * The built-in implementations and those the organization added. Outside local identity mode (FORGE_IDENTITY_MODE other than local), a request without the X-Forge-Effective-Org header a front end sets is refused with 403; in local identity mode, as Studio runs Forge, such a request is trusted with the organization it names.
+     * The system defaults by type, read-only: what a need of each type gets when no binding covers it, and where that comes from (Forge\'s configuration or an implementation\'s default preset). Also the needs of the organization\'s installed apps that nothing binds. Identity rules are those of listDependencyBindings.
+     * @summary List Dependency Defaults
+     * @param {DependenciesApiListDependencyDefaultsRequest} requestParameters Request parameters.
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public listDependencyDefaults(requestParameters: DependenciesApiListDependencyDefaultsRequest = {}, options?: RawAxiosRequestConfig) {
+        return DependenciesApiFp(this.configuration).listDependencyDefaults(requestParameters.organizationId, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
+     * The built-in implementations and those the organization added. Outside local identity mode (FORGE_IDENTITY_MODE other than local), a request without the X-Forge-Effective-Org header a front end sets is refused with 403; in local identity mode, as Studio runs Forge, every request is the local organization\'s, whatever headers it carries, and a request naming another organization is refused with 403.
      * @summary List Dependency Implementations
      * @param {DependenciesApiListDependencyImplementationsRequest} requestParameters Request parameters.
      * @param {*} [options] Override http request option.
@@ -11167,6 +12880,39 @@ export class DependenciesApi extends BaseAPI {
      */
     public listDependencyProfiles(requestParameters: DependenciesApiListDependencyProfilesRequest = {}, options?: RawAxiosRequestConfig) {
         return DependenciesApiFp(this.configuration).listDependencyProfiles(requestParameters.organizationId, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
+     * A source\'s active agreements: the organization\'s, the caller\'s own, and can_manage. Takes the identity rule: the caller and organization are the local ones in local identity mode, else those X-Forge-Effective-User and X-Forge-Effective-Org vouch for.
+     * @summary List Effect Agreements
+     * @param {DependenciesApiListEffectAgreementsRequest} requestParameters Request parameters.
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public listEffectAgreements(requestParameters: DependenciesApiListEffectAgreementsRequest, options?: RawAxiosRequestConfig) {
+        return DependenciesApiFp(this.configuration).listEffectAgreements(requestParameters.sourceKind, requestParameters.sourceId, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
+     * The caller\'s own defaults in the organization, for its apps (agent-and-personal-defaults.md). Takes the identity rule: the caller and organization are the local ones in local identity mode, else those X-Forge-Effective-User and X-Forge-Effective-Org vouch for. A person reads and writes only their own defaults; membership is all it needs.
+     * @summary List My Dependency Defaults
+     * @param {DependenciesApiListMyDependencyDefaultsRequest} requestParameters Request parameters.
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public listMyDependencyDefaults(requestParameters: DependenciesApiListMyDependencyDefaultsRequest = {}, options?: RawAxiosRequestConfig) {
+        return DependenciesApiFp(this.configuration).listMyDependencyDefaults(requestParameters.organizationId, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
+     * Records an agreement to an effect the source declares now. scope org needs an organization admin (the local user in local identity mode; otherwise X-Forge-Effective-Role: org_admin, honoured only with FORGE_TRUST_ROLE_HEADER=1). Recording an agreement that is already active returns it with 200; concurrent requests end with one row.
+     * @summary Record Effect Agreement
+     * @param {DependenciesApiRecordEffectAgreementRequest} requestParameters Request parameters.
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public recordEffectAgreement(requestParameters: DependenciesApiRecordEffectAgreementRequest, options?: RawAxiosRequestConfig) {
+        return DependenciesApiFp(this.configuration).recordEffectAgreement(requestParameters.effectAgreementRequest, options).then((request) => request(this.axios, this.basePath));
     }
 
     /**
@@ -11203,6 +12949,17 @@ export class DependenciesApi extends BaseAPI {
     }
 
     /**
+     * Saves the caller\'s own default for an installed app, replacing one for the same need. Used only for the caller\'s launches, read before everyone\'s at each match. Takes the identity rule: the caller and organization are the local ones in local identity mode, else those X-Forge-Effective-User and X-Forge-Effective-Org vouch for. A person reads and writes only their own defaults; membership is all it needs.
+     * @summary Save My Dependency Default
+     * @param {DependenciesApiSaveMyDependencyDefaultRequest} requestParameters Request parameters.
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public saveMyDependencyDefault(requestParameters: DependenciesApiSaveMyDependencyDefaultRequest, options?: RawAxiosRequestConfig) {
+        return DependenciesApiFp(this.configuration).saveMyDependencyDefault(requestParameters.personalDependencyDefaultRequest, requestParameters.organizationId, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
      * Moves a profile to another stored version of its implementation.
      * @summary Update Profile Implementation
      * @param {DependenciesApiUpdateDependencyProfileImplementationRequest} requestParameters Request parameters.
@@ -11212,8 +12969,30 @@ export class DependenciesApi extends BaseAPI {
     public updateDependencyProfileImplementation(requestParameters: DependenciesApiUpdateDependencyProfileImplementationRequest, options?: RawAxiosRequestConfig) {
         return DependenciesApiFp(this.configuration).updateDependencyProfileImplementation(requestParameters.profileId, requestParameters.updateProfileImplementationRequest, requestParameters.organizationId, options).then((request) => request(this.axios, this.basePath));
     }
+
+    /**
+     * Withdraws an agreement: an organization admin the organization\'s, any user their own. It applies at the next new launch; running agents continue.
+     * @summary Withdraw Effect Agreement
+     * @param {DependenciesApiWithdrawEffectAgreementRequest} requestParameters Request parameters.
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public withdrawEffectAgreement(requestParameters: DependenciesApiWithdrawEffectAgreementRequest, options?: RawAxiosRequestConfig) {
+        return DependenciesApiFp(this.configuration).withdrawEffectAgreement(requestParameters.agreementId, options).then((request) => request(this.axios, this.basePath));
+    }
 }
 
+export const DeleteDependencyBindingMatchEnum = {
+    Key: 'key',
+    Type: 'type',
+    Agent: 'agent',
+} as const;
+export type DeleteDependencyBindingMatchEnum = typeof DeleteDependencyBindingMatchEnum[keyof typeof DeleteDependencyBindingMatchEnum];
+export const ListEffectAgreementsSourceKindEnum = {
+    Implementation: 'implementation',
+    Agent: 'agent',
+} as const;
+export type ListEffectAgreementsSourceKindEnum = typeof ListEffectAgreementsSourceKindEnum[keyof typeof ListEffectAgreementsSourceKindEnum];
 
 
 /**
@@ -12378,7 +14157,7 @@ export class OauthApi extends BaseAPI {
 export const OrganizationsApiAxiosParamCreator = function (configuration?: Configuration) {
     return {
         /**
-         * 
+         * The organization\'s guilds the caller may open (guild.open): those they created or are a member of. The path may name only the caller\'s organization.
          * @summary Get Guilds For Organization
          * @param {string} organizationId 
          * @param {Array<string> | null} [statuses] 
@@ -12635,7 +14414,7 @@ export const OrganizationsApiFp = function(configuration?: Configuration) {
     const localVarAxiosParamCreator = OrganizationsApiAxiosParamCreator(configuration)
     return {
         /**
-         * 
+         * The organization\'s guilds the caller may open (guild.open): those they created or are a member of. The path may name only the caller\'s organization.
          * @summary Get Guilds For Organization
          * @param {string} organizationId 
          * @param {Array<string> | null} [statuses] 
@@ -12731,7 +14510,7 @@ export const OrganizationsApiFactory = function (configuration?: Configuration, 
     const localVarFp = OrganizationsApiFp(configuration)
     return {
         /**
-         * 
+         * The organization\'s guilds the caller may open (guild.open): those they created or are a member of. The path may name only the caller\'s organization.
          * @summary Get Guilds For Organization
          * @param {OrganizationsApiGetGuildsForOrganizationRequest} requestParameters Request parameters.
          * @param {*} [options] Override http request option.
@@ -12858,7 +14637,7 @@ export interface OrganizationsApiUnshareBlueprintWithOrganizationRequest {
  */
 export class OrganizationsApi extends BaseAPI {
     /**
-     * 
+     * The organization\'s guilds the caller may open (guild.open): those they created or are a member of. The path may name only the caller\'s organization.
      * @summary Get Guilds For Organization
      * @param {OrganizationsApiGetGuildsForOrganizationRequest} requestParameters Request parameters.
      * @param {*} [options] Override http request option.
@@ -13382,7 +15161,7 @@ export const UsersApiAxiosParamCreator = function (configuration?: Configuration
             };
         },
         /**
-         * 
+         * The caller\'s guilds. The path may name only the caller (the local user in local identity mode, else the one X-Forge-Effective-User vouches for), and org_id only the caller\'s organization.
          * @summary Get Guilds For User
          * @param {string} userId 
          * @param {string | null} [orgId] 
@@ -13418,6 +15197,36 @@ export const UsersApiAxiosParamCreator = function (configuration?: Configuration
             if (sqldb !== undefined) {
                 localVarQueryParameter['sqldb'] = sqldb;
             }
+
+            localVarHeaderParameter['Accept'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
+         * The organization permissions the caller holds that this Forge accepts now. Takes the identity rule: the caller and organization are the local ones in local identity mode, else those X-Forge-Effective-User and X-Forge-Effective-Org vouch for. The guild permissions are on GET /api/guilds/{guild_id}.
+         * @summary Get My Permissions
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        getMyPermissions: async (options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            const localVarPath = `/api/me/permissions`;
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'GET', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
 
             localVarHeaderParameter['Accept'] = 'application/json';
 
@@ -13552,7 +15361,7 @@ export const UsersApiFp = function(configuration?: Configuration) {
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
-         * 
+         * The caller\'s guilds. The path may name only the caller (the local user in local identity mode, else the one X-Forge-Effective-User vouches for), and org_id only the caller\'s organization.
          * @summary Get Guilds For User
          * @param {string} userId 
          * @param {string | null} [orgId] 
@@ -13565,6 +15374,18 @@ export const UsersApiFp = function(configuration?: Configuration) {
             const localVarAxiosArgs = await localVarAxiosParamCreator.getGuildsForUser(userId, orgId, statuses, sqldb, options);
             const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
             const localVarOperationServerBasePath = operationServerMap['UsersApi.getGuildsForUser']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
+         * The organization permissions the caller holds that this Forge accepts now. Takes the identity rule: the caller and organization are the local ones in local identity mode, else those X-Forge-Effective-User and X-Forge-Effective-Org vouch for. The guild permissions are on GET /api/guilds/{guild_id}.
+         * @summary Get My Permissions
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async getMyPermissions(options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<PermissionsResponse>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.getMyPermissions(options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['UsersApi.getMyPermissions']?.[localVarOperationServerIndex]?.url;
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
@@ -13626,7 +15447,7 @@ export const UsersApiFactory = function (configuration?: Configuration, basePath
             return localVarFp.getAccessibleBlueprintsByUserId(requestParameters.userId, requestParameters.orgId, requestParameters.sqldb, options).then((request) => request(axios, basePath));
         },
         /**
-         * 
+         * The caller\'s guilds. The path may name only the caller (the local user in local identity mode, else the one X-Forge-Effective-User vouches for), and org_id only the caller\'s organization.
          * @summary Get Guilds For User
          * @param {UsersApiGetGuildsForUserRequest} requestParameters Request parameters.
          * @param {*} [options] Override http request option.
@@ -13634,6 +15455,15 @@ export const UsersApiFactory = function (configuration?: Configuration, basePath
          */
         getGuildsForUser(requestParameters: UsersApiGetGuildsForUserRequest, options?: RawAxiosRequestConfig): AxiosPromise<Array<BasicGuildInfo>> {
             return localVarFp.getGuildsForUser(requestParameters.userId, requestParameters.orgId, requestParameters.statuses, requestParameters.sqldb, options).then((request) => request(axios, basePath));
+        },
+        /**
+         * The organization permissions the caller holds that this Forge accepts now. Takes the identity rule: the caller and organization are the local ones in local identity mode, else those X-Forge-Effective-User and X-Forge-Effective-Org vouch for. The guild permissions are on GET /api/guilds/{guild_id}.
+         * @summary Get My Permissions
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        getMyPermissions(options?: RawAxiosRequestConfig): AxiosPromise<PermissionsResponse> {
+            return localVarFp.getMyPermissions(options).then((request) => request(axios, basePath));
         },
         /**
          * 
@@ -13740,7 +15570,7 @@ export class UsersApi extends BaseAPI {
     }
 
     /**
-     * 
+     * The caller\'s guilds. The path may name only the caller (the local user in local identity mode, else the one X-Forge-Effective-User vouches for), and org_id only the caller\'s organization.
      * @summary Get Guilds For User
      * @param {UsersApiGetGuildsForUserRequest} requestParameters Request parameters.
      * @param {*} [options] Override http request option.
@@ -13748,6 +15578,16 @@ export class UsersApi extends BaseAPI {
      */
     public getGuildsForUser(requestParameters: UsersApiGetGuildsForUserRequest, options?: RawAxiosRequestConfig) {
         return UsersApiFp(this.configuration).getGuildsForUser(requestParameters.userId, requestParameters.orgId, requestParameters.statuses, requestParameters.sqldb, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
+     * The organization permissions the caller holds that this Forge accepts now. Takes the identity rule: the caller and organization are the local ones in local identity mode, else those X-Forge-Effective-User and X-Forge-Effective-Org vouch for. The guild permissions are on GET /api/guilds/{guild_id}.
+     * @summary Get My Permissions
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public getMyPermissions(options?: RawAxiosRequestConfig) {
+        return UsersApiFp(this.configuration).getMyPermissions(options).then((request) => request(this.axios, this.basePath));
     }
 
     /**

@@ -21,7 +21,7 @@ func TestDrainAgentOutput(t *testing.T) {
 	for _, size := range []int{10, 65536, 65537, 3 * 1024 * 1024} {
 		var logs bytes.Buffer
 		logger := slog.New(slog.NewJSONHandler(&logs, nil)).With("agent_id", "test-agent")
-		drainAgentOutput(strings.NewReader("hello\n"+strings.Repeat("x", size)+"\nmarker\nlast"), logger, slog.LevelInfo, "agent_stdout")
+		drainAgentOutput(strings.NewReader("hello\n"+strings.Repeat("x", size)+"\nmarker\nlast"), logger, slog.LevelInfo, "agent_stdout", nil)
 		output := logs.String()
 		if !strings.Contains(output, `"msg":"marker"`) || !strings.Contains(output, `"msg":"last"`) || !strings.Contains(output, `"agent_id":"test-agent"`) {
 			t.Fatalf("missing output for size %d", size)
@@ -34,12 +34,12 @@ func TestDrainAgentOutput(t *testing.T) {
 		}
 	}
 	var logs bytes.Buffer
-	drainAgentOutput(outputFailure{}, slog.New(slog.NewJSONHandler(&logs, nil)), slog.LevelError, "agent_stderr")
+	drainAgentOutput(outputFailure{}, slog.New(slog.NewJSONHandler(&logs, nil)), slog.LevelError, "agent_stderr", nil)
 	if !strings.Contains(logs.String(), "reader failed") {
 		t.Fatal("reader failure not logged")
 	}
 	logs.Reset()
-	drainAgentOutput(strings.NewReader(""), slog.New(slog.NewJSONHandler(&logs, nil)), slog.LevelInfo, "agent_stdout")
+	drainAgentOutput(strings.NewReader(""), slog.New(slog.NewJSONHandler(&logs, nil)), slog.LevelInfo, "agent_stdout", nil)
 	if logs.Len() != 0 {
 		t.Fatal("EOF logged as error")
 	}
@@ -62,7 +62,7 @@ func TestOversizedAgentOutputDoesNotBlockChild(t *testing.T) {
 	if err = cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	drainAgentOutput(pipe, slog.New(slog.NewJSONHandler(&logs, nil)), slog.LevelInfo, "agent_stdout")
+	drainAgentOutput(pipe, slog.New(slog.NewJSONHandler(&logs, nil)), slog.LevelInfo, "agent_stdout", nil)
 	if err = cmd.Wait(); err != nil {
 		t.Fatal(err)
 	}

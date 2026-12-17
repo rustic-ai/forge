@@ -23,19 +23,20 @@ import (
 )
 
 var (
-	appInitTemplate    string
-	appInitID          string
-	appInitName        string
-	appInitPublisher   string
-	appHostRegistry    string
-	appImplementations string
-	appPackOutput      string
-	appPackNoLock      bool
-	appPackNoLicenses  bool
-	appInstallServer   string
-	appInstallJSONOut  bool
-	appInstallUser     string
-	appInstallOrg      string
+	appInitTemplate     string
+	appInitID           string
+	appInitName         string
+	appInitPublisher    string
+	appHostRegistry     string
+	appImplementations  string
+	appPackOutput       string
+	appPackNoLock       bool
+	appValidatePrevious string
+	appPackNoLicenses   bool
+	appInstallServer    string
+	appInstallJSONOut   bool
+	appInstallUser      string
+	appInstallOrg       string
 )
 
 // AppCmd groups the commands that build and install .rustic app packages.
@@ -66,6 +67,13 @@ var appValidateCmd = &cobra.Command{
 		pkg, report, _, err := buildApp(cmd, args[0])
 		if err != nil {
 			return err
+		}
+		if appValidatePrevious != "" && pkg != nil {
+			previous, err := readPreviousApp(appValidatePrevious)
+			if err != nil {
+				return fmt.Errorf("--previous: %w", err)
+			}
+			report.Warnings = append(report.Warnings, app.DroppedFieldAgents(previous, pkg)...)
 		}
 		printReport(cmd.OutOrStdout(), pkg, report)
 		if !report.OK() {
@@ -292,6 +300,24 @@ func uniqueValues(m map[string]string) map[string]bool {
 	return set
 }
 
+// readPreviousApp reads the version an app's new one replaces: a .rustic
+// package, or an app source folder.
+func readPreviousApp(path string) (*app.Package, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, err
+	}
+	if info.IsDir() {
+		pkg, _, err := app.Build(path, &app.Host{})
+		return pkg, err
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	return app.Read(data)
+}
+
 func buildApp(cmd *cobra.Command, dir string) (*app.Package, app.Report, *app.Host, error) {
 	registryPath := appHostRegistry
 	if registryPath == "" {
@@ -377,6 +403,7 @@ func init() {
 		cmd.Flags().StringVar(&appHostRegistry, "registry", "", "host agent registry to check against (default $FORGE_AGENT_REGISTRY)")
 		cmd.Flags().StringVar(&appImplementations, "implementations", "", "folder of dependency implementations whose packages an app may not ship (default $FORGE_IMPLEMENTATIONS_DIR)")
 	}
+	appValidateCmd.Flags().StringVar(&appValidatePrevious, "previous", "", "the version this one replaces (.rustic package or app folder): warn of agents its launch fields target that lose their id")
 	appPackCmd.Flags().StringVarP(&appPackOutput, "output", "o", "", "output file or folder (default <id>-<version>.rustic)")
 	appPackCmd.Flags().BoolVar(&appPackNoLock, "no-lock", false, "don't write locks or an SBOM; agents then resolve packages at launch (pack still installs each environment to read its classes)")
 	appPackCmd.Flags().BoolVar(&appPackNoLicenses, "no-licenses", false, "skip installing each environment to read licences; faster, but the SBOM has no licences")

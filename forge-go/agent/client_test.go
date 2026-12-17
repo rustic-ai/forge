@@ -17,7 +17,9 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/rustic-ai/forge/forge-go/control"
+	"github.com/rustic-ai/forge/forge-go/nodestate"
 	"github.com/rustic-ai/forge/forge-go/protocol"
+	"github.com/rustic-ai/forge/forge-go/version"
 )
 
 func TestStartClient_ConsumesNodeQueueAndLaunches(t *testing.T) {
@@ -73,6 +75,17 @@ entries:
 	}()
 
 	time.Sleep(300 * time.Millisecond)
+
+	// The node writes its own lease and inventory to the store, with a TTL the store enforces.
+	leases := nodestate.NewRedisLeaseStore(rdb)
+	var record *nodestate.NodeRecord
+	require.Eventually(t, func() bool {
+		record, err = leases.Get(context.Background(), nodeID)
+		return err == nil && record != nil
+	}, 5*time.Second, 50*time.Millisecond, "the node wrote no lease")
+	assert.NotEmpty(t, record.Incarnation)
+	assert.Equal(t, 2, record.Capacity.CPUs)
+	assert.Positive(t, mr.TTL("forge:node:"+nodeID), "the store expires the lease")
 
 	req := &protocol.SpawnRequest{
 		RequestID: "spawn-client-test-1",
@@ -267,4 +280,77 @@ entries:
 	}
 
 	assert.Equal(t, int32(1), deregisterCount.Load())
+}
+
+// A node the server refuses as older keeps retrying, sending its Forge version, and starts once
+// the server accepts it (agent-state-authority.md, "Upgrade order").
+func TestStartClient_RetriesRegistrationRefusedAsOlder(t *testing.T) {
+	mr, err := miniredis.Run()
+	require.NoError(t, err)
+	defer mr.Close()
+
+	origInterval := registrationRetryInterval
+	registrationRetryInterval = 50 * time.Millisecond
+	t.Cleanup(func() { registrationRetryInterval = origInterval })
+
+	var attempts atomic.Int32
+	versions := make(chan string, 16)
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /nodes/register", func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]interface{}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		v, _ := body["forge_version"].(string)
+		versions <- v
+		if attempts.Add(1) <= 2 {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusUpgradeRequired)
+			_, _ = w.Write([]byte(`{"detail":"Forge node 0.0.1 is older than this server (9.9.9). Upgrade nodes before servers."}`))
+			return
+		}
+		w.WriteHeader(http.StatusCreated)
+	})
+	mux.HandleFunc("POST /nodes/{node_id}/heartbeat", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusOK) })
+	mux.HandleFunc("DELETE /nodes/{node_id}", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusNoContent) })
+	ts := httptest.NewServer(mux)
+	defer ts.Close()
+
+	regPath := filepath.Join(t.TempDir(), "reg.yaml")
+	require.NoError(t, os.WriteFile(regPath, []byte("entries:\n  - id: TestAgent\n    class_name: \"rustic_ai.core.test.Agent\"\n    runtime: binary\n    executable: \"/bin/echo\"\n"), 0644))
+	t.Setenv("FORGE_AGENT_REGISTRY", regPath)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- StartClient(ctx, &ClientConfig{
+			ServerURL: ts.URL, RedisURL: mr.Addr(), DataDir: t.TempDir(), NodeID: "client-node-old",
+			CPUs: 2, Memory: 1024, MetricsAddr: "127.0.0.1:0",
+		})
+	}()
+
+	require.Eventually(t, func() bool { return attempts.Load() >= 3 }, 10*time.Second, 20*time.Millisecond,
+		"a refused node must keep retrying its registration")
+	select {
+	case err := <-errCh:
+		t.Fatalf("client exited after a refusal: %v", err)
+	default:
+	}
+	for i := 0; i < 3; i++ {
+		assert.Equal(t, version.Version, <-versions, "registration must carry the node's Forge version")
+	}
+
+	cancel()
+	select {
+	case err := <-errCh:
+		require.NoError(t, err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("client did not stop after cancel")
+	}
+}
+
+func TestBuiltInNodeID(t *testing.T) {
+	assert.Equal(t, "", builtInNodeID(&ServerConfig{ClientNodeID: "desktop-node"}), "no built-in node without --with-client")
+	assert.Equal(t, "desktop-node", builtInNodeID(&ServerConfig{WithClient: true, ClientNodeID: " desktop-node "}))
+	hostname, _ := os.Hostname()
+	assert.Equal(t, hostname, builtInNodeID(&ServerConfig{WithClient: true}), "--client-node-id defaults to the hostname")
 }

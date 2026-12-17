@@ -49,19 +49,19 @@ llm_local:
 	serp := protocol.NewAgentSpec()
 	serp.ID, serp.Name, serp.ClassName = "serp", "Search", "rustic_ai.core.test.SERPAgent"
 	serp.Resources.Secrets = []string{"MUST_NOT_BE_USED"}
-	resolved, err := ResolveAgentCredentialRequirements(&serp, nil, reg, db, testOrgID)
+	resolved, err := ResolveAgentCredentialRequirements(&serp, nil, nil, reg, db, testOrgID)
 	require.NoError(t, err)
 	require.Len(t, resolved.Secrets, 1)
 	require.Equal(t, "SERP_API_KEY", resolved.Secrets[0].Key)
 
 	llm := protocol.NewAgentSpec()
 	llm.ID, llm.Name, llm.ClassName = "llm", "LLM", "rustic_ai.core.test.LLMAgent"
-	resolved, err = ResolveAgentCredentialRequirements(&llm, []string{"llm_openai"}, reg, db, testOrgID)
+	resolved, err = ResolveAgentCredentialRequirements(&llm, nil, []string{"llm_openai"}, reg, db, testOrgID)
 	require.NoError(t, err)
 	require.Len(t, resolved.Secrets, 1)
 	require.Equal(t, "OPENAI_API_KEY", resolved.Secrets[0].Key)
 
-	resolved, err = ResolveAgentCredentialRequirements(&llm, []string{"llm_local"}, reg, db, testOrgID)
+	resolved, err = ResolveAgentCredentialRequirements(&llm, nil, []string{"llm_local"}, reg, db, testOrgID)
 	require.NoError(t, err)
 	require.Empty(t, resolved.Secrets)
 }
@@ -95,7 +95,7 @@ func TestResolveAgentCredentialRequirementsRejectsConflictingDeclarations(t *tes
 
 	agent := protocol.NewAgentSpec()
 	agent.ID, agent.Name, agent.ClassName = "agent", "Agent", "rustic_ai.core.test.Agent"
-	_, err = ResolveAgentCredentialRequirements(&agent, []string{"profile"}, reg, db, testOrgID)
+	_, err = ResolveAgentCredentialRequirements(&agent, nil, []string{"profile"}, reg, db, testOrgID)
 	require.ErrorContains(t, err, "conflicting declarations")
 }
 

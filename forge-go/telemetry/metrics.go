@@ -13,6 +13,7 @@ import (
 	otelprom "go.opentelemetry.io/otel/exporters/prometheus"
 	metricapi "go.opentelemetry.io/otel/metric"
 	metricnoop "go.opentelemetry.io/otel/metric/noop"
+	"go.opentelemetry.io/otel/sdk/instrumentation"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 )
 
@@ -32,7 +33,8 @@ type metricState struct {
 	agentsRunning metricapi.Float64Gauge
 	placeDuration metricapi.Float64Histogram
 	placeErrors   metricapi.Int64Counter
-	agentEvict    metricapi.Int64Counter
+	authority     authorityMetrics
+	nodeRefusals  metricapi.Int64Counter
 	availableSlot metricapi.Float64Gauge
 	nodeCPU       metricapi.Float64Gauge
 	nodeRAM       metricapi.Float64Gauge
@@ -163,8 +165,10 @@ func AddSchedulerPlacementError() {
 	currentMetricState().placeErrors.Add(context.Background(), 1)
 }
 
-func AddAgentEviction() {
-	currentMetricState().agentEvict.Add(context.Background(), 1)
+// AddNodeVersionRefusal counts a node registration refused because the node runs an older Forge
+// than the server.
+func AddNodeVersionRefusal() {
+	currentMetricState().nodeRefusals.Add(context.Background(), 1)
 }
 
 func SetAvailableAgentSlots(total float64) {
@@ -284,6 +288,13 @@ func resetMetricProvider() {
 
 func metricViews() []sdkmetric.View {
 	return []sdkmetric.View{
+		// gocloud.dev/blob meters each driver (fileblob, s3blob, memblob) under its own scope with the
+		// same metric names and labels. Without scope labels, a process using two drivers (a log store
+		// and a filesystem on different backends) collects duplicates and /metrics answers 500.
+		sdkmetric.NewView(
+			sdkmetric.Instrument{Scope: instrumentation.Scope{Name: "gocloud.dev/blob"}},
+			sdkmetric.Stream{Aggregation: sdkmetric.AggregationDrop{}},
+		),
 		histogramView("forge_api_request_duration_seconds", prometheus.DefBuckets),
 		histogramView("forge_message_lead_time_seconds", prometheus.DefBuckets),
 		histogramView("forge_node_heartbeat_latency_seconds", prometheus.DefBuckets),
@@ -381,7 +392,10 @@ func newMetricState(provider metricapi.MeterProvider, handler http.Handler) (*me
 	if state.placeErrors, err = meter.Int64Counter("forge_scheduler_placement_errors", metricapi.WithDescription("Tracks when the Best Fit algorithm fails to find hardware")); err != nil {
 		return nil, err
 	}
-	if state.agentEvict, err = meter.Int64Counter("forge_agent_evictions", metricapi.WithDescription("When a node dies, how many agents had to be rescheduled or evicted")); err != nil {
+	if state.authority, err = newAuthorityMetrics(meter); err != nil {
+		return nil, err
+	}
+	if state.nodeRefusals, err = meter.Int64Counter("forge_node_version_refusals", metricapi.WithDescription("Node registrations refused because the node runs an older Forge than the server")); err != nil {
 		return nil, err
 	}
 	if state.availableSlot, err = meter.Float64Gauge("forge_available_agent_slots", metricapi.WithDescription("Sum of max_agents across healthy nodes minus current running agents")); err != nil {

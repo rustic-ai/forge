@@ -74,3 +74,26 @@ func TestRoutingRuleHash_StableDeterministic(t *testing.T) {
 		t.Fatalf("expected deterministic hash; got %s != %s", first, second)
 	}
 }
+
+func TestRoutingRuleHash_IgnoresPresentation(t *testing.T) {
+	agentType := "rustic_ai.core.agents.utils.user_proxy_agent.UserProxyAgent"
+	plain := &protocol.RoutingRule{
+		AgentType:   &agentType,
+		Destination: &protocol.RoutingDestination{Topics: protocol.TopicsFromSlice([]string{"user_message_broadcast"})},
+	}
+	step := protocol.PresentationStep
+	withStep := *plain
+	withStep.Presentation = &step
+
+	ha, err := RoutingRuleHash(plain)
+	if err != nil {
+		t.Fatalf("hash plain: %v", err)
+	}
+	hb, err := RoutingRuleHash(&withStep)
+	if err != nil {
+		t.Fatalf("hash with presentation: %v", err)
+	}
+	if ha != hb {
+		t.Fatalf("presentation changed the hash: %s != %s", ha, hb)
+	}
+}

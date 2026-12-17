@@ -368,15 +368,25 @@ func (s *Server) orgStores(orgID string) ([]parsedStore, error) {
 	return stores, nil
 }
 
-func (s *Server) storeUserID(r *http.Request, fromBody string) string {
-	userID := strings.TrimSpace(r.URL.Query().Get("user_id"))
-	if userID == "" {
-		userID = strings.TrimSpace(fromBody)
+// storeUserID is the user a store request is for: the caller, by the identity
+// rule (identity.go). The query's user_id and the body's may name only the
+// caller. It answers the request when it refuses.
+func (s *Server) storeUserID(w http.ResponseWriter, r *http.Request, fromBody string) (string, bool) {
+	named := strings.TrimSpace(r.URL.Query().Get("user_id"))
+	if body := strings.TrimSpace(fromBody); named == "" {
+		named = body
+	} else if body != "" && body != named {
+		ReplyError(w, http.StatusForbidden, "the request names another user")
+		return "", false
+	}
+	userID, ok := s.requestUser(w, r, named)
+	if !ok {
+		return "", false
 	}
 	if userID == "" && s.localUI != nil {
 		userID = s.localUI.user.ID
 	}
-	return userID
+	return userID, true
 }
 
 func decodeOptionalJSON(r *http.Request, out interface{}) error {
@@ -447,7 +457,10 @@ func (s *Server) handleAddAppStore() http.HandlerFunc {
 			return
 		}
 
-		userID := s.storeUserID(r, req.UserID)
+		userID, userOK := s.storeUserID(w, r, req.UserID)
+		if !userOK {
+			return
+		}
 		var id string
 		if existing != nil {
 			id = existing.ID
@@ -704,6 +717,10 @@ func (s *Server) handleListStoreDependencies() http.HandlerFunc {
 				continue
 			}
 			for _, dep := range parsed.catalog.DependencyReleases() {
+				// A version needing a newer Forge isn't listed (compatibility-policy.md).
+				if !dep.ForgeAccepts(version.Version) {
+					continue
+				}
 				signedBy := dep.SignedBy
 				if signedBy == nil {
 					signedBy = []appstore.CatalogSigner{}
@@ -859,11 +876,15 @@ func (s *Server) handleInspectStoreApp() http.HandlerFunc {
 		if !orgOK {
 			return
 		}
+		userID, userOK := s.storeUserID(w, r, req.UserID)
+		if !userOK {
+			return
+		}
 		pkg, _, entry, ok := s.storePackage(w, r, orgID)
 		if !ok {
 			return
 		}
-		resp, err := s.inspectPackage(r.Context(), pkg, orgID, appSourceStore, false)
+		resp, err := s.inspectPackage(r.Context(), pkg, orgID, appSourceStore, false, effectInstaller{userID: userID, orgAdmin: s.holdsOrgPermission(r, PermissionOrgEffectsManage)})
 		if err != nil {
 			ReplyError(w, http.StatusInternalServerError, err.Error())
 			return
@@ -887,6 +908,10 @@ func (s *Server) handleInstallStoreApp() http.HandlerFunc {
 		if !orgOK {
 			return
 		}
+		userID, userOK := s.storeUserID(w, r, req.UserID)
+		if !userOK {
+			return
+		}
 		pkg, source, entry, ok := s.storePackage(w, r, orgID)
 		if !ok {
 			return
@@ -896,7 +921,7 @@ func (s *Server) handleInstallStoreApp() http.HandlerFunc {
 			return
 		}
 		status, body := s.installPackage(r.Context(), pkg, installRequest{
-			userID: s.storeUserID(r, req.UserID), orgID: orgID, source: appSourceStore, approveAccess: req.ApproveAccess,
+			userID: userID, orgID: orgID, source: appSourceStore, approveAccess: req.ApproveAccess, orgAdmin: s.holdsOrgPermission(r, PermissionOrgEffectsManage),
 			origin: &storeOrigin{StoreID: source.ID, StoreURL: source.URL, SHA256: entry.SHA256},
 		})
 		ReplyJSON(w, status, body)

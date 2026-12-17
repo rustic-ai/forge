@@ -138,3 +138,57 @@ func TestStore_KeepsSpecOrderForwardingFlagAndSpecData(t *testing.T) {
 	}
 	assertOrder(t, "listed agents", listedNames, []string{"first", "second", "third", "fourth"})
 }
+
+// A rule's presentation has no column: it is kept in spec_data and read back
+// from there.
+func TestStore_RoutePresentationSurvivesStorage(t *testing.T) {
+	db := setupTestDB(t)
+	defer func() { _ = db.Close() }()
+
+	step := protocol.PresentationStep
+	withStep := routeTo("first", false)
+	withStep.Presentation = &step
+	spec := &protocol.GuildSpec{
+		ID:     "presentation-guild",
+		Name:   "Presentation Guild",
+		Agents: []protocol.AgentSpec{{ID: "presentation-a", Name: "first", ClassName: "test.Agent"}},
+		Routes: &protocol.RoutingSlip{Steps: []protocol.RoutingRule{withStep, routeTo("first", false)}},
+	}
+	model := store.FromGuildSpec(spec, "org-1", "user-1")
+	agents := append([]store.AgentModel{}, model.Agents...)
+	model.Agents = nil
+	if err := db.CreateGuildWithAgents(model, agents); err != nil {
+		t.Fatalf("CreateGuildWithAgents: %v", err)
+	}
+	added := routeTo("first", false)
+	added.Presentation = &step
+	if err := db.CreateGuildRoute(store.FromRoutingRule(spec.ID, &added)); err != nil {
+		t.Fatalf("CreateGuildRoute: %v", err)
+	}
+
+	stored, err := db.GetGuild(spec.ID)
+	if err != nil {
+		t.Fatalf("GetGuild: %v", err)
+	}
+	got := store.ToGuildSpec(stored).Routes.Steps
+	if len(got) != 3 {
+		t.Fatalf("routes = %d, want 3", len(got))
+	}
+	for i, want := range []bool{true, false, true} {
+		has := got[i].Presentation != nil && *got[i].Presentation == protocol.PresentationStep
+		if has != want || (!want && got[i].Presentation != nil) {
+			t.Errorf("route %d presentation = %v, want step: %v", i, got[i].Presentation, want)
+		}
+	}
+	encoded, err := json.Marshal(got[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var keys map[string]json.RawMessage
+	if err := json.Unmarshal(encoded, &keys); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := keys["presentation"]; ok {
+		t.Errorf("a rule without presentation was written with it: %s", encoded)
+	}
+}

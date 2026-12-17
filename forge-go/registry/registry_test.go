@@ -5,10 +5,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
 	"github.com/rustic-ai/forge/forge-go/oauth"
+	"github.com/rustic-ai/forge/forge-go/protocol"
 	"github.com/rustic-ai/forge/forge-go/version"
 	"github.com/stretchr/testify/require"
 )
@@ -426,9 +428,32 @@ func TestDependencyRequirementsIncludesSystemBaselineAndAgentInputs(t *testing.T
 	t.Setenv("FORGE_EXTRA_DEPS", "global-a,global-b")
 	entry := &AgentRegistryEntry{Runtime: RuntimeUVX, Package: "agent-package", WithDependencies: []string{"with-package"}}
 	got := DependencyRequirements(entry, []string{"spec-a,spec-b"})
-	want := []string{"rusticai-forge==1.2.3", "rusticai-core", "with-package", "global-a", "global-b", "spec-a", "spec-b", "agent-package"}
+	want := []string{"rusticai-forge==1.2.3", "rusticai-core>=1.5.7", "with-package", "global-a", "global-b", "spec-a", "spec-b", "agent-package"}
 	if strings.Join(got, "|") != strings.Join(want, "|") {
 		t.Fatalf("requirements = %v, want %v", got, want)
+	}
+}
+
+func TestPlatformRequirementsPinCoreFloor(t *testing.T) {
+	want := "rusticai-core>=" + protocol.MaxCoreFieldFloor()
+	if got := PlatformRequirements(); len(got) != 2 || got[1] != want {
+		t.Fatalf("PlatformRequirements() = %v, want the core floor %s", got, want)
+	}
+}
+
+// forge-python's core requirement carries the same floor as
+// PlatformRequirements, so the runner never installs a core below it.
+func TestForgePythonCoreFloorMatchesPlatformRequirements(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("..", "..", "forge-python", "pyproject.toml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	match := regexp.MustCompile(`"rusticai-core>=([0-9][0-9A-Za-z.]*)[,"]`).FindSubmatch(data)
+	if match == nil {
+		t.Fatal("forge-python/pyproject.toml has no rusticai-core>= requirement")
+	}
+	if got, want := string(match[1]), protocol.MaxCoreFieldFloor(); got != want {
+		t.Fatalf("forge-python requires rusticai-core>=%s, PlatformRequirements requires >=%s", got, want)
 	}
 }
 

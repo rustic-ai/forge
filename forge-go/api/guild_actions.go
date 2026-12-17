@@ -29,7 +29,7 @@ const (
 
 // RetryGuildRequest is the body of POST /api/guilds/{id}/retry (RetryGuildReq).
 type RetryGuildRequest struct {
-	// RequestedBy is read only when the request carries no authenticated caller (see callerID).
+	// RequestedBy may name only the caller (identity.go); omitted, it is the caller.
 	RequestedBy string `json:"requested_by"`
 	// AgentIDs limits the retry. Omitted, null and [] all mean the same: every agent whose launch
 	// failed, and the requester's own proxy.
@@ -39,35 +39,19 @@ type RetryGuildRequest struct {
 // RemoveGuildAgentRequest is the body of POST /api/guilds/{id}/agents/{agent_id}/remove
 // (RemoveGuildAgentReq).
 type RemoveGuildAgentRequest struct {
-	// RequestedBy is read only when the request carries no authenticated caller (see callerID).
+	// RequestedBy may name only the caller (identity.go); omitted, it is the caller.
 	RequestedBy string `json:"requested_by"`
 }
 
 // StopGuildActionRequest is the body of POST /api/guilds/{id}/stop (StopGuildReq).
 type StopGuildActionRequest struct {
-	// UserID is read only when the request carries no authenticated caller (see callerID).
+	// UserID may name only the caller (identity.go); omitted, it is the caller.
 	UserID string `json:"user_id"`
 }
 
 // effectiveUserHeader carries the user the authenticating front end vouches for, as the launch
 // preparation endpoints read it.
 const effectiveUserHeader = "X-Forge-Effective-User"
-
-// callerID returns the user a guild action is done for. The authenticated caller wins: the user
-// the front end vouches for in X-Forge-Effective-User, else, in local identity mode, the local
-// user. Only a request with no auth context at all (tests, a Forge run without identity) falls
-// back to the user named in the body, so a body can never act for someone else.
-func (s *Server) callerID(r *http.Request, fromBody string) string {
-	if userID := strings.TrimSpace(r.Header.Get(effectiveUserHeader)); userID != "" {
-		return userID
-	}
-	if s.localUI != nil && s.configurationError == nil {
-		if userID := strings.TrimSpace(s.localUI.user.ID); userID != "" {
-			return userID
-		}
-	}
-	return strings.TrimSpace(fromBody)
-}
 
 // managerState is how far a guild's manager is from taking protocol requests.
 type managerState int
@@ -125,7 +109,11 @@ func (s *Server) HandleRetryGuild(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSONBody(w, r, &req) {
 		return
 	}
-	req.RequestedBy = s.callerID(r, req.RequestedBy)
+	caller, callerOK := s.requestUser(w, r, req.RequestedBy)
+	if !callerOK {
+		return
+	}
+	req.RequestedBy = caller
 	if req.RequestedBy == "" {
 		ReplyError(w, http.StatusUnprocessableEntity, "requested_by is required")
 		return
@@ -147,7 +135,7 @@ func (s *Server) HandleRetryGuild(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	state, err := guildManagerState(r.Context(), s.statusStore, model)
+	state, err := s.managerState(r.Context(), model)
 	if err != nil {
 		ReplyError(w, http.StatusInternalServerError, "failed to inspect guild runtime state")
 		return
@@ -161,13 +149,15 @@ func (s *Server) HandleRetryGuild(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// No manager takes requests yet: forget the failures that would stop a manager from launching
-	// the agents. One still starting launches them when it comes up; otherwise relaunch it.
+	// No manager takes requests yet: forget the agents' failures that would stop a manager from
+	// launching them. One still starting launches them when it comes up; otherwise relaunch it.
+	// The guild's own error is cleared by the leader in the fenced write that accepts the new
+	// manager launch.
 	if state == managerDown && s.controlPusher == nil {
 		ReplyError(w, http.StatusServiceUnavailable, "forge control plane is unavailable")
 		return
 	}
-	if err := s.store.ClearLaunchFailures(guildID, retryTargets(model, req.AgentIDs, req.RequestedBy)); err != nil {
+	if err := s.store.ClearAgentLaunchFailures(guildID, retryTargets(model, req.AgentIDs, req.RequestedBy)); err != nil {
 		ReplyError(w, http.StatusInternalServerError, "failed to clear launch failures")
 		return
 	}
@@ -204,7 +194,11 @@ func (s *Server) HandleRemoveGuildAgent(w http.ResponseWriter, r *http.Request) 
 	if !decodeJSONBody(w, r, &req) {
 		return
 	}
-	req.RequestedBy = s.callerID(r, req.RequestedBy)
+	caller, callerOK := s.requestUser(w, r, req.RequestedBy)
+	if !callerOK {
+		return
+	}
+	req.RequestedBy = caller
 	if req.RequestedBy == "" {
 		ReplyError(w, http.StatusUnprocessableEntity, "requested_by is required")
 		return
@@ -228,7 +222,7 @@ func (s *Server) HandleRemoveGuildAgent(w http.ResponseWriter, r *http.Request) 
 		ReplyError(w, http.StatusNotFound, "Agent not found")
 		return
 	}
-	state, err := guildManagerState(r.Context(), s.statusStore, model)
+	state, err := s.managerState(r.Context(), model)
 	if err != nil {
 		ReplyError(w, http.StatusInternalServerError, "failed to inspect guild runtime state")
 		return
@@ -255,20 +249,34 @@ func (s *Server) HandleStopGuild(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSONBody(w, r, &req) {
 		return
 	}
-	req.UserID = s.callerID(r, req.UserID)
+	caller, callerOK := s.requestUser(w, r, req.UserID)
+	if !callerOK {
+		return
+	}
+	req.UserID = caller
 	if req.UserID == "" {
 		ReplyError(w, http.StatusUnprocessableEntity, "user_id is required")
 		return
 	}
 
-	state, err := guildManagerState(r.Context(), s.statusStore, model)
+	state, err := s.managerState(r.Context(), model)
 	if err != nil {
 		ReplyError(w, http.StatusInternalServerError, "failed to inspect guild runtime state")
 		return
 	}
 	if state == managerLive {
+		// The row records the user's intent before the request is forwarded: the manager may be
+		// cut off from the store, or killed by its node's fence, before it gets it, and the leader
+		// then ends the guild's launches instead of placing them again (agent-state-authority.md,
+		// "A stop marks the guild stopping at once").
+		if err := s.store.UpdateGuildStatus(guildID, store.GuildStatusStopping); err != nil {
+			ReplyError(w, http.StatusInternalServerError, "failed to update guild status")
+			return
+		}
 		request := launchevents.StopGuildRequest{GuildID: guildID, UserID: req.UserID}
 		if !s.sendToManager(w, r, guildID, launchevents.StopGuildFormat, request) {
+			// Not sent, and answered with an error: the guild runs as before.
+			_ = s.store.UpdateGuildStatus(guildID, model.Status)
 			return
 		}
 		ReplyJSON(w, http.StatusAccepted, GuildActionResponse{Mode: guildActionRequested})
