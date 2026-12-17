@@ -86,6 +86,8 @@ def launching_manager(running: bool = False):
     manager.guild_spec.agents = []
     manager.id = "guild-1#manager_agent"
     manager.state_manager = Mock()
+    # The manager restores open waits from guild state when it starts.
+    manager.state_manager.get_state.return_value = SimpleNamespace(state={})
     manager._init_launch_state(manager.guild_spec)
     calls = []
     manager.guild = SimpleNamespace(
