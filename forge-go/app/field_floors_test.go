@@ -234,7 +234,7 @@ func TestBuildRaisesForgeFloorFromRoutes(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		lowered := strings.Replace(string(data), `forge: ">=0.11.0"`, `forge: ">=0.5.0"`, 1)
+		lowered := strings.Replace(string(data), `forge: ">=0.12.0"`, `forge: ">=0.5.0"`, 1)
 		if lowered == string(data) {
 			t.Fatal("the template's engines.forge changed; update this test")
 		}
