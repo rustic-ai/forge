@@ -224,8 +224,19 @@ func (s *Server) startService(ctx context.Context, model *store.GuildModel) erro
 }
 
 // relaunchService starts a service's manager from its stored rows, a stopped
-// service included.
+// service included, for a person's start or a consumer's launch: it records
+// the start, so new chats pick this service first.
 func (s *Server) relaunchService(ctx context.Context, model *store.GuildModel) error {
+	if err := s.spawnServiceManager(ctx, model); err != nil {
+		return err
+	}
+	s.markServiceStarted(model)
+	return nil
+}
+
+// spawnServiceManager starts a service's manager from its stored rows. A
+// stopped service becomes requested again.
+func (s *Server) spawnServiceManager(ctx context.Context, model *store.GuildModel) error {
 	if model.Status == store.GuildStatusStopped {
 		if err := s.store.UpdateGuildStatus(model.ID, store.GuildStatusRequested); err != nil {
 			return err
@@ -235,11 +246,7 @@ func (s *Server) relaunchService(ctx context.Context, model *store.GuildModel) e
 	if err := s.store.CreateGuildRelaunch(&store.GuildRelaunchModel{GuildID: model.ID}); err != nil {
 		return err
 	}
-	if err := guild.EnqueueGuildManagerSpawn(ctx, s.controlPusher, s.infraPublisher, store.ToGuildSpec(model), model.OrganizationID, model.CreatedBy); err != nil {
-		return err
-	}
-	s.markServiceStarted(model)
-	return nil
+	return guild.EnqueueGuildManagerSpawn(ctx, s.controlPusher, s.infraPublisher, store.ToGuildSpec(model), model.OrganizationID, model.CreatedBy)
 }
 
 // launchFirstService launches a person's first service of an app, named

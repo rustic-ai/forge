@@ -452,6 +452,28 @@ func (s *gormStore) ListGuilds() ([]GuildModel, error) {
 	return guilds, err
 }
 
+// ListServiceGuilds reads every guild's id and properties, then loads in full only those marked
+// a service, so a pass over services doesn't load every chat's agents and routes.
+func (s *gormStore) ListServiceGuilds() ([]GuildModel, error) {
+	var rows []GuildModel
+	if err := s.db.Select("id", "properties").Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	ids := make([]string, 0)
+	for _, row := range rows {
+		if marked, _ := row.Properties["forge_service"].(bool); marked {
+			ids = append(ids, row.ID)
+		}
+	}
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	var guilds []GuildModel
+	err := s.db.Preload("Agents", inPositionOrder).Preload("Routes", inPositionOrder).
+		Where("id IN ?", ids).Order("id").Find(&guilds).Error
+	return guilds, err
+}
+
 func (s *gormStore) UpdateGuildStatus(id string, status GuildStatus) error {
 	result := s.db.Model(&GuildModel{}).Where("id = ?", id).Update("status", status)
 	if result.Error != nil {

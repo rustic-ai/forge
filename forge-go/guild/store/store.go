@@ -22,6 +22,9 @@ type Store interface {
 	GetGuild(id string) (*GuildModel, error)
 	GetGuildByName(name string) (*GuildModel, error)
 	ListGuilds() ([]GuildModel, error)
+	// ListServiceGuilds lists the guilds launched as a service (Properties.forge_service), in every
+	// organization, with their agents and routes.
+	ListServiceGuilds() ([]GuildModel, error)
 	UpdateGuildStatus(id string, status GuildStatus) error
 	UpdateGuild(guild *GuildModel) error
 	DeleteGuild(id string) error

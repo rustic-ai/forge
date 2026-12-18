@@ -34,6 +34,8 @@ type Server struct {
 	builtInNode bool
 	// leadership, when set, is the leader lease: endpoints that decide a placement go to the leader.
 	leadership Leadership
+	// serviceRestarts is the service restart loop's memory within a leader term.
+	serviceRestarts serviceRestarts
 	// decisions, when set, is the leader's reconciler: Relaunch and Retry decide from it.
 	decisions LeaderDecisions
 	// dependencyWrites runs an organization's dependency profile and
@@ -265,6 +267,7 @@ func (s *Server) Start(ctx context.Context) error {
 	// Settle chat updates a stopped server left half done.
 	if s.store != nil {
 		s.StartAppUpgradeRecovery(ctx)
+		s.StartServiceRestarts(ctx)
 		s.StartAppStoreRefresh(ctx)
 		s.StartImplementationVersionChecks(ctx)
 		s.StartDependencyIntegrityCheck(ctx)
