@@ -37,6 +37,10 @@ const (
 	// defaults (/api/me/dependency-defaults), and bindings may be agent
 	// defaults (dependency-defaults.md, agent-and-personal-defaults.md).
 	DependencyDefaultsV1Capability = "dependency_defaults_v1"
+	// ServiceRestartsV1Capability: the leader starts services again by itself after a restart
+	// (org-services.md, "After a restart"), so a service whose manager is down is starting, not
+	// waiting to be opened.
+	ServiceRestartsV1Capability = "service_restarts_v1"
 )
 
 var rusticV1Capabilities = []string{
@@ -48,6 +52,7 @@ var rusticV1Capabilities = []string{
 	PermissionsV1Capability,
 	AgentActivityV1Capability,
 	DependencyDefaultsV1Capability,
+	ServiceRestartsV1Capability,
 }
 
 type RusticCapabilitiesResponse struct {

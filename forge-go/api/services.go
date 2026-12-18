@@ -20,7 +20,7 @@ import (
 // stopped one can be started again. Nothing here is specific to any app.
 const (
 	// serviceProperty marks a guild launched as a service.
-	serviceProperty = "forge_service"
+	serviceProperty = store.ServiceProperty
 	// serviceStartedAtProperty records when a service last started, so a
 	// launch can offer the most recently started one first.
 	serviceStartedAtProperty = "forge_service_started_at"

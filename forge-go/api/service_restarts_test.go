@@ -3,23 +3,26 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/rustic-ai/forge/forge-go/guild/store"
 	"github.com/rustic-ai/forge/forge-go/launchevents"
 	"github.com/rustic-ai/forge/forge-go/protocol"
+	"github.com/rustic-ai/forge/forge-go/scheduler"
+	"github.com/rustic-ai/forge/forge-go/supervisor"
 )
 
 // restartLeadership is a leader lease that also gives its token.
 type restartLeadership struct {
-	leader bool
-	token  int64
+	leader atomic.Bool
+	token  atomic.Int64
 }
 
-func (l *restartLeadership) IsLeader() bool                       { return l.leader }
+func (l *restartLeadership) IsLeader() bool                       { return l.leader.Load() }
 func (l *restartLeadership) LeaderAddress() (string, bool, error) { return "", true, nil }
-func (l *restartLeadership) Token() int64                         { return l.token }
+func (l *restartLeadership) Token() int64                         { return l.token.Load() }
 
 // newRestartEnv is an upgrade test environment whose server leads, and which
 // records the guilds whose manager it is asked to spawn.
@@ -30,7 +33,9 @@ func newRestartEnv(t *testing.T) (*upgradeTestEnv, *restartLeadership, *[]string
 	if err != nil || !acquired {
 		t.Fatalf("acquire the lease: %v %v", acquired, err)
 	}
-	leadership := &restartLeadership{leader: true, token: token}
+	leadership := &restartLeadership{}
+	leadership.leader.Store(true)
+	leadership.token.Store(token)
 	env.srv.leadership = leadership
 	spawned := &[]string{}
 	env.pusher.beforeSpawn = func(req protocol.SpawnRequest) {
@@ -147,9 +152,9 @@ func TestRestartsStopTryingAServiceThatNeverComesUp(t *testing.T) {
 		t.Fatalf("tried %d times, want %d", len(*spawned), serviceRestartAttempts)
 	}
 
-	leadership.leader = false
+	leadership.leader.Store(false)
 	env.srv.restartServicesIfLeading(context.Background())
-	leadership.leader = true
+	leadership.leader.Store(true)
 	env.srv.restartServicesIfLeading(context.Background())
 	if len(*spawned) != serviceRestartAttempts+1 {
 		t.Fatalf("a new term tries again: %v", *spawned)
@@ -158,7 +163,7 @@ func TestRestartsStopTryingAServiceThatNeverComesUp(t *testing.T) {
 
 func TestRestartsRunOnlyOnTheLeader(t *testing.T) {
 	env, leadership, spawned := newRestartEnv(t)
-	leadership.leader = false
+	leadership.leader.Store(false)
 	addService(t, env.db, "svc", "ana", "ai.example.scholar", "", store.GuildStatusRunning)
 
 	env.srv.restartServicesIfLeading(context.Background())
@@ -190,8 +195,8 @@ func TestRestartsRecordABlockedServicesBlockAsItsLaunchFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	blocked := &LaunchPreflightResponse{Status: "blocked", Requirements: []LaunchRequirement{
-		{Kind: "secret", Label: "Search API key", Status: "missing"},
-		{Kind: "secret", Label: "Already set", Status: "configured"},
+		{Kind: "secret", Label: "Search API key", Status: "missing", secretKey: "SEARCH_API_KEY"},
+		{Kind: "secret", Label: "Already set", Status: "configured", secretKey: "OTHER"},
 	}}
 
 	if err := env.srv.recordServiceBlocked(model, blocked); err != nil {
@@ -212,17 +217,131 @@ func TestRestartsRecordABlockedServicesBlockAsItsLaunchFailure(t *testing.T) {
 	if failure.Reason != launchevents.ReasonCredentialMissing || failure.Message != "Search API key" {
 		t.Fatalf("its failure names what's missing: %+v", failure)
 	}
+	if len(failure.MissingCredentials) != 1 || failure.MissingCredentials[0].Key == nil || *failure.MissingCredentials[0].Key != "SEARCH_API_KEY" {
+		t.Fatalf("its failure lists the missing credential, so Studio can ask for it: %+v", failure.MissingCredentials)
+	}
 	if serviceShouldRun(model) {
-		t.Fatal("a blocked service isn't started again until it's opened")
+		t.Fatal("a blocked service isn't started again until it's retried")
 	}
 }
 
-func TestServiceBlockedFailureForABlockThatIsntACredential(t *testing.T) {
-	failure := serviceBlockedFailure(&LaunchPreflightResponse{Requirements: []LaunchRequirement{
-		{Kind: "dependency", Label: "Search", Status: "missing"},
-		{Kind: "effect", Label: "Browse the web", Status: "blocked", Optional: false},
-	}}, time.Date(2026, 12, 17, 0, 0, 0, 0, time.UTC))
-	if failure.Reason != launchevents.ReasonSpawnRejected || failure.Message != "Search, Browse the web" || !failure.Terminal {
-		t.Fatalf("a refused start naming both: %+v", failure)
+func TestServiceBlockedFailureOnlyWhereStudioHasHonestText(t *testing.T) {
+	now := time.Date(2026, 12, 17, 0, 0, 0, 0, time.UTC)
+	failure, ok := serviceBlockedFailure(&LaunchPreflightResponse{Requirements: []LaunchRequirement{
+		{Kind: "effect", Label: "Browse the web", Status: "missing"},
+	}}, now)
+	if !ok || failure.Reason != launchevents.ReasonSpawnRejected || failure.Cause == nil || *failure.Cause != launchevents.CauseConsentRequired || !failure.Terminal {
+		t.Fatalf("an effect not agreed is a refused start that needs agreement: %+v", failure)
 	}
+	if _, ok := serviceBlockedFailure(&LaunchPreflightResponse{Requirements: []LaunchRequirement{
+		{Kind: "dependency", Label: "Search", Status: "missing"},
+	}}, now); ok {
+		t.Fatal("a dependency block isn't recorded")
+	}
+	if _, ok := serviceBlockedFailure(&LaunchPreflightResponse{Requirements: []LaunchRequirement{
+		{Kind: "effect", Label: "Browse the web", Status: effectStatusCheckFailed},
+	}}, now); ok {
+		t.Fatal("an effect check that couldn't run isn't recorded: it may pass on the next try")
+	}
+}
+
+// placedDecisions is a leader whose manager placements are all held, though down: the reconciler
+// is placing them again.
+type placedDecisions struct{}
+
+func (placedDecisions) AgentRunState(string, string) scheduler.AgentRunState {
+	return scheduler.AgentDown
+}
+func (placedDecisions) Stamp(string) (protocol.CommandStamp, bool) {
+	return protocol.CommandStamp{}, false
+}
+func (placedDecisions) Placed(string, string) bool { return true }
+
+func TestRestartsLeaveAPlacedManagerToTheReconciler(t *testing.T) {
+	env, _, spawned := newRestartEnv(t)
+	env.srv.decisions = placedDecisions{}
+	addService(t, env.db, "svc", "ana", "ai.example.scholar", "", store.GuildStatusRunning)
+
+	env.srv.restartServicesIfLeading(context.Background())
+
+	if len(*spawned) != 0 {
+		t.Fatalf("a placement the reconciler holds isn't started again: %v", *spawned)
+	}
+}
+
+func TestRestartsStartAServiceWithAWaitingUpdateWhoseAgentsStillRun(t *testing.T) {
+	env, _, spawned := newRestartEnv(t)
+	if err := env.db.CreateGuild(&store.GuildModel{ID: "svc", Name: "svc", OrganizationID: "org", CreatedBy: "ana", Status: store.GuildStatusRunning,
+		Properties: store.JSONB{serviceProperty: true},
+		Agents:     []store.AgentModel{{ID: "svc-agent", Name: "agent", ClassName: "x.Agent"}}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.db.CreateAppGuildUpgrade(&store.AppGuildUpgrade{ID: "up-1", GuildID: "svc", AppID: "ai.example.scholar", FromVersion: "1.0.0", ToVersion: "1.1.0", Status: store.UpgradePendingRestart}); err != nil {
+		t.Fatal(err)
+	}
+	running := &supervisor.AgentStatusJSON{State: "running", Timestamp: time.Now()}
+	if err := testWriteStatus(context.Background(), env.status, "svc", "svc-agent", running, time.Hour); err != nil {
+		t.Fatal(err)
+	}
+
+	env.srv.restartServicesIfLeading(context.Background())
+
+	if len(*spawned) != 1 {
+		t.Fatalf("with its agents still running it's started as it is, as opening it does: %v", *spawned)
+	}
+}
+
+func TestRestartsForgetAttemptsOnceTheServiceRuns(t *testing.T) {
+	env, _, spawned := newRestartEnv(t)
+	addService(t, env.db, "svc", "ana", "ai.example.scholar", "", store.GuildStatusRunning)
+
+	for crash := 0; crash < serviceRestartAttempts+1; crash++ {
+		env.srv.restartServicesIfLeading(context.Background()) // starts it
+		env.srv.restartServicesIfLeading(context.Background()) // sees it running
+		if err := testDeleteStatus(context.Background(), env.status, "svc", "svc#manager_agent"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(*spawned) != serviceRestartAttempts+1 {
+		t.Fatalf("a service that came up each time keeps being started: %v", *spawned)
+	}
+}
+
+func TestRestartsForgetAttemptsInANewTerm(t *testing.T) {
+	env, leadership, spawned := newRestartEnv(t)
+	env.pusher.startDelay = time.Hour
+	addService(t, env.db, "svc", "ana", "ai.example.scholar", "", store.GuildStatusRunning)
+	for pass := 0; pass < serviceRestartAttempts+1; pass++ {
+		env.srv.restartServicesIfLeading(context.Background())
+	}
+	leadership.token.Add(1) // a new term on the same server, between two passes
+
+	env.srv.restartServicesIfLeading(context.Background())
+
+	if len(*spawned) != serviceRestartAttempts+1 {
+		t.Fatalf("a new term tries again: %v", *spawned)
+	}
+}
+
+func TestRestartsRunAsSoonAsTheServerLeads(t *testing.T) {
+	env, leadership, spawned := newRestartEnv(t)
+	leadership.leader.Store(false)
+	addService(t, env.db, "svc", "ana", "ai.example.scholar", "", store.GuildStatusRunning)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	env.srv.StartServiceRestarts(ctx)
+	time.Sleep(1500 * time.Millisecond)
+	leadership.leader.Store(true)
+
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		env.pusher.mu.Lock()
+		n := len(*spawned)
+		env.pusher.mu.Unlock()
+		if n == 1 {
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	t.Fatal("the first pass runs within seconds of the term being ready, not 30 seconds later")
 }

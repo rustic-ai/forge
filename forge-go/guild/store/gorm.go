@@ -452,25 +452,19 @@ func (s *gormStore) ListGuilds() ([]GuildModel, error) {
 	return guilds, err
 }
 
-// ListServiceGuilds reads every guild's id and properties, then loads in full only those marked
-// a service, so a pass over services doesn't load every chat's agents and routes.
+// ServiceProperty marks a guild launched as a service in its properties.
+const ServiceProperty = "forge_service"
+
+// ListServiceGuilds lists the guilds marked a service, filtering in SQL so a pass over services
+// doesn't read every chat.
 func (s *gormStore) ListServiceGuilds() ([]GuildModel, error) {
-	var rows []GuildModel
-	if err := s.db.Select("id", "properties").Find(&rows).Error; err != nil {
-		return nil, err
-	}
-	ids := make([]string, 0)
-	for _, row := range rows {
-		if marked, _ := row.Properties["forge_service"].(bool); marked {
-			ids = append(ids, row.ID)
-		}
-	}
-	if len(ids) == 0 {
-		return nil, nil
+	marked := "json_extract(properties, '$." + ServiceProperty + "') = 1"
+	if s.driver == DriverPostgres {
+		marked = "(properties ->> '" + ServiceProperty + "') = 'true'"
 	}
 	var guilds []GuildModel
 	err := s.db.Preload("Agents", inPositionOrder).Preload("Routes", inPositionOrder).
-		Where("id IN ?", ids).Order("id").Find(&guilds).Error
+		Where(marked).Order("id").Find(&guilds).Error
 	return guilds, err
 }
 
