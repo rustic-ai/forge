@@ -68,6 +68,10 @@ func (f *ForwardHeader) UnmarshalJSON(data []byte) error {
 type GuildStackEntry struct {
 	GuildID string  `json:"guild_id"`
 	SagaID  *string `json:"saga_id,omitempty"`
+	// ReplyExpected marks the entry of the guild whose envoy waits for an
+	// answer to this message (guild-dependencies.md, "Which messages are
+	// requests"). Forge answers for a down service only a marked request.
+	ReplyExpected bool `json:"reply_expected,omitempty"`
 }
 
 // GuildStackEntry UnmarshalJSON prevents DisallowUnknownFields from propagating.

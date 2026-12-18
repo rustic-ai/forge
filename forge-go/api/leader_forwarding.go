@@ -30,6 +30,11 @@ var leaderRoutes = []struct {
 }{
 	{http.MethodPost, regexp.MustCompile(`^/api/guilds/[^/]+/relaunch$`)},
 	{http.MethodPost, regexp.MustCompile(`^/api/guilds/[^/]+/retry$`)},
+	// Stop and delete check a service's dependents under its lock, which
+	// launches and relaunches of its dependents take on the leader too
+	// (guild-dependencies.md, "Hosted Forge").
+	{http.MethodPost, regexp.MustCompile(`^/api/guilds/[^/]+/stop$`)},
+	{http.MethodDelete, regexp.MustCompile(`^/api/guilds/[^/]+$`)},
 	// An update's plan is held in the memory of the node that made it, for the
 	// start to use; making it also stores the system-default profiles it binds.
 	{http.MethodPost, regexp.MustCompile(`^/api/guilds/[^/]+/upgrade/plan$`)},
@@ -37,7 +42,7 @@ var leaderRoutes = []struct {
 	{http.MethodPost, regexp.MustCompile(`^/api/guilds/[^/]+/upgrades/[^/]+/apply$`)},
 	{http.MethodDelete, regexp.MustCompile(`^/api/guilds/[^/]+/upgrades/[^/]+$`)},
 	{http.MethodPost, regexp.MustCompile(`^/catalog/blueprints/[^/]+/guilds/preflight$`)},
-	{http.MethodPost, regexp.MustCompile(`^/catalog/launch-preflights/[^/]+/requirements/[^/]+/(secret|oauth)$`)},
+	{http.MethodPost, regexp.MustCompile(`^/catalog/launch-preflights/[^/]+/requirements/[^/]+/(secret|oauth|service)$`)},
 	{http.MethodPost, regexp.MustCompile(`^/catalog/blueprints/[^/]+/guilds/preparations$`)},
 	// An app's install run is a launch preparation's run, held in the leader's memory.
 	{http.MethodPost, regexp.MustCompile(`^/catalog/apps/[^/]+/[^/]+/preparations$`)},
@@ -48,6 +53,12 @@ var leaderRoutes = []struct {
 	// go to the leader.
 	{http.MethodPost, regexp.MustCompile(`^/oauth/organizations/[^/]+/providers/[^/]+/authorize$`)},
 	{http.MethodGet, regexp.MustCompile(`^/oauth/callback$`)},
+	// Install and uninstall check the organization's app dependencies and
+	// write in one step (guild-dependencies.md): on one node, so two replicas
+	// can't both pass their checks.
+	{http.MethodPost, regexp.MustCompile(`^/catalog/apps$`)},
+	{http.MethodDelete, regexp.MustCompile(`^/catalog/apps/[^/]+/[^/]+$`)},
+	{http.MethodPost, regexp.MustCompile(`^/catalog/app-stores/[^/]+/apps/[^/]+/[^/]+/install$`)},
 }
 
 // contractMountPrefix is where the contract's routes are also mounted for Rustic UI (buildRouter).

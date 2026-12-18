@@ -148,7 +148,7 @@ func (s *Server) startGuildUpgrade(r *http.Request, model *store.GuildModel, use
 	if record == nil || appRowsDigest(model, record) != plan.stored.RowsDigest {
 		return nil, upgradeErr(http.StatusConflict, "plan_changed", "the chat changed since the update was planned; review it again")
 	}
-	requirements, err := s.evaluateRequirements(plan.stored.requirementsSpec(), plan.stored.DependencyProfiles, model.OrganizationID, storedEffectContext(model))
+	requirements, err := s.evaluateRequirements(plan.stored.requirementsSpec(), plan.stored.DependencyProfiles, model.OrganizationID, plan.stored.requirementsContext(model))
 	if err != nil {
 		return nil, err
 	}
@@ -376,7 +376,7 @@ func (s *Server) recheckUpgrade(ctx context.Context, upgrade *store.AppGuildUpgr
 	if record == nil || appRowsDigest(model, record) != plan.RowsDigest {
 		return "The chat changed since the update was planned."
 	}
-	requirements, err := s.evaluateRequirements(plan.requirementsSpec(), plan.DependencyProfiles, model.OrganizationID, storedEffectContext(model))
+	requirements, err := s.evaluateRequirements(plan.requirementsSpec(), plan.DependencyProfiles, model.OrganizationID, plan.requirementsContext(model))
 	if err != nil {
 		return "The new version's keys, accounts and agreements couldn't be checked: " + err.Error()
 	}

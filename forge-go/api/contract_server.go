@@ -49,6 +49,10 @@ func (s *Server) ConfigureLaunchSecret(c *gin.Context, preflightID string, requi
 	s.dispatch(c, s.handleLaunchSecretAction(), map[string]string{"preflight_id": preflightID, "requirement_id": requirementID})
 }
 
+func (s *Server) StartLaunchService(c *gin.Context, preflightID string, requirementID string) {
+	s.dispatch(c, s.handleLaunchServiceAction(), map[string]string{"preflight_id": preflightID, "requirement_id": requirementID})
+}
+
 func (s *Server) AuthorizeLaunchOAuth(c *gin.Context, preflightID string, requirementID string) {
 	s.dispatch(c, s.handleLaunchOAuthAction(), map[string]string{"preflight_id": preflightID, "requirement_id": requirementID})
 }

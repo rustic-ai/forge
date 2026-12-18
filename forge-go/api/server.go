@@ -36,6 +36,10 @@ type Server struct {
 	leadership Leadership
 	// serviceRestarts is the service restart loop's memory within a leader term.
 	serviceRestarts serviceRestarts
+	// serviceLocks serializes, per service, the stop or delete of a service
+	// with the start of a guild bound to it (guild-dependencies.md, "Hosted
+	// Forge").
+	serviceLocks serviceLocks
 	// decisions, when set, is the leader's reconciler: Relaunch and Retry decide from it.
 	decisions LeaderDecisions
 	// dependencyWrites runs an organization's dependency profile and
@@ -266,8 +270,12 @@ func (s *Server) Start(ctx context.Context) error {
 
 	// Settle chat updates a stopped server left half done.
 	if s.store != nil {
+		// Bindings recorded before the table existed go into it first: the
+		// loops below read them.
+		s.backfillGuildBindings()
 		s.StartAppUpgradeRecovery(ctx)
 		s.StartServiceRestarts(ctx)
+		s.StartDownServiceAnswers(ctx)
 		s.StartAppStoreRefresh(ctx)
 		s.StartImplementationVersionChecks(ctx)
 		s.StartDependencyIntegrityCheck(ctx)

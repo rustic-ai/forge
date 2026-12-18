@@ -27,6 +27,11 @@ type guildDeletionError struct {
 	Detail         string   `json:"detail"`
 	ActiveAgentIDs []string `json:"active_agent_ids,omitempty"`
 	Stage          string   `json:"stage,omitempty"`
+	// RequiredBy lists the guilds that can't work without the service being
+	// deleted (guild-dependencies.md).
+	RequiredBy []RequiredByGuild `json:"required_by,omitempty"`
+	// RequiredByOthers counts other people's guilds that require it.
+	RequiredByOthers int `json:"required_by_others,omitempty"`
 }
 
 func (s *Server) HandleDeleteGuild(w http.ResponseWriter, r *http.Request) {
@@ -71,6 +76,19 @@ func (s *Server) HandleDeleteGuild(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// A service any guild requires, anyone's, running or stopped, can't be
+	// deleted (guild-dependencies.md, "Stopping and deleting").
+	if isServiceGuild(model.Properties) {
+		dependents, err := s.store.ListGuildDependents(model.ID)
+		if err != nil {
+			ReplyJSON(w, http.StatusInternalServerError, guildDeletionError{Code: "guild_lookup_failed", Detail: "failed to list the guilds that use the service"})
+			return
+		}
+		if s.replyServiceInUse(w, dependents, userID) {
+			return
+		}
+	}
+
 	active, err := s.activeGuildWorkloads(r.Context(), model)
 	if err != nil {
 		ReplyJSON(w, http.StatusInternalServerError, guildDeletionError{Code: "guild_status_failed", Detail: "failed to inspect guild runtime state"})
@@ -79,6 +97,29 @@ func (s *Server) HandleDeleteGuild(w http.ResponseWriter, r *http.Request) {
 	if len(active) > 0 && !force {
 		ReplyJSON(w, http.StatusConflict, guildDeletionError{Code: "guild_not_quiescent", Detail: "shut down the guild before deleting it", ActiveAgentIDs: active})
 		return
+	}
+	// The check again, with the service marked stopping in the same
+	// transaction under its lock, so no guild starts against it or binds it
+	// while it goes.
+	if isServiceGuild(model.Properties) {
+		var found []store.GuildDependent
+		_, unlock := s.lockServices(r.Context(), []string{model.ID})
+		err := s.store.SetGuildStatusChecked(model.ID, store.GuildStatusStopping, func(dependents []store.GuildDependent) error {
+			if len(requiredDependents(dependents)) > 0 {
+				found = dependents
+				return errServiceRequired
+			}
+			return nil
+		})
+		unlock()
+		if errors.Is(err, errServiceRequired) {
+			s.replyServiceInUse(w, found, userID)
+			return
+		}
+		if err != nil {
+			ReplyJSON(w, http.StatusInternalServerError, guildDeletionError{Code: "guild_status_failed", Detail: "failed to update guild status"})
+			return
+		}
 	}
 	if len(active) > 0 {
 		if err := s.forceStopGuild(r.Context(), model); err != nil {
@@ -103,6 +144,21 @@ func (s *Server) HandleDeleteGuild(w http.ResponseWriter, r *http.Request) {
 		go s.cleanupAppVersions(appID, model.OrganizationID)
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// replyServiceInUse answers a delete of a service guilds require with them:
+// the person's own by name, and a count of other people's. It says whether it
+// answered.
+func (s *Server) replyServiceInUse(w http.ResponseWriter, dependents []store.GuildDependent, person string) bool {
+	if len(requiredDependents(dependents)) == 0 {
+		return false
+	}
+	inUse := deleteRequiredBy(dependents, person)
+	ReplyJSON(w, http.StatusConflict, guildDeletionError{
+		Code: "service_in_use", Detail: "guilds that need this service exist; delete them first",
+		RequiredBy: inUse.Guilds, RequiredByOthers: inUse.Others,
+	})
+	return true
 }
 
 func defaultString(value, fallback string) string {

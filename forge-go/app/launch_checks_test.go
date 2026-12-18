@@ -71,7 +71,9 @@ func TestLaunchFormChecksLetAServiceFieldIntoRoutes(t *testing.T) {
 		s["routes"].(map[string]interface{})["steps"].([]interface{})[0].(map[string]interface{})["transformer"] =
 			map[string]interface{}{"handler": `"{{actor_1}}"`}
 	})
-	for _, problem := range LaunchFormProblems(checkManifest(), spec) {
+	manifest := checkManifest()
+	manifest.Requires.Apps = []AppRequirement{{ID: "ai.example.scholar", Version: ">=1.0.0"}}
+	for _, problem := range LaunchFormProblems(manifest, spec) {
 		if strings.Contains(problem, "actor_1") {
 			t.Fatalf("a service field holds a guild id Forge sets, so routes may use it: %s", problem)
 		}
@@ -255,4 +257,40 @@ func TestPluginDependencyChecks(t *testing.T) {
 	requireProblem(t, pluginDependencyProblems(pluginSpec(t, "", ""), used, nil, nil), "")
 	// A class pack doesn't know is skipped.
 	requireProblem(t, pluginDependencyProblems(pluginSpec(t, "", ""), nil, nil, nil), "")
+}
+
+func serviceFieldSpec(t *testing.T, annotation map[string]interface{}) map[string]interface{} {
+	t.Helper()
+	return checkSpec(t, func(s map[string]interface{}) {
+		props(s)["actor_1"].(map[string]interface{})["x-rustic-service"] = annotation
+	})
+}
+
+func TestLaunchFormChecksHoldAServiceFieldToRequiresApps(t *testing.T) {
+	listed := func(required bool) Manifest {
+		manifest := checkManifest()
+		manifest.Requires.Apps = []AppRequirement{{ID: "ai.example.scholar", Version: ">=2.1.0 <3.0.0", Required: required}}
+		return manifest
+	}
+	requireProblem(t, LaunchFormProblems(checkManifest(), serviceFieldSpec(t, map[string]interface{}{"app": "ai.example.scholar"})),
+		"which requires.apps in rustic-app.yaml doesn't list")
+	// The field needs only the app: requires.apps gives the range and required.
+	requireProblem(t, LaunchFormProblems(listed(true), serviceFieldSpec(t, map[string]interface{}{"app": "ai.example.scholar"})), "")
+	// A field from revision 2 that still carries them must match.
+	requireProblem(t, LaunchFormProblems(listed(false), serviceFieldSpec(t, map[string]interface{}{"app": "ai.example.scholar", "version": ">=2.0.0"})),
+		"x-rustic-service.version \">=2.0.0\" differs")
+	requireProblem(t, LaunchFormProblems(listed(true), serviceFieldSpec(t, map[string]interface{}{"app": "ai.example.scholar", "required": false})),
+		"x-rustic-service.required is false, and requires.apps says true")
+	matching := serviceFieldSpec(t, map[string]interface{}{"app": "ai.example.scholar", "version": ">=2.1.0 <3.0.0", "required": true})
+	requireProblem(t, LaunchFormProblems(listed(true), matching), "")
+	warnings := LaunchFormWarnings(matching)
+	if len(warnings) != 2 || !strings.Contains(warnings[0], "x-rustic-service.version is no longer needed") ||
+		!strings.Contains(warnings[1], "x-rustic-service.required is no longer needed") {
+		t.Fatalf("pack warns the field's version and required are no longer needed: %v", warnings)
+	}
+	if warnings := LaunchFormWarnings(serviceFieldSpec(t, map[string]interface{}{"app": "ai.example.scholar"})); len(warnings) != 0 {
+		t.Fatalf("a field with only the app has nothing to warn of: %v", warnings)
+	}
+	requireProblem(t, LaunchFormProblems(listed(false), checkSpec(t, nil)),
+		"requires.apps lists ai.example.scholar, but no launch field marked x-rustic-service binds a service of it")
 }

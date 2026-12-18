@@ -33,10 +33,10 @@ type SpawnRequest struct {
 	// providers PersonalSignIns lists (profile-schema.md, "Per-person
 	// sign-ins"): the guild's owner. Forge sets both when it accepts the
 	// spawn; a caller's values are replaced.
-	SignInUser      string   `json:"sign_in_user,omitempty"`
-	PersonalSignIns []string `json:"personal_sign_ins,omitempty"`
-	ResponseMode       string                 `json:"response_mode,omitempty"`
-	TraceContext       map[string]string      `json:"trace_context,omitempty"`
+	SignInUser      string            `json:"sign_in_user,omitempty"`
+	PersonalSignIns []string          `json:"personal_sign_ins,omitempty"`
+	ResponseMode    string            `json:"response_mode,omitempty"`
+	TraceContext    map[string]string `json:"trace_context,omitempty"`
 	// LaunchID identifies this launch of the agent in every launch event, status and heartbeat
 	// it produces (rusticai-core's launch protocol). The intake mints one when it is empty.
 	LaunchID string `json:"launch_id,omitempty"`

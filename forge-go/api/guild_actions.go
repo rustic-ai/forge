@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -165,15 +166,27 @@ func (s *Server) HandleRetryGuild(w http.ResponseWriter, r *http.Request) {
 		ReplyJSON(w, http.StatusAccepted, GuildActionResponse{Mode: guildActionRelaunched})
 		return
 	}
-	if err := s.store.CreateGuildRelaunch(&store.GuildRelaunchModel{GuildID: guildID}); err != nil {
-		ReplyError(w, http.StatusInternalServerError, "failed to record relaunch")
+	// A relaunch starts the guild's own bound services first, under their
+	// locks, as opening it does (guild-dependencies.md, "After a restart").
+	errRecord := errors.New("failed to record relaunch")
+	err = s.startDependent(r.Context(), model, func(ctx context.Context) error {
+		if err := s.store.CreateGuildRelaunch(&store.GuildRelaunchModel{GuildID: guildID}); err != nil {
+			return errRecord
+		}
+		if reloaded, err := s.store.GetGuild(guildID); err == nil {
+			model = reloaded
+		}
+		spec := store.ToGuildSpec(model)
+		return guild.EnqueueGuildManagerSpawn(ctx, s.controlPusher, s.infraPublisher, spec, model.OrganizationID, model.CreatedBy)
+	})
+	switch {
+	case errors.Is(err, errBoundServiceStopping):
+		ReplyError(w, http.StatusConflict, err.Error())
 		return
-	}
-	if reloaded, err := s.store.GetGuild(guildID); err == nil {
-		model = reloaded
-	}
-	spec := store.ToGuildSpec(model)
-	if err := guild.EnqueueGuildManagerSpawn(r.Context(), s.controlPusher, s.infraPublisher, spec, model.OrganizationID, model.CreatedBy); err != nil {
+	case errors.Is(err, errRecord):
+		ReplyError(w, http.StatusInternalServerError, errRecord.Error())
+		return
+	case err != nil:
 		ReplyError(w, http.StatusInternalServerError, "failed to enqueue relaunch")
 		return
 	}
@@ -258,13 +271,25 @@ func (s *Server) HandleStopGuild(w http.ResponseWriter, r *http.Request) {
 		ReplyError(w, http.StatusUnprocessableEntity, "user_id is required")
 		return
 	}
-
 	state, err := s.managerState(r.Context(), model)
 	if err != nil {
 		ReplyError(w, http.StatusInternalServerError, "failed to inspect guild runtime state")
 		return
 	}
+	next := store.GuildStatusStopped
 	if state == managerLive {
+		next = store.GuildStatusStopping
+	}
+	// A service doesn't stop while its owner's guilds that can't work without
+	// it run: they are stopped first, in the order the refusal lists them.
+	// The check and the status write are one transaction under the service's
+	// lock, so a dependent starting meanwhile is seen (guild-dependencies.md,
+	// "Stopping and deleting" and "Hosted Forge").
+	if isServiceGuild(model.Properties) {
+		if s.refuseRequiredServiceStop(w, r, model, req.UserID, next) {
+			return
+		}
+	} else if state == managerLive {
 		// The row records the user's intent before the request is forwarded: the manager may be
 		// cut off from the store, or killed by its node's fence, before it gets it, and the leader
 		// then ends the guild's launches instead of placing them again (agent-state-authority.md,
@@ -273,6 +298,8 @@ func (s *Server) HandleStopGuild(w http.ResponseWriter, r *http.Request) {
 			ReplyError(w, http.StatusInternalServerError, "failed to update guild status")
 			return
 		}
+	}
+	if state == managerLive {
 		request := launchevents.StopGuildRequest{GuildID: guildID, UserID: req.UserID}
 		if !s.sendToManager(w, r, guildID, launchevents.StopGuildFormat, request) {
 			// Not sent, and answered with an error: the guild runs as before.
@@ -295,6 +322,7 @@ func (s *Server) HandleStopGuild(w http.ResponseWriter, r *http.Request) {
 				AgentID:        agentID,
 			}
 			if err := protocol.PushStopRequest(r.Context(), s.controlPusher, stop); err != nil {
+				s.restoreStatusAfterFailedStop(model)
 				ReplyError(w, http.StatusServiceUnavailable, "failed to stop agent "+agentID)
 				return
 			}
@@ -302,10 +330,12 @@ func (s *Server) HandleStopGuild(w http.ResponseWriter, r *http.Request) {
 	} else if s.statusStore != nil {
 		active, err := s.activeGuildWorkloads(r.Context(), model)
 		if err != nil {
+			s.restoreStatusAfterFailedStop(model)
 			ReplyError(w, http.StatusInternalServerError, "failed to inspect guild runtime state")
 			return
 		}
 		if len(active) > 0 {
+			s.restoreStatusAfterFailedStop(model)
 			ReplyError(w, http.StatusServiceUnavailable, "forge control plane is unavailable")
 			return
 		}
@@ -315,6 +345,52 @@ func (s *Server) HandleStopGuild(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ReplyJSON(w, http.StatusAccepted, GuildActionResponse{Mode: guildActionStopped})
+}
+
+// errServiceRequired is a service stop its owner's running dependents refuse.
+var errServiceRequired = errors.New("guilds that need this service run")
+
+// refuseRequiredServiceStop writes a service's stop status, next, in one
+// transaction that fails while its owner's guilds that require it run, under
+// the service's lock. On a refusal or an error it answers and returns true.
+func (s *Server) refuseRequiredServiceStop(w http.ResponseWriter, r *http.Request, model *store.GuildModel, person string, next store.GuildStatus) bool {
+	running := s.running(r.Context())
+	_, unlock := s.lockServices(r.Context(), []string{model.ID})
+	err := s.store.SetGuildStatusChecked(model.ID, next, func(dependents []store.GuildDependent) error {
+		if len(blockingStop(dependents, model.CreatedBy, running)) > 0 {
+			return errServiceRequired
+		}
+		return nil
+	})
+	unlock()
+	switch {
+	case err == nil:
+		return false
+	case errors.Is(err, errServiceRequired):
+		dependents, listErr := stopRequiredBy(s.store, model, person, running)
+		if listErr != nil {
+			ReplyError(w, http.StatusInternalServerError, "failed to list the guilds that use the service")
+			return true
+		}
+		body := map[string]interface{}{
+			"code": "service_required", "detail": "guilds that need this service run; stop them first", "required_by": dependents.Guilds,
+		}
+		if dependents.Others > 0 {
+			body["required_by_others"] = dependents.Others
+		}
+		ReplyJSON(w, http.StatusConflict, body)
+	default:
+		ReplyError(w, http.StatusInternalServerError, "failed to update guild status")
+	}
+	return true
+}
+
+// restoreStatusAfterFailedStop puts back a service's status that its stop
+// wrote before it failed.
+func (s *Server) restoreStatusAfterFailedStop(model *store.GuildModel) {
+	if isServiceGuild(model.Properties) {
+		_ = s.store.UpdateGuildStatus(model.ID, model.Status)
+	}
 }
 
 func (s *Server) loadGuildForAction(w http.ResponseWriter, guildID string) (*store.GuildModel, bool) {

@@ -67,6 +67,11 @@ func TestLeaderForwarding(t *testing.T) {
 			{http.MethodPost, "/catalog/blueprints/b1/guilds"},
 			{http.MethodPost, "/oauth/organizations/o1/providers/github/authorize"},
 			{http.MethodGet, "/oauth/callback"},
+			{http.MethodPost, "/catalog/apps"},
+			{http.MethodPost, "/api/guilds/g1/stop"},
+			{http.MethodDelete, "/api/guilds/g1"},
+			{http.MethodDelete, "/catalog/apps/com.example.app/1.0.0"},
+			{http.MethodPost, "/catalog/app-stores/s1/apps/com.example.app/1.0.0/install"},
 		}
 		before := leaderHits.Load()
 		for _, route := range routes {

@@ -952,6 +952,14 @@ export interface BasicGuildInfo {
      * The id of the app the guild was launched from, if any.
      */
     'app_id'?: string | null;
+    /**
+     * For a service: the asking person\'s own guilds that require it, through others of theirs too, running and stopped, in the order they must stop (dependents of dependents first). Stopping it needs the running ones stopped first, in this order; deleting it needs the direct ones deleted.
+     */
+    'required_by'?: Array<RequiredByGuild>;
+    /**
+     * For a service: how many of other people\'s guilds require it directly. Omitted when none.
+     */
+    'required_by_others'?: number;
 }
 export interface BlueprintAgentsIconReqRes {
     'agent_icons': Array<AgentNameWithIcon>;
@@ -1196,6 +1204,29 @@ export interface DeleteDependencyProfileResponse {
      */
     'personal_defaults_removed': number;
 }
+export interface DeleteGuild409Response {
+    /**
+     * service_required for a stop, service_in_use for a delete.
+     */
+    'code': DeleteGuild409ResponseCodeEnum;
+    'detail': string;
+    /**
+     * The asking person\'s own guilds. For a stop: the running ones, through others of theirs too, in the order they must stop. For a delete: the direct ones, running or stopped.
+     */
+    'required_by': Array<RequiredByGuild>;
+    /**
+     * How many of other people\'s guilds would be listed. Omitted when none.
+     */
+    'required_by_others'?: number;
+}
+
+export const DeleteGuild409ResponseCodeEnum = {
+    ServiceRequired: 'service_required',
+    ServiceInUse: 'service_in_use',
+} as const;
+
+export type DeleteGuild409ResponseCodeEnum = typeof DeleteGuild409ResponseCodeEnum[keyof typeof DeleteGuild409ResponseCodeEnum];
+
 export interface DependencyAvailability {
     'status': DependencyAvailabilityStatusEnum;
     'reasons': Array<string>;
@@ -1861,6 +1892,45 @@ export const JSONataPredicatePredicateTypeEnum = {
 export type JSONataPredicatePredicateTypeEnum = typeof JSONataPredicatePredicateTypeEnum[keyof typeof JSONataPredicatePredicateTypeEnum];
 
 /**
+ * An app_dependency requirement: a required service a launch field needs, and why the launch has none it can use.
+ */
+export interface LaunchAppDependency {
+    /**
+     * The launch field that binds the service.
+     */
+    'field': string;
+    'app_id': string;
+    'app_name': string;
+    /**
+     * The field\'s range of the app\'s versions, such as >=2.1.0 <3.0.0; absent for any.
+     */
+    'version'?: string;
+    'reason': LaunchAppDependencyReasonEnum;
+    /**
+     * The organization\'s highest version of the app, when none is in range.
+     */
+    'installed_version'?: string;
+    /**
+     * The bound service, for service_gone and service_out_of_range.
+     */
+    'guild_id'?: string;
+    /**
+     * The bound service\'s version, for service_out_of_range.
+     */
+    'service_version'?: string;
+}
+
+export const LaunchAppDependencyReasonEnum = {
+    NoService: 'no_service',
+    AppMissing: 'app_missing',
+    AppOutOfRange: 'app_out_of_range',
+    ServiceGone: 'service_gone',
+    ServiceOutOfRange: 'service_out_of_range',
+} as const;
+
+export type LaunchAppDependencyReasonEnum = typeof LaunchAppDependencyReasonEnum[keyof typeof LaunchAppDependencyReasonEnum];
+
+/**
  * A profile chosen for one launch, for every need of a key and type.
  */
 export interface LaunchDependencyChoice {
@@ -1987,6 +2057,17 @@ export const LaunchEffectAgreementScopeEnum = {
 
 export type LaunchEffectAgreementScopeEnum = typeof LaunchEffectAgreementScopeEnum[keyof typeof LaunchEffectAgreementScopeEnum];
 
+/**
+ * Marks a requirement of a required service\'s own start, shown with the launch that needs the service.
+ */
+export interface LaunchForService {
+    'app_id': string;
+    'app_name': string;
+    /**
+     * The service; absent for one the launch\'s start would create.
+     */
+    'guild_id'?: string;
+}
 /**
  * Request to launch a guild from a blueprint.
  */
@@ -2182,6 +2263,8 @@ export interface LaunchPreset {
     'ask'?: Array<string>;
 }
 export interface LaunchRequirement {
+    'app_dependency'?: LaunchAppDependency | null;
+    'for_service'?: LaunchForService | null;
     /**
      * Why a sign-in is unavailable, when Forge can say: a per-person sign-in a launch no one started can\'t use.
      */
@@ -2212,6 +2295,7 @@ export const LaunchRequirementKindEnum = {
     Oauth: 'oauth',
     Dependency: 'dependency',
     Effect: 'effect',
+    AppDependency: 'app_dependency',
 } as const;
 
 export type LaunchRequirementKindEnum = typeof LaunchRequirementKindEnum[keyof typeof LaunchRequirementKindEnum];
@@ -2303,6 +2387,17 @@ export const LaunchSectionKindEnum = {
 
 export type LaunchSectionKindEnum = typeof LaunchSectionKindEnum[keyof typeof LaunchSectionKindEnum];
 
+/**
+ * The service an app_dependency requirement\'s Start started, or the person\'s service made meanwhile, for the launch form to bind.
+ */
+export interface LaunchServiceStartedResponse {
+    'guild_id': string;
+    'name': string;
+    /**
+     * The launch field to set to guild_id.
+     */
+    'field': string;
+}
 export interface ListNodes200ResponseInner {
     'node_id': string | null;
     'total_capacity': ListNodes200ResponseInnerTotalCapacity;
@@ -2690,6 +2785,22 @@ export interface RemoveGuildAgentReq {
     'requested_by': string;
 }
 /**
+ * A guild whose recorded bindings name a service as required.
+ */
+export interface RequiredByGuild {
+    'id': string;
+    'name': string;
+    'status': string;
+    /**
+     * The guild is itself a service.
+     */
+    'service': boolean;
+    /**
+     * The guild is bound to the service itself, not through another.
+     */
+    'direct': boolean;
+}
+/**
  * A specification for the resources required by an agent.  Attributes:     num_cpus (Optional[int | float]): The number of CPUs required by the agent.     num_gpus (Optional[int | float]): The number of GPUs required by the agent.     custom_resources (Optional[Dict[str, int | float]]): A dictionary of custom resources required by the agent.
  */
 export interface ResourceSpec {
@@ -2810,6 +2921,32 @@ export interface SendMessageCall {
      */
     'message_type'?: string | null;
 }
+/**
+ * A service\'s stop or delete refused by the guilds that require it.
+ */
+export interface ServiceRequiredError {
+    /**
+     * service_required for a stop, service_in_use for a delete.
+     */
+    'code': ServiceRequiredErrorCodeEnum;
+    'detail': string;
+    /**
+     * The asking person\'s own guilds. For a stop: the running ones, through others of theirs too, in the order they must stop. For a delete: the direct ones, running or stopped.
+     */
+    'required_by': Array<RequiredByGuild>;
+    /**
+     * How many of other people\'s guilds would be listed. Omitted when none.
+     */
+    'required_by_others'?: number;
+}
+
+export const ServiceRequiredErrorCodeEnum = {
+    ServiceRequired: 'service_required',
+    ServiceInUse: 'service_in_use',
+} as const;
+
+export type ServiceRequiredErrorCodeEnum = typeof ServiceRequiredErrorCodeEnum[keyof typeof ServiceRequiredErrorCodeEnum];
+
 export interface ShareWithOrgRequest {
     'organization_id': string;
 }
@@ -13314,6 +13451,44 @@ export const GuildsApiAxiosParamCreator = function (configuration?: Configuratio
                 options: localVarRequestOptions,
             };
         },
+        /**
+         * 
+         * @summary Start the service an app_dependency requirement needs
+         * @param {string} preflightId 
+         * @param {string} requirementId 
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        startLaunchService: async (preflightId: string, requirementId: string, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'preflightId' is not null or undefined
+            assertParamExists('startLaunchService', 'preflightId', preflightId)
+            // verify required parameter 'requirementId' is not null or undefined
+            assertParamExists('startLaunchService', 'requirementId', requirementId)
+            const localVarPath = `/catalog/launch-preflights/{preflight_id}/requirements/{requirement_id}/service`
+                .replace('{preflight_id}', encodeURIComponent(String(preflightId)))
+                .replace('{requirement_id}', encodeURIComponent(String(requirementId)));
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'POST', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            localVarHeaderParameter['Accept'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
     }
 };
 
@@ -13436,6 +13611,20 @@ export const GuildsApiFp = function(configuration?: Configuration) {
             const localVarOperationServerBasePath = operationServerMap['GuildsApi.preflightGuildFromBlueprint']?.[localVarOperationServerIndex]?.url;
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
+        /**
+         * 
+         * @summary Start the service an app_dependency requirement needs
+         * @param {string} preflightId 
+         * @param {string} requirementId 
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async startLaunchService(preflightId: string, requirementId: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<LaunchServiceStartedResponse>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.startLaunchService(preflightId, requirementId, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['GuildsApi.startLaunchService']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
     }
 };
 
@@ -13525,6 +13714,16 @@ export const GuildsApiFactory = function (configuration?: Configuration, basePat
         preflightGuildFromBlueprint(requestParameters: GuildsApiPreflightGuildFromBlueprintRequest, options?: RawAxiosRequestConfig): AxiosPromise<LaunchPreflightResponse> {
             return localVarFp.preflightGuildFromBlueprint(requestParameters.blueprintId, requestParameters.launchPreflightRequest, options).then((request) => request(axios, basePath));
         },
+        /**
+         * 
+         * @summary Start the service an app_dependency requirement needs
+         * @param {GuildsApiStartLaunchServiceRequest} requestParameters Request parameters.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        startLaunchService(requestParameters: GuildsApiStartLaunchServiceRequest, options?: RawAxiosRequestConfig): AxiosPromise<LaunchServiceStartedResponse> {
+            return localVarFp.startLaunchService(requestParameters.preflightId, requestParameters.requirementId, options).then((request) => request(axios, basePath));
+        },
     };
 };
 
@@ -13600,6 +13799,15 @@ export interface GuildsApiPreflightGuildFromBlueprintRequest {
     readonly blueprintId: string
 
     readonly launchPreflightRequest: LaunchPreflightRequest
+}
+
+/**
+ * Request parameters for startLaunchService operation in GuildsApi.
+ */
+export interface GuildsApiStartLaunchServiceRequest {
+    readonly preflightId: string
+
+    readonly requirementId: string
 }
 
 /**
@@ -13692,6 +13900,17 @@ export class GuildsApi extends BaseAPI {
      */
     public preflightGuildFromBlueprint(requestParameters: GuildsApiPreflightGuildFromBlueprintRequest, options?: RawAxiosRequestConfig) {
         return GuildsApiFp(this.configuration).preflightGuildFromBlueprint(requestParameters.blueprintId, requestParameters.launchPreflightRequest, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
+     * 
+     * @summary Start the service an app_dependency requirement needs
+     * @param {GuildsApiStartLaunchServiceRequest} requestParameters Request parameters.
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public startLaunchService(requestParameters: GuildsApiStartLaunchServiceRequest, options?: RawAxiosRequestConfig) {
+        return GuildsApiFp(this.configuration).startLaunchService(requestParameters.preflightId, requestParameters.requirementId, options).then((request) => request(this.axios, this.basePath));
     }
 }
 

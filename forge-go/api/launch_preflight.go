@@ -55,9 +55,15 @@ type LaunchRequirement struct {
 	Dependency *LaunchDependencyNeed `json:"dependency,omitempty"`
 	// Detail says why a sign-in is unavailable, when Forge can say: a
 	// per-person sign-in a launch no one started can't use.
-	Detail    string `json:"detail,omitempty"`
-	secretKey string
-	provider  string
+	Detail string `json:"detail,omitempty"`
+	// AppDependency describes an "app_dependency" requirement: a required
+	// service the launch has none it can use of (guild-dependencies.md).
+	AppDependency *LaunchAppDependency `json:"app_dependency,omitempty"`
+	// ForService marks a requirement of a required service's own start,
+	// shown with the launch that needs the service.
+	ForService *LaunchForService `json:"for_service,omitempty"`
+	secretKey  string
+	provider   string
 }
 
 // LaunchDependencyNeed is a need a launch can't bind: what a profile must
@@ -201,6 +207,7 @@ func (s *Server) evaluateRequirements(spec *protocol.GuildSpec, dependencyProfil
 	}
 	s.addDependencyRequirements(&response, depCatalog, plan, spec.App(), orgID, ectx.signInUser())
 	addEffectRequirements(&response, effects)
+	s.addAppDependencyRequirements(&response, spec, orgID, ectx)
 	response.Profiles = boundProfiles(plan)
 	return response, nil
 }
@@ -528,7 +535,7 @@ func (s *Server) handlePreflightGuildFromBlueprint() http.HandlerFunc {
 			ReplyError(w, http.StatusUnprocessableEntity, err.Error())
 			return
 		}
-		response, err := s.evaluateRequirements(launch.Spec, launch.DependencyProfiles, req.OrgID, effectContext{ownerID: req.UserID})
+		response, err := s.evaluateRequirements(launch.Spec, launch.DependencyProfiles, req.OrgID, effectContext{ownerID: req.UserID}.withBindings(launch.Bindings))
 		if err != nil {
 			replyRequirementsError(w, err)
 			return

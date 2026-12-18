@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -344,4 +345,23 @@ func TestRestartsRunAsSoonAsTheServerLeads(t *testing.T) {
 		time.Sleep(50 * time.Millisecond)
 	}
 	t.Fatal("the first pass runs within seconds of the term being ready, not 30 seconds later")
+}
+
+func TestRestartsOrderABoundServiceBeforeTheServicesBoundToIt(t *testing.T) {
+	var rows []store.GuildBinding
+	bound := func(id string, to ...string) store.GuildModel {
+		for _, target := range to {
+			rows = append(rows, store.GuildBinding{GuildID: id, Field: "f-" + target, BoundGuildID: target, AppID: "a", Required: true})
+		}
+		return store.GuildModel{ID: id}
+	}
+	services := []store.GuildModel{bound("council-svc", "scholar"), bound("scholar", "index"), bound("index"), bound("alone")}
+	orderBoundServicesFirst(services, rows)
+	var ids []string
+	for _, s := range services {
+		ids = append(ids, s.ID)
+	}
+	if want := []string{"index", "alone", "scholar", "council-svc"}; strings.Join(ids, ",") != strings.Join(want, ",") {
+		t.Fatalf("order %v, want %v", ids, want)
+	}
 }

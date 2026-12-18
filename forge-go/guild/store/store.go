@@ -16,6 +16,7 @@ type Store interface {
 	EffectAgreementStore
 	LeaderStore
 	PlacementStore
+	BindingStore
 
 	CreateGuild(guild *GuildModel) error
 	CreateGuildWithAgents(guild *GuildModel, agents []AgentModel) error

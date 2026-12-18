@@ -13,6 +13,57 @@ import (
 	"github.com/rustic-ai/forge/forge-go/registry"
 )
 
+// serviceFieldProblems checks a field marked x-rustic-service against the
+// manifest (guild-dependencies.md, "Declaring a dependency"): its app must be
+// listed under requires.apps, which gives the range and whether it is
+// required. A field written for revision 2 may still carry version and
+// required; they must then match the manifest's entry.
+func serviceFieldProblems(manifest Manifest, field, appID string, annotation map[string]interface{}) []string {
+	req, listed := manifest.Requires.App(appID)
+	if !listed {
+		return []string{fmt.Sprintf("launch field %s: x-rustic-service names %s, which requires.apps in rustic-app.yaml doesn't list", field, appID)}
+	}
+	var problems []string
+	if raw, ok := annotation["version"]; ok {
+		rangeText, _ := raw.(string)
+		if strings.TrimSpace(rangeText) != strings.TrimSpace(req.Version) {
+			problems = append(problems, fmt.Sprintf("launch field %s: x-rustic-service.version %q differs from requires.apps' %q for %s", field, rangeText, req.Version, appID))
+		}
+	}
+	if raw, ok := annotation["required"]; ok {
+		value, isBool := raw.(bool)
+		switch {
+		case !isBool:
+			problems = append(problems, fmt.Sprintf("launch field %s: x-rustic-service.required must be true or false", field))
+		case value != req.Required:
+			problems = append(problems, fmt.Sprintf("launch field %s: x-rustic-service.required is %t, and requires.apps says %t for %s", field, value, req.Required, appID))
+		}
+	}
+	return problems
+}
+
+// LaunchFormWarnings says what in an app's launch form still works but is no
+// longer needed: an x-rustic-service field's version or required, which
+// requires.apps now gives (guild-dependencies.md, "Declaring a dependency").
+func LaunchFormWarnings(spec map[string]interface{}) []string {
+	schema, _ := spec["configuration_schema"].(map[string]interface{})
+	properties, _ := schema["properties"].(map[string]interface{})
+	var warnings []string
+	for _, field := range sortedFieldNames(properties) {
+		property, _ := properties[field].(map[string]interface{})
+		annotation, ok := property["x-rustic-service"].(map[string]interface{})
+		if !ok {
+			continue
+		}
+		for _, key := range []string{"version", "required"} {
+			if _, has := annotation[key]; has {
+				warnings = append(warnings, fmt.Sprintf("launch field %s: x-rustic-service.%s is no longer needed; requires.apps in rustic-app.yaml gives it", field, key))
+			}
+		}
+	}
+	return warnings
+}
+
 // LaunchFormProblems checks an app's launch form and presets: the rules
 // `forge app validate` and `pack` hold a package to. Install doesn't run
 // them, so packages built before a rule existed still install.
@@ -24,7 +75,7 @@ func LaunchFormProblems(manifest Manifest, spec map[string]interface{}) []string
 		if len(manifest.Blueprint.LaunchPresets) > 0 {
 			problems = append(problems, "blueprint.launch_presets: the blueprint has no launch form (configuration_schema) for presets to fill in")
 		}
-		return problems
+		return append(problems, unservedAppProblems(manifest, nil)...)
 	}
 	defaults, _ := spec["configuration"].(map[string]interface{})
 	agentIDs := map[string]bool{}
@@ -35,6 +86,7 @@ func LaunchFormProblems(manifest Manifest, spec map[string]interface{}) []string
 		}
 	}
 	fields := sortedFieldNames(properties)
+	servedApps := map[string]bool{}
 	usedText := specTextWithoutLaunchForm(spec)
 	routeLogic := routeJSONataText(spec["routes"])
 
@@ -47,8 +99,12 @@ func LaunchFormProblems(manifest Manifest, spec map[string]interface{}) []string
 		}
 		if raw, ok := property["x-rustic-service"]; ok {
 			annotation, _ := raw.(map[string]interface{})
-			if appID, _ := annotation["app"].(string); strings.TrimSpace(appID) == "" {
+			appID, _ := annotation["app"].(string)
+			if strings.TrimSpace(appID) == "" {
 				problems = append(problems, fmt.Sprintf("launch field %s: x-rustic-service needs the id of the app whose services it offers, as app", field))
+			} else {
+				servedApps[appID] = true
+				problems = append(problems, serviceFieldProblems(manifest, field, appID, annotation)...)
 			}
 			if kind, _ := property["type"].(string); kind != "string" {
 				problems = append(problems, fmt.Sprintf("launch field %s: x-rustic-service fields hold a guild id, so their type is string", field))
@@ -134,6 +190,19 @@ func LaunchFormProblems(manifest Manifest, spec map[string]interface{}) []string
 
 	for _, preset := range manifest.Blueprint.LaunchPresets {
 		problems = append(problems, presetProblems(preset, schema, properties, defaults)...)
+	}
+	problems = append(problems, unservedAppProblems(manifest, servedApps)...)
+	return problems
+}
+
+// unservedAppProblems names apps requires.apps lists that no launch field
+// binds: a guild could never be given a service of them.
+func unservedAppProblems(manifest Manifest, served map[string]bool) []string {
+	var problems []string
+	for _, req := range manifest.Requires.Apps {
+		if !served[req.ID] {
+			problems = append(problems, fmt.Sprintf("requires.apps lists %s, but no launch field marked x-rustic-service binds a service of it", req.ID))
+		}
 	}
 	return problems
 }

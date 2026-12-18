@@ -93,6 +93,7 @@ func NewGormStore(driverName, dsn string) (Store, error) {
 			&AppAgentEntry{}, &AgentOverride{},
 			&AgentGeneration{}, &PlacementRow{},
 			&DependencyEffectAgreement{}, &DependencyVersionCheck{},
+			&GuildBinding{}, &DataMigration{},
 		); err != nil {
 			return fmt.Errorf("failed to auto-migrate database schema: %w", err)
 		}
@@ -517,6 +518,7 @@ func (s *gormStore) PurgeGuild(guild *GuildModel) error {
 			{&GuildRoutes{}, "guild_id = ?"},
 			{&AgentModel{}, "guild_id = ?"},
 			{&AgentGeneration{}, "guild_id = ?"},
+			{&GuildBinding{}, "guild_id = ?"},
 		}
 		for _, deletion := range deletions {
 			if err := tx.Unscoped().Where(deletion.where, guild.ID).Delete(deletion.query).Error; err != nil {

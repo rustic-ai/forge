@@ -998,6 +998,11 @@ func (s *Server) installPackage(ctx context.Context, pkg *app.Package, req insta
 			"blueprint_id": inspection.InstalledBlueprintID,
 		}
 	}
+	if problem, err := installDependencyProblem(s.store, pkg.Manifest, orgID); err != nil {
+		return http.StatusInternalServerError, detail("%s", err.Error())
+	} else if problem != "" {
+		return http.StatusConflict, map[string]interface{}{"detail": problem, "reason": "app_dependency"}
+	}
 	if !inspection.Installable {
 		return http.StatusUnprocessableEntity, map[string]interface{}{
 			"detail":     "the app can't be installed",
@@ -1403,6 +1408,14 @@ func (s *Server) removeAppVersion(appID, appVersion, orgID string) *appRemovalEr
 	} else if busy {
 		return &appRemovalError{status: http.StatusConflict, message: "a chat update uses this version", body: map[string]interface{}{
 			"detail": fmt.Sprintf("a chat is being updated to or from %s %s; try again when it's done", appID, appVersion),
+		}}
+	}
+	removingOrg := firstNonBlank(orgID, install.OrgID)
+	if problem, err := uninstallDependencyProblem(s.store, appID, appVersion, removingOrg); err != nil {
+		return removalError(http.StatusInternalServerError, "%v", err)
+	} else if problem != "" {
+		return &appRemovalError{status: http.StatusConflict, message: "another app needs this version", body: map[string]interface{}{
+			"detail": problem, "reason": "app_dependency",
 		}}
 	}
 	others, err := s.store.ListAppOrgBlueprints(install.AppID, install.Version)

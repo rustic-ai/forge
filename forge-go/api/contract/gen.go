@@ -791,6 +791,33 @@ func (e JSONataPredicatePredicateType) Valid() bool {
 	}
 }
 
+// Defines values for LaunchAppDependencyReason.
+const (
+	AppMissing        LaunchAppDependencyReason = "app_missing"
+	AppOutOfRange     LaunchAppDependencyReason = "app_out_of_range"
+	NoService         LaunchAppDependencyReason = "no_service"
+	ServiceGone       LaunchAppDependencyReason = "service_gone"
+	ServiceOutOfRange LaunchAppDependencyReason = "service_out_of_range"
+)
+
+// Valid indicates whether the value is a known member of the LaunchAppDependencyReason enum.
+func (e LaunchAppDependencyReason) Valid() bool {
+	switch e {
+	case AppMissing:
+		return true
+	case AppOutOfRange:
+		return true
+	case NoService:
+		return true
+	case ServiceGone:
+		return true
+	case ServiceOutOfRange:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for LaunchEffectAgreementScope.
 const (
 	LaunchEffectAgreementScopeOrg  LaunchEffectAgreementScope = "org"
@@ -934,15 +961,18 @@ func (e LaunchPreparationResponseStatus) Valid() bool {
 
 // Defines values for LaunchRequirementKind.
 const (
-	LaunchRequirementKindDependency LaunchRequirementKind = "dependency"
-	LaunchRequirementKindEffect     LaunchRequirementKind = "effect"
-	LaunchRequirementKindOauth      LaunchRequirementKind = "oauth"
-	LaunchRequirementKindSecret     LaunchRequirementKind = "secret"
+	LaunchRequirementKindAppDependency LaunchRequirementKind = "app_dependency"
+	LaunchRequirementKindDependency    LaunchRequirementKind = "dependency"
+	LaunchRequirementKindEffect        LaunchRequirementKind = "effect"
+	LaunchRequirementKindOauth         LaunchRequirementKind = "oauth"
+	LaunchRequirementKindSecret        LaunchRequirementKind = "secret"
 )
 
 // Valid indicates whether the value is a known member of the LaunchRequirementKind enum.
 func (e LaunchRequirementKind) Valid() bool {
 	switch e {
+	case LaunchRequirementKindAppDependency:
+		return true
 	case LaunchRequirementKindDependency:
 		return true
 	case LaunchRequirementKindEffect:
@@ -1226,6 +1256,24 @@ func (e ProcessStatus) Valid() bool {
 	case ProcessStatusError:
 		return true
 	case ProcessStatusRunning:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ServiceRequiredErrorCode.
+const (
+	ServiceInUse    ServiceRequiredErrorCode = "service_in_use"
+	ServiceRequired ServiceRequiredErrorCode = "service_required"
+)
+
+// Valid indicates whether the value is a known member of the ServiceRequiredErrorCode enum.
+func (e ServiceRequiredErrorCode) Valid() bool {
+	switch e {
+	case ServiceInUse:
+		return true
+	case ServiceRequired:
 		return true
 	default:
 		return false
@@ -2266,6 +2314,12 @@ type BasicGuildInfo struct {
 	LastError *AgentLaunchFailure `json:"last_error,omitempty"`
 	Name      string              `json:"name"`
 
+	// RequiredBy For a service: the asking person's own guilds that require it, through others of theirs too, running and stopped, in the order they must stop (dependents of dependents first). Stopping it needs the running ones stopped first, in this order; deleting it needs the direct ones deleted.
+	RequiredBy *[]RequiredByGuild `json:"required_by,omitempty"`
+
+	// RequiredByOthers For a service: how many of other people's guilds require it directly. Omitted when none.
+	RequiredByOthers *int `json:"required_by_others,omitempty"`
+
 	// Service The guild was launched as a service.
 	Service *bool  `json:"service,omitempty"`
 	Status  string `json:"status"`
@@ -3067,6 +3121,31 @@ type JSONataPredicatePredicateType string
 // JsonValue defines model for JsonValue.
 type JsonValue = interface{}
 
+// LaunchAppDependency An app_dependency requirement: a required service a launch field needs, and why the launch has none it can use.
+type LaunchAppDependency struct {
+	AppId   string `json:"app_id"`
+	AppName string `json:"app_name"`
+
+	// Field The launch field that binds the service.
+	Field string `json:"field"`
+
+	// GuildId The bound service, for service_gone and service_out_of_range.
+	GuildId *string `json:"guild_id,omitempty"`
+
+	// InstalledVersion The organization's highest version of the app, when none is in range.
+	InstalledVersion *string                   `json:"installed_version,omitempty"`
+	Reason           LaunchAppDependencyReason `json:"reason"`
+
+	// ServiceVersion The bound service's version, for service_out_of_range.
+	ServiceVersion *string `json:"service_version,omitempty"`
+
+	// Version The field's range of the app's versions, such as >=2.1.0 <3.0.0; absent for any.
+	Version *string `json:"version,omitempty"`
+}
+
+// LaunchAppDependencyReason defines model for LaunchAppDependency.Reason.
+type LaunchAppDependencyReason string
+
 // LaunchDependencyChoice A profile chosen for one launch, for every need of a key and type.
 type LaunchDependencyChoice struct {
 	Key          string `json:"key"`
@@ -3162,6 +3241,15 @@ type LaunchEffectSourceKind string
 
 // LaunchEffectWhere Where the declaration applies; absent for both.
 type LaunchEffectWhere string
+
+// LaunchForService Marks a requirement of a required service's own start, shown with the launch that needs the service.
+type LaunchForService struct {
+	AppId   string `json:"app_id"`
+	AppName string `json:"app_name"`
+
+	// GuildId The service; absent for one the launch's start would create.
+	GuildId *string `json:"guild_id,omitempty"`
+}
 
 // LaunchGuildFromBlueprintRequest Request to launch a guild from a blueprint.
 type LaunchGuildFromBlueprintRequest struct {
@@ -3338,14 +3426,16 @@ type LaunchRequirement struct {
 	Action *LaunchRequirementAction `json:"action,omitempty"`
 
 	// Actions Every action that resolves the requirement, action first: an effect's allow_effect, then bind_dependency (Change profile) when a profile causes it on a new launch.
-	Actions    *[]LaunchRequirementAction `json:"actions,omitempty"`
-	Dependency *LaunchDependencyNeed      `json:"dependency,omitempty"`
+	Actions       *[]LaunchRequirementAction `json:"actions,omitempty"`
+	AppDependency *LaunchAppDependency       `json:"app_dependency,omitempty"`
+	Dependency    *LaunchDependencyNeed      `json:"dependency,omitempty"`
 
 	// Detail Why a sign-in is unavailable, when Forge can say: a per-person sign-in a launch no one started can't use.
 	Detail *string `json:"detail,omitempty"`
 
 	// Effect The effect of an effect requirement: what an agent or a dependency implementation does outside the chat window, who declares it and who uses it.
 	Effect        *LaunchEffect         `json:"effect,omitempty"`
+	ForService    *LaunchForService     `json:"for_service,omitempty"`
 	Id            string                `json:"id"`
 	Kind          LaunchRequirementKind `json:"kind"`
 	Label         string                `json:"label"`
@@ -3422,6 +3512,14 @@ type LaunchSection struct {
 
 // LaunchSectionKind defines model for LaunchSection.Kind.
 type LaunchSectionKind string
+
+// LaunchServiceStartedResponse The service an app_dependency requirement's Start started, or the person's service made meanwhile, for the launch form to bind.
+type LaunchServiceStartedResponse struct {
+	// Field The launch field to set to guild_id.
+	Field   string `json:"field"`
+	GuildId string `json:"guild_id"`
+	Name    string `json:"name"`
+}
 
 // MediaLink defines model for MediaLink.
 type MediaLink struct {
@@ -3759,6 +3857,18 @@ type RemoveGuildAgentReq struct {
 	RequestedBy string `json:"requested_by"`
 }
 
+// RequiredByGuild A guild whose recorded bindings name a service as required.
+type RequiredByGuild struct {
+	// Direct The guild is bound to the service itself, not through another.
+	Direct bool   `json:"direct"`
+	Id     string `json:"id"`
+	Name   string `json:"name"`
+
+	// Service The guild is itself a service.
+	Service bool   `json:"service"`
+	Status  string `json:"status"`
+}
+
 // ResourceSpec A specification for the resources required by an agent.
 //
 // Attributes:
@@ -4005,6 +4115,22 @@ type SendMessageCall struct {
 	MessageType *string `json:"message_type,omitempty"`
 }
 
+// ServiceRequiredError A service's stop or delete refused by the guilds that require it.
+type ServiceRequiredError struct {
+	// Code service_required for a stop, service_in_use for a delete.
+	Code   ServiceRequiredErrorCode `json:"code"`
+	Detail string                   `json:"detail"`
+
+	// RequiredBy The asking person's own guilds. For a stop: the running ones, through others of theirs too, in the order they must stop. For a delete: the direct ones, running or stopped.
+	RequiredBy []RequiredByGuild `json:"required_by"`
+
+	// RequiredByOthers How many of other people's guilds would be listed. Omitted when none.
+	RequiredByOthers *int `json:"required_by_others,omitempty"`
+}
+
+// ServiceRequiredErrorCode service_required for a stop, service_in_use for a delete.
+type ServiceRequiredErrorCode string
+
 // ShareWithOrgRequest defines model for ShareWithOrgRequest.
 type ShareWithOrgRequest struct {
 	OrganizationId string `json:"organization_id"`
@@ -4248,6 +4374,14 @@ type DeleteGuildParams struct {
 	// OrgId Deprecated: the caller's organization. May name only it.
 	OrgId *string `form:"org_id,omitempty" json:"org_id,omitempty"`
 	Force *bool   `form:"force,omitempty" json:"force,omitempty"`
+}
+
+// DeleteGuild409JSONResponseBody1 defines parameters for DeleteGuild.
+type DeleteGuild409JSONResponseBody1 map[string]interface{}
+
+// DeleteGuild409JSONResponseBody defines parameters for DeleteGuild.
+type DeleteGuild409JSONResponseBody struct {
+	union json.RawMessage
 }
 
 // GetGuildDetailsByIdParams defines parameters for GetGuildDetailsById.
@@ -5966,6 +6100,68 @@ func (t *CreateGuild422JSONResponseBody) UnmarshalJSON(b []byte) error {
 	return err
 }
 
+// AsServiceRequiredError returns the union data inside the DeleteGuild409JSONResponseBody as a ServiceRequiredError
+func (t DeleteGuild409JSONResponseBody) AsServiceRequiredError() (ServiceRequiredError, error) {
+	var body ServiceRequiredError
+	err := json.Unmarshal(t.union, &body)
+	return body, err
+}
+
+// FromServiceRequiredError overwrites any union data inside the DeleteGuild409JSONResponseBody as the provided ServiceRequiredError
+func (t *DeleteGuild409JSONResponseBody) FromServiceRequiredError(v ServiceRequiredError) error {
+	b, err := json.Marshal(v)
+	t.union = b
+	return err
+}
+
+// MergeServiceRequiredError performs a merge with any union data inside the DeleteGuild409JSONResponseBody, using the provided ServiceRequiredError
+func (t *DeleteGuild409JSONResponseBody) MergeServiceRequiredError(v ServiceRequiredError) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
+// AsDeleteGuild409JSONResponseBody1 returns the union data inside the DeleteGuild409JSONResponseBody as a DeleteGuild409JSONResponseBody1
+func (t DeleteGuild409JSONResponseBody) AsDeleteGuild409JSONResponseBody1() (DeleteGuild409JSONResponseBody1, error) {
+	var body DeleteGuild409JSONResponseBody1
+	err := json.Unmarshal(t.union, &body)
+	return body, err
+}
+
+// FromDeleteGuild409JSONResponseBody1 overwrites any union data inside the DeleteGuild409JSONResponseBody as the provided DeleteGuild409JSONResponseBody1
+func (t *DeleteGuild409JSONResponseBody) FromDeleteGuild409JSONResponseBody1(v DeleteGuild409JSONResponseBody1) error {
+	b, err := json.Marshal(v)
+	t.union = b
+	return err
+}
+
+// MergeDeleteGuild409JSONResponseBody1 performs a merge with any union data inside the DeleteGuild409JSONResponseBody, using the provided DeleteGuild409JSONResponseBody1
+func (t *DeleteGuild409JSONResponseBody) MergeDeleteGuild409JSONResponseBody1(v DeleteGuild409JSONResponseBody1) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
+func (t DeleteGuild409JSONResponseBody) MarshalJSON() ([]byte, error) {
+	b, err := t.union.MarshalJSON()
+	return b, err
+}
+
+func (t *DeleteGuild409JSONResponseBody) UnmarshalJSON(b []byte) error {
+	err := t.union.UnmarshalJSON(b)
+	return err
+}
+
 // AsLaunchPreparationResponse returns the union data inside the CreateLaunchPreparation503JSONResponseBody as a LaunchPreparationResponse
 func (t CreateLaunchPreparation503JSONResponseBody) AsLaunchPreparationResponse() (LaunchPreparationResponse, error) {
 	var body LaunchPreparationResponse
@@ -6336,6 +6532,9 @@ type ServerInterface interface {
 	// ConfigureLaunchSecret Configure an opaque launch secret requirement
 	// (POST /catalog/launch-preflights/{preflight_id}/requirements/{requirement_id}/secret)
 	ConfigureLaunchSecret(c *gin.Context, preflightId string, requirementId string)
+	// StartLaunchService Start the service an app_dependency requirement needs
+	// (POST /catalog/launch-preflights/{preflight_id}/requirements/{requirement_id}/service)
+	StartLaunchService(c *gin.Context, preflightId string, requirementId string)
 	// CancelLaunchPreparation Cancel Launch Preparation
 	// (DELETE /catalog/launch-preparations/{preparation_id})
 	CancelLaunchPreparation(c *gin.Context, preparationId string)
@@ -10122,6 +10321,40 @@ func (siw *ServerInterfaceWrapper) ConfigureLaunchSecret(c *gin.Context) {
 	siw.Handler.ConfigureLaunchSecret(c, preflightId, requirementId)
 }
 
+// StartLaunchService operation middleware
+func (siw *ServerInterfaceWrapper) StartLaunchService(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "preflight_id" -------------
+	var preflightId string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "preflight_id", c.Param("preflight_id"), &preflightId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter preflight_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// ------------- Path parameter "requirement_id" -------------
+	var requirementId string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "requirement_id", c.Param("requirement_id"), &requirementId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter requirement_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.StartLaunchService(c, preflightId, requirementId)
+}
+
 // CancelLaunchPreparation operation middleware
 func (siw *ServerInterfaceWrapper) CancelLaunchPreparation(c *gin.Context) {
 
@@ -11016,6 +11249,7 @@ func RegisterHandlersWithOptions(router gin.IRouter, si ServerInterface, options
 	router.POST(options.BaseURL+"/catalog/guilds/:guild_id/users/:user_id", wrapper.AddUserToGuild)
 	router.POST(options.BaseURL+"/catalog/launch-preflights/:preflight_id/requirements/:requirement_id/oauth", wrapper.AuthorizeLaunchOAuth)
 	router.POST(options.BaseURL+"/catalog/launch-preflights/:preflight_id/requirements/:requirement_id/secret", wrapper.ConfigureLaunchSecret)
+	router.POST(options.BaseURL+"/catalog/launch-preflights/:preflight_id/requirements/:requirement_id/service", wrapper.StartLaunchService)
 	router.DELETE(options.BaseURL+"/catalog/launch-preparations/:preparation_id", wrapper.CancelLaunchPreparation)
 	router.GET(options.BaseURL+"/catalog/launch-preparations/:preparation_id", wrapper.GetLaunchPreparation)
 	router.GET(options.BaseURL+"/catalog/organizations/:organization_id/blueprints/owned/", wrapper.GetOrganizationBlueprints)

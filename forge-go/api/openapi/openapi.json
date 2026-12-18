@@ -2655,7 +2655,16 @@
             "title": "Is Live"
           },
           "service": {"type": "boolean", "description": "The guild was launched as a service."},
-          "app_id": {"anyOf": [{"type": "string"}, {"type": "null"}], "description": "The id of the app the guild was launched from, if any."}
+          "app_id": {"anyOf": [{"type": "string"}, {"type": "null"}], "description": "The id of the app the guild was launched from, if any."},
+          "required_by": {
+            "type": "array",
+            "items": {"$ref": "#/components/schemas/RequiredByGuild"},
+            "description": "For a service: the asking person's own guilds that require it, through others of theirs too, running and stopped, in the order they must stop (dependents of dependents first). Stopping it needs the running ones stopped first, in this order; deleting it needs the direct ones deleted."
+          },
+          "required_by_others": {
+            "type": "integer",
+            "description": "For a service: how many of other people's guilds require it directly. Omitted when none."
+          }
         },
         "required": [
           "created_by",
@@ -2665,6 +2674,33 @@
         ],
         "title": "BasicGuildInfo",
         "type": "object"
+      },
+      "RequiredByGuild": {
+        "type": "object",
+        "description": "A guild whose recorded bindings name a service as required.",
+        "required": ["id", "name", "status", "service", "direct"],
+        "properties": {
+          "id": {"type": "string"},
+          "name": {"type": "string"},
+          "status": {"type": "string"},
+          "service": {"type": "boolean", "description": "The guild is itself a service."},
+          "direct": {"type": "boolean", "description": "The guild is bound to the service itself, not through another."}
+        }
+      },
+      "ServiceRequiredError": {
+        "type": "object",
+        "description": "A service's stop or delete refused by the guilds that require it.",
+        "required": ["code", "detail", "required_by"],
+        "properties": {
+          "code": {"type": "string", "enum": ["service_required", "service_in_use"], "description": "service_required for a stop, service_in_use for a delete."},
+          "detail": {"type": "string"},
+          "required_by": {
+            "type": "array",
+            "items": {"$ref": "#/components/schemas/RequiredByGuild"},
+            "description": "The asking person's own guilds. For a stop: the running ones, through others of theirs too, in the order they must stop. For a delete: the direct ones, running or stopped."
+          },
+          "required_by_others": {"type": "integer", "description": "How many of other people's guilds would be listed. Omitted when none."}
+        }
       },
       "BlueprintAgentsIconReqRes": {
         "properties": {
@@ -4567,6 +4603,41 @@
           }
         }
       },
+      "LaunchAppDependency": {
+        "type": "object",
+        "description": "An app_dependency requirement: a required service a launch field needs, and why the launch has none it can use.",
+        "required": ["field", "app_id", "app_name", "reason"],
+        "properties": {
+          "field": {"type": "string", "description": "The launch field that binds the service."},
+          "app_id": {"type": "string"},
+          "app_name": {"type": "string"},
+          "version": {"type": "string", "description": "The field's range of the app's versions, such as >=2.1.0 <3.0.0; absent for any."},
+          "reason": {"enum": ["no_service", "app_missing", "app_out_of_range", "service_gone", "service_out_of_range"], "type": "string"},
+          "installed_version": {"type": "string", "description": "The organization's highest version of the app, when none is in range."},
+          "guild_id": {"type": "string", "description": "The bound service, for service_gone and service_out_of_range."},
+          "service_version": {"type": "string", "description": "The bound service's version, for service_out_of_range."}
+        }
+      },
+      "LaunchForService": {
+        "type": "object",
+        "description": "Marks a requirement of a required service's own start, shown with the launch that needs the service.",
+        "required": ["app_id", "app_name"],
+        "properties": {
+          "app_id": {"type": "string"},
+          "app_name": {"type": "string"},
+          "guild_id": {"type": "string", "description": "The service; absent for one the launch's start would create."}
+        }
+      },
+      "LaunchServiceStartedResponse": {
+        "type": "object",
+        "description": "The service an app_dependency requirement's Start started, or the person's service made meanwhile, for the launch form to bind.",
+        "required": ["guild_id", "name", "field"],
+        "properties": {
+          "guild_id": {"type": "string"},
+          "name": {"type": "string"},
+          "field": {"type": "string", "description": "The launch field to set to guild_id."}
+        }
+      },
       "LaunchRequirementAction": {
         "properties": {
           "href": {"type": "string"},
@@ -4597,6 +4668,18 @@
       },
       "LaunchRequirement": {
         "properties": {
+          "app_dependency": {
+            "anyOf": [
+              {"$ref": "#/components/schemas/LaunchAppDependency"},
+              {"type": "null"}
+            ]
+          },
+          "for_service": {
+            "anyOf": [
+              {"$ref": "#/components/schemas/LaunchForService"},
+              {"type": "null"}
+            ]
+          },
           "detail": {
             "type": "string",
             "description": "Why a sign-in is unavailable, when Forge can say: a per-person sign-in a launch no one started can't use."
@@ -4608,7 +4691,7 @@
             ]
           },
           "id": {"type": "string"},
-          "kind": {"enum": ["secret", "oauth", "dependency", "effect"], "type": "string"},
+          "kind": {"enum": ["secret", "oauth", "dependency", "effect", "app_dependency"], "type": "string"},
           "label": {"type": "string"},
           "missing_scopes": {"items": {"type": "string"}, "type": "array"},
           "optional": {"type": "boolean"},
@@ -9031,6 +9114,10 @@
             },
             "description": "Successful Response"
           },
+          "400": {
+            "content": {"application/json": {"schema": {"type": "object", "additionalProperties": true}}},
+            "description": "The spec's id begins svc-: ids beginning svc- are reserved"
+          },
           "422": {
             "content": {
               "application/json": {
@@ -9067,7 +9154,10 @@
           "204": {"description": "Guild deleted or already absent"},
           "403": {"description": "Only the guild creator may delete it: a participant's request names guild.delete", "content": {"application/json": {"schema": {"type": "object", "additionalProperties": true}}}},
           "404": {"description": "The caller can't open the guild"},
-          "409": {"description": "Guild runtime is not quiescent"},
+          "409": {
+            "description": "Guild runtime is not quiescent, or (code service_in_use) guilds require the service",
+            "content": {"application/json": {"schema": {"anyOf": [{"$ref": "#/components/schemas/ServiceRequiredError"}, {"type": "object", "additionalProperties": true}]}}}
+          },
           "422": {"description": "Invalid request"},
           "501": {"description": "Hosted deletion requires authenticated identity"}
         }
@@ -10024,6 +10114,10 @@
               }
             },
             "description": "Invalid request"
+          },
+          "409": {
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ServiceRequiredError"}}},
+            "description": "The service's owner's guilds that require it run (code service_required): stop them first, in the order listed"
           },
           "503": {
             "content": {
@@ -11211,6 +11305,14 @@
             },
             "description": "Successful Response"
           },
+          "400": {
+            "content": {"application/json": {"schema": {"type": "object", "additionalProperties": true}}},
+            "description": "guild_id begins svc-: ids beginning svc- are reserved"
+          },
+          "409": {
+            "content": {"application/json": {"schema": {"type": "object", "additionalProperties": true}}},
+            "description": "A service the launch requires is stopping"
+          },
           "412": {
             "content": {
               "application/json": {
@@ -11303,6 +11405,29 @@
           "422": {"description": "Validation Error"}
         },
         "summary": "Configure an opaque launch secret requirement",
+        "tags": ["guilds"]
+      }
+    },
+    "/catalog/launch-preflights/{preflight_id}/requirements/{requirement_id}/service": {
+      "post": {
+        "operationId": "startLaunchService",
+        "parameters": [
+          {"in": "path", "name": "preflight_id", "required": true, "schema": {"type": "string"}},
+          {"in": "path", "name": "requirement_id", "required": true, "schema": {"type": "string"}}
+        ],
+        "responses": {
+          "200": {
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/LaunchServiceStartedResponse"}}},
+            "description": "The person already has a service in range"
+          },
+          "201": {
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/LaunchServiceStartedResponse"}}},
+            "description": "Service started"
+          },
+          "404": {"description": "Launch requirement not found or expired"},
+          "409": {"description": "The service's own launch needs something first"}
+        },
+        "summary": "Start the service an app_dependency requirement needs",
         "tags": ["guilds"]
       }
     },

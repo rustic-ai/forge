@@ -62,6 +62,10 @@ func (s *Server) rememberLaunchPreflight(response *LaunchPreflightResponse, user
 		if requirement.Action != nil && (requirement.Kind == "secret" || requirement.Kind == "oauth") {
 			requirement.Action.Href = "/rustic/catalog/launch-preflights/" + response.ID + "/requirements/" + requirement.ID + "/" + requirement.Kind
 		}
+		// A required service's Start goes through it too (guild-dependencies.md).
+		if requirement.Action != nil && requirement.Action.Kind == appDependencyStartServiceAction {
+			requirement.Action.Href = "/rustic/catalog/launch-preflights/" + response.ID + "/requirements/" + requirement.ID + "/service"
+		}
 		requirements[requirement.ID] = *requirement
 	}
 

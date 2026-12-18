@@ -32,6 +32,12 @@ func EngineSatisfied(constraint, running string) (bool, error) {
 	return version.EngineSatisfied(constraint, running)
 }
 
+// AppVersionSatisfies reports whether appVersion satisfies constraint,
+// strictly: see version.AppVersionSatisfies.
+func AppVersionSatisfies(constraint, appVersion string) (bool, error) {
+	return version.AppVersionSatisfies(constraint, appVersion)
+}
+
 // NodeForgeVersionAccepted reports whether a server running server accepts a node running node:
 // nodes run the same Forge as their servers or a newer one (compatibility-policy.md, "Nodes and
 // servers"). See version.NodeForgeVersionAccepted.

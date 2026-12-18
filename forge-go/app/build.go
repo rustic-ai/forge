@@ -148,6 +148,7 @@ func Build(dir string, host *Host) (*Package, Report, error) {
 	}
 	report := Check(pkg, host)
 	report.Errors = append(report.Errors, LaunchFormProblems(pkg.Manifest, pkg.Blueprint.Spec)...)
+	report.Warnings = append(report.Warnings, LaunchFormWarnings(pkg.Blueprint.Spec)...)
 	requirements := report.Requirements
 	pkg.Manifest.Requirements = &requirements
 	return pkg, report, nil

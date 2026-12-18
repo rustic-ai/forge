@@ -99,6 +99,22 @@ type effectContext struct {
 	// service is a launch of a service: no one is behind it, so it can't
 	// use a per-person sign-in (profile-schema.md, "Per-person sign-ins").
 	service bool
+	// dependencyDepth counts the required services a check has followed to
+	// get here (guild-dependencies.md): a service's requirements shown with
+	// the launch that needs it.
+	dependencyDepth int
+	// bindings are a new launch's service bindings, from its materialization,
+	// when bindingsGiven; otherwise a check reads the guild's stored ones
+	// (guild-dependencies.md, "Where it is computed").
+	bindings      []serviceBinding
+	bindingsGiven bool
+}
+
+// withBindings is the context for a launch whose bindings come from its
+// materialization rather than the table.
+func (e effectContext) withBindings(bindings []serviceBinding) effectContext {
+	e.bindings, e.bindingsGiven = bindings, true
+	return e
 }
 
 // signInUser is the person whose per-person sign-ins the launch uses: its

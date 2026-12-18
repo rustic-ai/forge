@@ -41,6 +41,11 @@ const (
 	// (org-services.md, "After a restart"), so a service whose manager is down is starting, not
 	// waiting to be opened.
 	ServiceRestartsV1Capability = "service_restarts_v1"
+	// GuildDependenciesV1Capability: a launch's required services are app_dependency
+	// requirements with a Start action, a service lists the guilds that need it (required_by),
+	// and its stop and delete are refused while they would leave one without it
+	// (guild-dependencies.md).
+	GuildDependenciesV1Capability = "guild_dependencies_v1"
 )
 
 var rusticV1Capabilities = []string{
@@ -53,6 +58,7 @@ var rusticV1Capabilities = []string{
 	AgentActivityV1Capability,
 	DependencyDefaultsV1Capability,
 	ServiceRestartsV1Capability,
+	GuildDependenciesV1Capability,
 }
 
 type RusticCapabilitiesResponse struct {

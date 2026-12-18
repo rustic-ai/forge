@@ -139,6 +139,15 @@ func (s *Server) restartServices(ctx context.Context) {
 		b, _ := services[j].Properties[serviceStartedAtProperty].(string)
 		return a > b
 	})
+	ids := make([]string, 0, len(services))
+	for _, service := range services {
+		ids = append(ids, service.ID)
+	}
+	rows, err := s.store.ListGuildBindingsFor(ids)
+	if err != nil {
+		slog.Warn("service restarts: read the services' bindings", "error", err)
+	}
+	orderBoundServicesFirst(services, rows)
 	for index := range services {
 		model := &services[index]
 		if !serviceShouldRun(model) {
@@ -163,6 +172,49 @@ func (s *Server) restartServices(ctx context.Context) {
 			return
 		}
 	}
+}
+
+// orderBoundServicesFirst orders services so one another service is bound to
+// comes before it, keeping the order within each level: one start per pass then
+// starts a bound service in an earlier pass than the services bound to it
+// (guild-dependencies.md, "After a restart"). Install refuses cycles of
+// required dependencies; a cycle in stored data anyway counts as level 0.
+func orderBoundServicesFirst(services []store.GuildModel, bindings []store.GuildBinding) {
+	boundTo := map[string][]string{}
+	for _, row := range bindings {
+		boundTo[row.GuildID] = append(boundTo[row.GuildID], row.BoundGuildID)
+	}
+	present := map[string]*store.GuildModel{}
+	for index := range services {
+		present[services[index].ID] = &services[index]
+	}
+	levels := map[string]int{}
+	visiting := map[string]bool{}
+	var level func(id string) int
+	level = func(id string) int {
+		if value, ok := levels[id]; ok {
+			return value
+		}
+		if visiting[id] {
+			return 0
+		}
+		visiting[id] = true
+		deepest := 0
+		for _, target := range boundTo[id] {
+			if _, ok := present[target]; ok && target != id {
+				if next := level(target) + 1; next > deepest {
+					deepest = next
+				}
+			}
+		}
+		visiting[id] = false
+		levels[id] = deepest
+		return deepest
+	}
+	for id := range present {
+		level(id)
+	}
+	sort.SliceStable(services, func(i, j int) bool { return levels[services[i].ID] < levels[services[j].ID] })
 }
 
 // managerPlaced says whether the leader holds a placement for the service's
@@ -233,7 +285,8 @@ func (s *Server) restartService(ctx context.Context, model *store.GuildModel) (b
 	if wait, _, err := s.serviceUpdateInTheWay(model); wait || err != nil {
 		return false, err
 	}
-	if err := s.spawnServiceManager(ctx, model); err != nil {
+	// Under its bound services' locks, as opening it does.
+	if err := s.startDependent(ctx, model, func(ctx context.Context) error { return s.spawnServiceManager(ctx, model) }); err != nil {
 		return false, err
 	}
 	slog.Info("service restarts: started a service", "guild_id", model.ID)

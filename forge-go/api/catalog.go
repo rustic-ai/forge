@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/rustic-ai/forge/forge-go/dependencies"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
@@ -1296,6 +1297,10 @@ func handleLaunchGuildFromBlueprint(server *Server) http.HandlerFunc {
 			ReplyError(w, http.StatusUnprocessableEntity, "preflight_id, fingerprint and preparation_id are required")
 			return
 		}
+		if req.GuildID != nil && reservedGuildID(*req.GuildID) {
+			ReplyError(w, http.StatusBadRequest, reservedGuildIDDetail)
+			return
+		}
 
 		blueprint, err := server.store.GetBlueprint(blueprintID)
 		if err != nil {
@@ -1329,7 +1334,12 @@ func handleLaunchGuildFromBlueprint(server *Server) http.HandlerFunc {
 			ReplyError(w, http.StatusUnprocessableEntity, err.Error())
 			return
 		}
-		current, err := server.evaluateRequirements(launch.Spec, launch.DependencyProfiles, req.OrgID, effectContext{ownerID: req.UserID})
+		// The commit checks the requirements again under the bound
+		// services' locks: a service can be stopped or deleted between the
+		// preflight and the launch (guild-dependencies.md, "Hosted Forge").
+		lockedCtx, unlock := server.lockServices(r.Context(), boundIDs(launch.Bindings))
+		defer unlock()
+		current, err := server.evaluateRequirements(launch.Spec, launch.DependencyProfiles, req.OrgID, effectContext{ownerID: req.UserID}.withBindings(launch.Bindings))
 		if err != nil {
 			replyRequirementsError(w, err)
 			return
@@ -1345,22 +1355,14 @@ func handleLaunchGuildFromBlueprint(server *Server) http.HandlerFunc {
 			return
 		}
 
-		var model *store.GuildModel
-		if server.controlPusher != nil {
-			model, err = guild.BootstrapWithDependencyProfiles(
-				r.Context(), server.store, server.controlPusher, nil, launch.Spec,
-				req.OrgID, req.UserID, launch.DependencyProfiles,
-			)
-			if err != nil {
-				if dependencies.IsSpecError(err) {
-					ReplyError(w, http.StatusUnprocessableEntity, "failed to create guild: "+err.Error())
-					return
-				}
-				ReplyError(w, http.StatusInternalServerError, "failed to create guild: "+err.Error())
-				return
+		bootstrap := func(ctx context.Context) (*store.GuildModel, error) {
+			if server.controlPusher != nil {
+				return guild.BootstrapWithDependencyProfiles(
+					ctx, server.store, server.controlPusher, nil, launch.Spec,
+					req.OrgID, req.UserID, launch.DependencyProfiles,
+				)
 			}
-		} else {
-			model = store.FromGuildSpec(launch.Spec, req.OrgID, req.UserID)
+			model := store.FromGuildSpec(launch.Spec, req.OrgID, req.UserID)
 			for index := range model.Agents {
 				model.Agents[index].DependencyProfiles = append(
 					store.JSONBStringList(nil),
@@ -1368,9 +1370,27 @@ func handleLaunchGuildFromBlueprint(server *Server) http.HandlerFunc {
 				)
 			}
 			if err := server.store.CreateGuild(model); err != nil {
-				ReplyError(w, http.StatusInternalServerError, "failed to create guild: "+err.Error())
-				return
+				return nil, err
 			}
+			return model, nil
+		}
+		// Under the bound services' locks: they start first, as opening the
+		// guild starts them, and the guild's bindings are recorded once it
+		// exists (guild-dependencies.md, "Keeping the binding").
+		model, err := server.commitFirstLaunch(lockedCtx, launch.Spec.ID, launch.Bindings, req.OrgID, req.UserID, bootstrap)
+		if model == nil {
+			switch {
+			case errors.Is(err, errBoundServiceStopping):
+				ReplyError(w, http.StatusConflict, err.Error())
+			case dependencies.IsSpecError(err):
+				ReplyError(w, http.StatusUnprocessableEntity, "failed to create guild: "+err.Error())
+			default:
+				ReplyError(w, http.StatusInternalServerError, "failed to create guild: "+err.Error())
+			}
+			return
+		}
+		if err != nil {
+			slog.Warn("launch: record the guild's services", "guild_id", model.ID, "error", err)
 		}
 		if err := server.store.AddUserToGuild(model.ID, req.UserID); err != nil {
 			ReplyError(w, http.StatusInternalServerError, "failed to add user to guild: "+err.Error())
@@ -1383,9 +1403,6 @@ func handleLaunchGuildFromBlueprint(server *Server) http.HandlerFunc {
 		server.consumeLaunchPreparation(preparation)
 		if req.AsService {
 			server.markServiceStarted(model)
-		}
-		if schema, ok := blueprint.Spec["configuration_schema"].(map[string]interface{}); ok {
-			server.ensureServices(r.Context(), schema, launch.Spec.Configuration, req.OrgID, req.UserID)
 		}
 
 		ReplyJSON(w, http.StatusCreated, map[string]string{"id": model.ID})
@@ -1483,6 +1500,22 @@ func buildGuildListWithBlueprints(ctx context.Context, s store.Store, statusStor
 		}
 		if appID := guildAppID(g.Properties); appID != "" {
 			entry["app_id"] = appID
+		}
+		// A service lists the asking person's own guilds that need it,
+		// through others of theirs, running and stopped, in the order they
+		// must stop, each saying whether it is bound to the service itself;
+		// and a count of other people's guilds bound to it
+		// (guild-dependencies.md, "Stopping and deleting").
+		if isServiceGuild(g.Properties) {
+			person := firstNonBlank(userID, g.CreatedBy)
+			if dependents, err := listedRequiredBy(s, &g, person); err == nil {
+				entry["required_by"] = dependents.Guilds
+				if dependents.Others > 0 {
+					entry["required_by_others"] = dependents.Others
+				}
+			} else {
+				slog.Warn("guild list: list a service's dependents", "guild_id", g.ID, "error", err)
+			}
 		}
 		if statusStore != nil {
 			if state, err := guildManagerState(ctx, statusStore, &g); err == nil {

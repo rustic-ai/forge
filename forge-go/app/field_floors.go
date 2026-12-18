@@ -48,6 +48,7 @@ var PackageFieldFloors = map[string]string{
 	FieldDocManifest + ":agent_needs":               "0.10.0",
 	FieldDocManifest + ":blueprint.launch_question": "0.10.1",
 	FieldDocManifest + ":blueprint.launch_presets":  "0.10.1",
+	FieldDocManifest + ":requires.apps":             "0.11.0",
 	FieldDocRegistryEntry + ":needs":                "0.10.0",
 	FieldDocRegistryEntry + ":effects":              "0.11.0",
 	FieldDocImplementation + ":effects":             "0.11.0",
