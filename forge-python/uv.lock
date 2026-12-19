@@ -781,7 +781,7 @@ wheels = [
 
 [[package]]
 name = "rusticai-core"
-version = "1.5.7"
+version = "1.5.8"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "aiohttp" },
@@ -804,9 +804,9 @@ dependencies = [
     { name = "types-python-dateutil" },
     { name = "types-pyyaml" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/04/c6/54423e724c98021101bd968df9b5060c39fcd69dc287051c9db9d29bad38/rusticai_core-1.5.7.tar.gz", hash = "sha256:d6050089bf6b01f025d30cde5256f330e39b9340a13d337f388eb8d519810c6a", size = 213349, upload-time = "2026-12-17T21:45:59.874Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/b1/dd/66f8f8470f146de88da621f738b9c2283c7fe6d3f96d468f9fe25fc9e006/rusticai_core-1.5.8.tar.gz", hash = "sha256:26aed2f46b3261c64eda505b483128112361a67306e15ec2f0ed4cf239f80b63", size = 219268, upload-time = "2026-12-19T12:01:56.501Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/ae/e1/dc07ad44a5addc4008f10e3b88d4cee45fba173f063f0f0a79f5ed37378e/rusticai_core-1.5.7-py3-none-any.whl", hash = "sha256:7c98bc76aaeea88e7378d4abd3d6242314d8cf7cda6534e91dc8212c42692916", size = 282034, upload-time = "2026-12-17T21:46:00.878Z" },
+    { url = "https://files.pythonhosted.org/packages/43/b3/c72e195eeaf537f7d01ea84f2ef37c319c5023d9de760d409b3821e56682/rusticai_core-1.5.8-py3-none-any.whl", hash = "sha256:83155b1534019fadb867a77412edae9e6e3330fb5884583008ff0488f1a2f9c2", size = 289227, upload-time = "2026-12-19T12:01:57.481Z" },
 ]
 
 [[package]]
