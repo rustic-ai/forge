@@ -29,9 +29,16 @@ func resourceParamOption(resource string) oauth2.AuthCodeOption {
 // The client is handed to nothing else, so the transport assumes what a refresh
 // request is: a form-encoded POST to the token endpoint.
 func (m *Manager) resourceParamClient(resource string) *http.Client {
+	return resourceParamClientFor(m.httpClient, resource)
+}
+
+// resourceParamClientFor is resourceParamClient over base: the guarded client
+// for a stored provider's token URL.
+func resourceParamClientFor(base *http.Client, resource string) *http.Client {
 	return &http.Client{
-		Timeout:   m.httpClient.Timeout,
-		Transport: &resourceParamTransport{base: m.httpClient.Transport, resource: resource},
+		Timeout:       base.Timeout,
+		CheckRedirect: base.CheckRedirect,
+		Transport:     &resourceParamTransport{base: base.Transport, resource: resource},
 	}
 }
 

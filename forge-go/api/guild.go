@@ -53,6 +53,20 @@ func (s *Server) HandleCreateGuild(w http.ResponseWriter, r *http.Request) {
 		ReplyError(w, http.StatusUnprocessableEntity, "spec, organization_id, and user_id are required")
 		return
 	}
+	// Ids beginning svc- are Forge's: nobody can create a guild another
+	// person's launch would take for their default service
+	// (guild-dependencies.md, "The default service").
+	if reservedGuildID(req.Spec.ID) {
+		ReplyError(w, http.StatusBadRequest, reservedGuildIDDetail)
+		return
+	}
+	// Only Forge marks a service, and a shared one: a forged shared flag would
+	// make a caller's guild the organization's service (service-at-install.md,
+	// "Only Forge writes the service properties").
+	if key := store.ForgeOnlyServiceProperty(req.Spec.Properties); key != "" {
+		ReplyError(w, http.StatusUnprocessableEntity, key+" is set only by Forge")
+		return
+	}
 	if strings.TrimSpace(req.Spec.ID) != "" {
 		if err := guild.ValidateID(req.Spec.ID); err != nil {
 			ReplyError(w, http.StatusUnprocessableEntity, err.Error())
@@ -126,7 +140,14 @@ func (s *Server) HandleRelaunchGuild(w http.ResponseWriter, r *http.Request) {
 			ReplyError(w, http.StatusServiceUnavailable, "guilds can't be started here")
 			return
 		}
-		if err := s.relaunchService(r.Context(), guildModel); err != nil {
+		err := s.startDependent(r.Context(), guildModel, func(ctx context.Context) error {
+			return s.relaunchService(ctx, guildModel)
+		})
+		if errors.Is(err, errBoundServiceStopping) {
+			ReplyError(w, http.StatusConflict, err.Error())
+			return
+		}
+		if err != nil {
 			ReplyError(w, http.StatusInternalServerError, "failed to start the service")
 			return
 		}
@@ -169,13 +190,24 @@ func (s *Server) HandleRelaunchGuild(w http.ResponseWriter, r *http.Request) {
 			s.replyBlockedLaunch(w, blocked, userID, guildModel.OrganizationID)
 			return
 		}
-		if err := s.store.CreateGuildRelaunch(&store.GuildRelaunchModel{GuildID: guildID}); err != nil {
-			ReplyError(w, http.StatusInternalServerError, "failed to record relaunch")
+		// Its owner's own bound services start first, under their locks
+		// (guild-dependencies.md, "After a restart").
+		errRecord := errors.New("failed to record relaunch")
+		err := s.startDependent(r.Context(), guildModel, func(ctx context.Context) error {
+			if err := s.store.CreateGuildRelaunch(&store.GuildRelaunchModel{GuildID: guildID}); err != nil {
+				return errRecord
+			}
+			spec := store.ToGuildSpec(guildModel)
+			return guild.EnqueueGuildManagerSpawn(ctx, s.controlPusher, s.infraPublisher, spec, guildModel.OrganizationID, guildModel.CreatedBy)
+		})
+		switch {
+		case errors.Is(err, errBoundServiceStopping):
+			ReplyError(w, http.StatusConflict, err.Error())
 			return
-		}
-
-		spec := store.ToGuildSpec(guildModel)
-		if err := guild.EnqueueGuildManagerSpawn(r.Context(), s.controlPusher, s.infraPublisher, spec, guildModel.OrganizationID, guildModel.CreatedBy); err != nil {
+		case errors.Is(err, errRecord):
+			ReplyError(w, http.StatusInternalServerError, errRecord.Error())
+			return
+		case err != nil:
 			ReplyError(w, http.StatusInternalServerError, "failed to enqueue relaunch")
 			return
 		}

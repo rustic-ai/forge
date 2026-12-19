@@ -49,8 +49,12 @@ func (s *Server) ConfigureLaunchSecret(c *gin.Context, preflightID string, requi
 	s.dispatch(c, s.handleLaunchSecretAction(), map[string]string{"preflight_id": preflightID, "requirement_id": requirementID})
 }
 
+func (s *Server) StartLaunchService(c *gin.Context, preflightID string, requirementID string) {
+	s.dispatch(c, s.handleLaunchServiceAction(), map[string]string{"preflight_id": preflightID, "requirement_id": requirementID})
+}
+
 func (s *Server) AuthorizeLaunchOAuth(c *gin.Context, preflightID string, requirementID string) {
-	s.dispatch(c, s.handleLaunchOAuthAction(), map[string]string{"preflight_id": preflightID, "requirement_id": requirementID})
+	s.dispatch(c, sameSiteOnly(s.handleLaunchOAuthAction()), map[string]string{"preflight_id": preflightID, "requirement_id": requirementID})
 }
 
 func (s *Server) GetAgentLog(c *gin.Context, guildID string, agentID string, _ contract.GetAgentLogParams) {
@@ -405,7 +409,7 @@ func (s *Server) AuthorizeOAuthProvider(c *gin.Context, orgID, providerID string
 	if !s.oauthEnabled(c) {
 		return
 	}
-	s.dispatch(c, s.handleOAuthAuthorize(), map[string]string{"org_id": orgID, "provider_id": providerID})
+	s.dispatch(c, sameSiteOnly(s.handleOAuthAuthorize()), map[string]string{"org_id": orgID, "provider_id": providerID})
 }
 
 func (s *Server) OauthCallback(c *gin.Context, _ contract.OauthCallbackParams) {
@@ -426,7 +430,44 @@ func (s *Server) DisconnectOAuthProvider(c *gin.Context, orgID, providerID strin
 	if !s.oauthEnabled(c) {
 		return
 	}
-	s.dispatch(c, s.handleOAuthDisconnect(), map[string]string{"org_id": orgID, "provider_id": providerID})
+	s.dispatch(c, sameSiteOnly(s.handleOAuthDisconnect()), map[string]string{"org_id": orgID, "provider_id": providerID})
+}
+
+// The provider routes add, check, read, edit and remove the OAuth providers an
+// organization added (oauth-providers.md §5).
+func (s *Server) CreateOAuthProvider(c *gin.Context, orgID string) {
+	if !s.oauthEnabled(c) {
+		return
+	}
+	s.dispatch(c, sameSiteOnly(s.handleCreateOAuthProvider()), map[string]string{"org_id": orgID})
+}
+
+func (s *Server) DiscoverOAuthProvider(c *gin.Context, orgID string) {
+	if !s.oauthEnabled(c) {
+		return
+	}
+	s.dispatch(c, sameSiteOnly(s.handleDiscoverOAuthProvider()), map[string]string{"org_id": orgID})
+}
+
+func (s *Server) GetOAuthProviderDefinition(c *gin.Context, orgID, providerID string) {
+	if !s.oauthEnabled(c) {
+		return
+	}
+	s.dispatch(c, s.handleGetOAuthProvider(), map[string]string{"org_id": orgID, "provider_id": providerID})
+}
+
+func (s *Server) UpdateOAuthProvider(c *gin.Context, orgID, providerID string) {
+	if !s.oauthEnabled(c) {
+		return
+	}
+	s.dispatch(c, sameSiteOnly(s.handleUpdateOAuthProvider()), map[string]string{"org_id": orgID, "provider_id": providerID})
+}
+
+func (s *Server) RemoveOAuthProvider(c *gin.Context, orgID, providerID string) {
+	if !s.oauthEnabled(c) {
+		return
+	}
+	s.dispatch(c, sameSiteOnly(s.handleDeleteOAuthProvider()), map[string]string{"org_id": orgID, "provider_id": providerID})
 }
 
 func (s *Server) InspectApp(c *gin.Context) {

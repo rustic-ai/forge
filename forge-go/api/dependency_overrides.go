@@ -198,7 +198,11 @@ func (s *Server) handleSaveAgentOverride() http.HandlerFunc {
 		}
 		entry, raw, err := parseOverrideEntry(req.Entry)
 		if err == nil {
-			err = s.activateEntryOAuth(entry)
+			scopeOrg := ownerOrg
+			if scopeOrg == "" {
+				scopeOrg = orgID
+			}
+			err = s.activateEntryOAuth(scopeOrg, entry)
 		}
 		if err != nil {
 			ReplyError(w, http.StatusUnprocessableEntity, err.Error())
@@ -235,13 +239,14 @@ func (s *Server) handleSaveAgentOverride() http.HandlerFunc {
 }
 
 // activateEntryOAuth checks an override's OAuth requirements against the
-// provider catalog, as the registry does for its own entries.
-func (s *Server) activateEntryOAuth(entry registry.AgentRegistryEntry) error {
+// provider catalog, as the registry does for its own entries: the host
+// file's providers and the organization's stored ones.
+func (s *Server) activateEntryOAuth(orgID string, entry registry.AgentRegistryEntry) error {
 	if s.oauthManager == nil {
 		return nil
 	}
 	for _, need := range entry.Requirements.OAuth {
-		if err := s.oauthManager.ActivateProviderRequirements(need.Provider, need.Scopes); err != nil {
+		if err := s.oauthManager.ActivateProviderRequirements(orgID, need.Provider, need.Scopes); err != nil {
 			return fmt.Errorf("agent override %s OAuth requirements: %w", entry.ClassName, err)
 		}
 	}

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 
 	"github.com/rustic-ai/forge/forge-go/forgepath"
 	"github.com/zalando/go-keyring"
@@ -50,6 +51,13 @@ func (s *KeychainClientCredentialsStore) LoadCredentials(providerID string) (*cl
 	return &c, true, nil
 }
 
+// DeleteCredentials deletes a registered client. A failure other than there
+// being none is logged; the client is not reused anyway once its provider's
+// revision moves on (clientCredentials.fits).
 func (s *KeychainClientCredentialsStore) DeleteCredentials(providerID string) bool {
-	return keyring.Delete(s.service, clientStoreKey(providerID)) == nil
+	err := keyring.Delete(s.service, clientStoreKey(providerID))
+	if err != nil && !errors.Is(err, keyring.ErrNotFound) {
+		slog.Warn("could not delete an OAuth client from the keychain", "provider", providerID, "error", err)
+	}
+	return err == nil
 }

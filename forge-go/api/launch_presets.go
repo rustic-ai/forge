@@ -27,7 +27,8 @@ func blueprintDetails(srv *Server, bp *store.Blueprint, orgID, userID string) Bl
 	s := srv.store
 	details := convertBlueprintToDetails(bp)
 	install := appInstallForBlueprint(s, bp.ID)
-	if manifest, ok := installManifest(install); ok {
+	manifest, _ := installManifest(install)
+	if manifest != nil {
 		details.LaunchQuestion = manifest.Blueprint.LaunchQuestion
 		details.LaunchPresets = manifest.Blueprint.LaunchPresets
 	}
@@ -53,7 +54,7 @@ func blueprintDetails(srv *Server, bp *store.Blueprint, orgID, userID string) Bl
 			details.Spec = withDefaultProfiles(details.Spec, catalog, appID, appPreferred(s, install), srv.formResolution(bp, install, catalog))
 		}
 		if userID != "" {
-			details.Spec = withServiceChoices(s, details.Spec, orgID, userID)
+			details.Spec = withServiceChoices(s, details.Spec, manifest, orgID, userID)
 		}
 	}
 	return details

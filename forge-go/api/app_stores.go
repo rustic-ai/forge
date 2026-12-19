@@ -912,6 +912,9 @@ func (s *Server) handleInstallStoreApp() http.HandlerFunc {
 		if !userOK {
 			return
 		}
+		if !s.orgPermission(w, r, PermissionOrgServicesShare, installPermissionDetail) {
+			return
+		}
 		pkg, source, entry, ok := s.storePackage(w, r, orgID)
 		if !ok {
 			return
@@ -922,7 +925,8 @@ func (s *Server) handleInstallStoreApp() http.HandlerFunc {
 		}
 		status, body := s.installPackage(r.Context(), pkg, installRequest{
 			userID: userID, orgID: orgID, source: appSourceStore, approveAccess: req.ApproveAccess, orgAdmin: s.holdsOrgPermission(r, PermissionOrgEffectsManage),
-			origin: &storeOrigin{StoreID: source.ID, StoreURL: source.URL, SHA256: entry.SHA256},
+			mayShare: s.holdsOrgPermission(r, PermissionOrgServicesShare),
+			origin:   &storeOrigin{StoreID: source.ID, StoreURL: source.URL, SHA256: entry.SHA256},
 		})
 		ReplyJSON(w, status, body)
 	}

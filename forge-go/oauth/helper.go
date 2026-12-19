@@ -1,6 +1,7 @@
 package oauth
 
 import (
+	"context"
 	"strings"
 )
 
@@ -45,4 +46,24 @@ func ParseOAuthKey(key string) (orgID, providerID string, ok bool) {
 		return "", "", false
 	}
 	return rest[:idx], rest[idx+1:], true
+}
+
+type tokenRevisionKey struct{}
+
+// UnknownProviderRevision is the revision a spawn carries for a provider
+// Forge couldn't resolve: no token has it.
+const UnknownProviderRevision int64 = -1
+
+// WithTokenRevision says which provider revision the OAuth token a launch
+// reads must carry: the one Forge put in the spawn request
+// (protocol.SpawnOAuthProvider). A secret provider that reads tokens without
+// the manager checks it (TokenRevisionFrom).
+func WithTokenRevision(ctx context.Context, revision int64) context.Context {
+	return context.WithValue(ctx, tokenRevisionKey{}, revision)
+}
+
+// TokenRevisionFrom returns the revision WithTokenRevision set.
+func TokenRevisionFrom(ctx context.Context) (int64, bool) {
+	revision, ok := ctx.Value(tokenRevisionKey{}).(int64)
+	return revision, ok
 }

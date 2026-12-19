@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/rustic-ai/forge/forge-go/guild"
+	"github.com/rustic-ai/forge/forge-go/guild/store"
 	"github.com/rustic-ai/forge/forge-go/protocol"
 	"github.com/rustic-ai/forge/forge-go/version"
 )
@@ -148,6 +149,7 @@ func Build(dir string, host *Host) (*Package, Report, error) {
 	}
 	report := Check(pkg, host)
 	report.Errors = append(report.Errors, LaunchFormProblems(pkg.Manifest, pkg.Blueprint.Spec)...)
+	report.Warnings = append(report.Warnings, LaunchFormWarnings(pkg.Blueprint.Spec)...)
 	requirements := report.Requirements
 	pkg.Manifest.Requirements = &requirements
 	return pkg, report, nil
@@ -222,6 +224,9 @@ func readSpec(root, entry string) (map[string]interface{}, error) {
 }
 
 func validateSpec(spec map[string]interface{}) error {
+	if problem := forgeOnlyPropertyProblem(spec); problem != "" {
+		return fmt.Errorf("%s", problem)
+	}
 	data, err := json.Marshal(spec)
 	if err != nil {
 		return err
@@ -234,6 +239,18 @@ func validateSpec(spec map[string]interface{}) error {
 		return fmt.Errorf("blueprint is not a valid guild spec: %w", err)
 	}
 	return nil
+}
+
+// forgeOnlyPropertyProblem refuses a blueprint whose own properties carry one
+// only Forge writes: whether a guild is a service, and whether it is shared
+// with the organization, are decided at launch (service-at-install.md, "Only
+// Forge writes the service properties"). It returns "" when there is none.
+func forgeOnlyPropertyProblem(spec map[string]interface{}) string {
+	properties, _ := spec["properties"].(map[string]interface{})
+	if key := store.ForgeOnlyServiceProperty(properties); key != "" {
+		return fmt.Sprintf("the blueprint sets the property %s, which only Forge sets: whether a guild is a service, and shared, is chosen at launch", key)
+	}
+	return ""
 }
 
 func specAgentNames(spec map[string]interface{}) map[string]bool {

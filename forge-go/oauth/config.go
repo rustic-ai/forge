@@ -88,6 +88,11 @@ type ProviderConfig struct {
 	// default), one shared by the organization, or "person", each person's
 	// own. A private provider's sign-in is always its owner's.
 	SignIn string `yaml:"sign_in" json:"signIn,omitempty"`
+
+	// stored marks a provider an organization's admin added (StoredProvider).
+	// Its client_id may go without PKCE: the secret is then asked for at each
+	// Connect. The file's rule, a client_id requires PKCE, is unchanged.
+	stored bool
 }
 
 const (
@@ -119,13 +124,34 @@ func (p ProviderConfig) PerPerson() bool {
 	return p.SignIn == SignInPerson || p.Visibility == VisibilityPrivate
 }
 
-// RequiresClientCredentials reports whether the caller must supply client
-// credentials when starting an auth flow: a client_id, and a client_secret
-// unless the provider uses PKCE. Providers using Dynamic Client Registration
-// register their own credentials, and providers with a configured client_id
-// use that one, so neither requires any.
+// RequiresClientCredentials reports whether the caller must supply a
+// client_id when starting an auth flow (and a client_secret unless the
+// provider uses PKCE). Providers using Dynamic Client Registration register
+// their own credentials, and providers with a configured client_id use that
+// one, so neither requires one. A stored provider registers its own client
+// when it has no client_id (oauth-providers.md §3).
 func (p ProviderConfig) RequiresClientCredentials() bool {
-	return !p.UseDCRP && p.ClientID == ""
+	return !p.UseDCRP && p.ClientID == "" && !p.stored
+}
+
+// RequiresClientSecret reports whether the caller must supply a
+// client_secret when starting an auth flow (oauth-providers.md §2): the
+// provider has no client of its own from DCR, and doesn't use PKCE. That is a
+// static provider without PKCE, or a stored provider with a Client ID and
+// PKCE off, for which the secret is all the caller sends.
+func (p ProviderConfig) RequiresClientSecret() bool {
+	if p.UseDCRP || p.pkce() {
+		return false
+	}
+	if p.stored {
+		return p.ClientID != ""
+	}
+	return p.ClientID == ""
+}
+
+// usesDCR reports whether the provider registers Forge's client itself.
+func (p ProviderConfig) usesDCR() bool {
+	return p.UseDCRP || (p.stored && p.ClientID == "")
 }
 
 // reservedAuthParams are the authorization-request parameters the flow derives
@@ -215,7 +241,7 @@ func (p ProviderConfig) Validate(id string) error {
 		if p.UseDCRP {
 			return fmt.Errorf("provider %q: client_id cannot be combined with use_dcrp, which registers its own client", id)
 		}
-		if !p.pkce() {
+		if !p.pkce() && !p.stored {
 			return fmt.Errorf("provider %q: client_id is a public client with no secret, so it requires PKCE; remove use_pkce: false", id)
 		}
 	}

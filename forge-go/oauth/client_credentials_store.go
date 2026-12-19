@@ -23,6 +23,26 @@ type clientCredentials struct {
 	// SecretExpiresAt is when the client_secret expires. Zero means it never
 	// expires (RFC 7591 client_secret_expires_at of 0).
 	SecretExpiresAt time.Time `json:"secret_expires_at"`
+	// RegistrationEndpoint is where the client was registered, and Revision
+	// the provider revision it was registered for: a client registered
+	// elsewhere, or for another revision of a stored provider, is not reused
+	// (oauth-providers.md §4, "Revisions"). Both are empty in a client saved
+	// before they were recorded.
+	RegistrationEndpoint string `json:"registration_endpoint,omitempty"`
+	Revision             int64  `json:"revision,omitempty"`
+}
+
+// fits reports whether a saved client was registered at
+// registrationEndpoint for revision. A host provider's client saved before
+// the endpoint was recorded is still used.
+func (c *clientCredentials) fits(registrationEndpoint string, revision int64) bool {
+	if c.Revision != revision {
+		return false
+	}
+	if c.RegistrationEndpoint == "" {
+		return revision == 0
+	}
+	return c.RegistrationEndpoint == registrationEndpoint
 }
 
 // expired reports whether the client_secret has passed its expiry.

@@ -275,6 +275,21 @@ func envOrDefault(key, fallback string) string {
 type SignIns struct {
 	User     string
 	Personal []string
+	// Revisions is each provider's revision, from the spawn request
+	// (protocol.SpawnOAuthProvider): a token from another revision isn't used.
+	Revisions map[string]int64
+}
+
+// SignInsFor is the sign-ins a spawn request names.
+func SignInsFor(req *protocol.SpawnRequest) SignIns {
+	signIns := SignIns{User: req.SignInUser, Personal: req.PersonalSignIns}
+	if len(req.OAuthProviders) > 0 {
+		signIns.Revisions = make(map[string]int64, len(req.OAuthProviders))
+		for _, provider := range req.OAuthProviders {
+			signIns.Revisions[provider.ID] = provider.Revision
+		}
+	}
+	return signIns
 }
 
 // subject is what a provider's token for this launch is stored under.
@@ -331,7 +346,11 @@ func resolveSecrets(
 			return err
 		}
 		secretKey := oauth.StoreKey(subject, o.Provider)
-		val, err := secretProvider.Resolve(ctx, secretKey)
+		resolveCtx := ctx
+		if revision, ok := signIns.Revisions[o.Provider]; ok {
+			resolveCtx = oauth.WithTokenRevision(ctx, revision)
+		}
+		val, err := secretProvider.Resolve(resolveCtx, secretKey)
 		if err != nil {
 			if errors.Is(err, secrets.ErrSecretNotFound) {
 				if o.Optional != nil && *o.Optional {

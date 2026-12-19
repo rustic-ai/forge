@@ -60,3 +60,10 @@ func runStateOfEntry(e nodestate.RunningLaunch) AgentRunState {
 	}
 	return AgentDown
 }
+
+// Placed says whether the leader holds a placement for the agent, whatever its state: one the
+// reconciler is still placing, retrying or placing again after a lost node.
+func (r *Reconciler) Placed(guildID, agentID string) bool {
+	_, placed := r.placementMap.Find(guildID, agentID)
+	return placed
+}

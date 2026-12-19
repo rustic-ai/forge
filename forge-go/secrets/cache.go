@@ -2,6 +2,7 @@ package secrets
 
 import (
 	"context"
+	"strings"
 	"sync"
 
 	"golang.org/x/sync/singleflight"
@@ -17,11 +18,20 @@ type CachedProvider struct {
 	group    singleflight.Group
 }
 
+// oauthKeyPrefix starts the key of an OAuth token (oauth.StoreKey).
+const oauthKeyPrefix = "oauth:"
+
 func NewCachedProvider(provider SecretProvider) *CachedProvider {
 	return &CachedProvider{provider: provider, values: make(map[string]string)}
 }
 
 func (p *CachedProvider) Resolve(ctx context.Context, key string) (string, error) {
+	// An OAuth token is never cached: its provider refreshes it, and a token
+	// from another provider revision must read as missing on the next read
+	// (oauth-providers.md §4, "Revisions").
+	if strings.HasPrefix(key, oauthKeyPrefix) {
+		return p.provider.Resolve(ctx, key)
+	}
 	p.mu.RLock()
 	value, ok := p.values[key]
 	p.mu.RUnlock()

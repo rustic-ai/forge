@@ -16,12 +16,20 @@ type Store interface {
 	EffectAgreementStore
 	LeaderStore
 	PlacementStore
+	BindingStore
+	OAuthProviderStore
 
 	CreateGuild(guild *GuildModel) error
 	CreateGuildWithAgents(guild *GuildModel, agents []AgentModel) error
 	GetGuild(id string) (*GuildModel, error)
 	GetGuildByName(name string) (*GuildModel, error)
 	ListGuilds() ([]GuildModel, error)
+	// ListServiceGuilds lists the guilds launched as a service (Properties.forge_service), in every
+	// organization, with their agents and routes.
+	ListServiceGuilds() ([]GuildModel, error)
+	// ListSharedServiceGuilds lists an organization's services of an app whose owners shared them
+	// with the organization (Properties.forge_service_shared), without their agents and routes.
+	ListSharedServiceGuilds(orgID, appID string) ([]GuildModel, error)
 	UpdateGuildStatus(id string, status GuildStatus) error
 	UpdateGuild(guild *GuildModel) error
 	DeleteGuild(id string) error

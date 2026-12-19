@@ -212,7 +212,10 @@ func TestResolveUVXCommand_UsesConfiguredFallback(t *testing.T) {
 	}
 }
 
-func TestValidate_RejectsEntryWithUnknownOAuthProvider(t *testing.T) {
+// A provider the host file doesn't define may be one an organization added
+// (oauth-providers.md §4), so it no longer fails the load: launches check it
+// at preflight. A scope a host provider doesn't allow is logged, not fatal.
+func TestLoadKeepsEntriesWithUnknownOAuthProviderOrScope(t *testing.T) {
 	yml := `entries:
   - id: AgentA
     class_name: "rustic_ai.core.test.AgentA"
@@ -222,14 +225,15 @@ func TestValidate_RejectsEntryWithUnknownOAuthProvider(t *testing.T) {
       oauth:
         - provider: "github"
           env: "GITHUB_TOKEN"
+          scopes: ["repo"]
   - id: AgentB
     class_name: "rustic_ai.core.test.AgentB"
     runtime: "binary"
     executable: "python"
     requirements:
       oauth:
-        - provider: "google"
-          env: "GOOGLE_ACCESS_TOKEN"`
+        - provider: "dragonscale"
+          env: "OPENAI_API_KEY"`
 
 	tmp := t.TempDir()
 	path := filepath.Join(tmp, "registry.yaml")
@@ -243,8 +247,39 @@ func TestValidate_RejectsEntryWithUnknownOAuthProvider(t *testing.T) {
 		},
 	}
 	mgr := oauth.NewManager(cfg)
-	if _, err := Load(path, mgr); err == nil {
-		t.Fatal("expected unknown OAuth provider to fail registry loading")
+	reg, err := Load(path, mgr)
+	require.NoError(t, err)
+	for _, class := range []string{"rustic_ai.core.test.AgentA", "rustic_ai.core.test.AgentB"} {
+		_, err := reg.Lookup(class)
+		require.NoError(t, err, class)
+	}
+	// The host provider with an undeclared scope is not activated.
+	require.False(t, mgr.ProviderExists("org1", "github"))
+}
+
+// One need with a scope its provider doesn't allow never hides another
+// need's provider, whatever order the entries come in.
+func TestValidateOAuthActivatesEveryValidNeed(t *testing.T) {
+	cfg := &oauth.ProvidersConfig{Providers: map[string]oauth.ProviderConfig{
+		"github": {Scopes: []string{"repo"}},
+		"slack":  {Scopes: []string{"chat:write"}},
+		"notion": {Scopes: []string{"read"}},
+	}}
+	for i := 0; i < 20; i++ {
+		mgr := oauth.NewManager(cfg)
+		err := validateOAuth(map[string]AgentRegistryEntry{
+			"a.A": {ID: "A", Requirements: protocol.CredentialRequirements{OAuth: []protocol.OAuthNeed{{Provider: "github", Scopes: []string{"admin"}}}}},
+			"b.B": {ID: "B", Requirements: protocol.CredentialRequirements{OAuth: []protocol.OAuthNeed{
+				{Provider: "slack", Scopes: []string{"bad"}}, {Provider: "notion", Scopes: []string{"read"}},
+			}}},
+			"c.C": {ID: "C", Requirements: protocol.CredentialRequirements{OAuth: []protocol.OAuthNeed{{Provider: "slack", Scopes: []string{"chat:write"}}}}},
+		}, mgr)
+		require.Error(t, err)
+		require.ErrorContains(t, err, `"A"`)
+		require.ErrorContains(t, err, `"B"`)
+		require.True(t, mgr.ProviderExists("org1", "notion"))
+		require.True(t, mgr.ProviderExists("org1", "slack"))
+		require.False(t, mgr.ProviderExists("org1", "github"))
 	}
 }
 

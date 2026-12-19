@@ -181,3 +181,20 @@ func TestAnEnsuredGuildReadsItsCreatorsDefaults(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "user-1", model.Properties[guild.DependencyDefaultsOfProperty])
 }
+
+// A chat the guild manager creates is never a service, nor shared: only
+// Forge's launch sets those (service-at-install.md).
+func TestAnEnsuredGuildDropsTheServiceProperties(t *testing.T) {
+	ts, db := newManagerTestServer(t)
+	spec := &protocol.GuildSpec{ID: "g-forged", Name: "G", Description: "d",
+		Properties: map[string]interface{}{serviceProperty: true, serviceSharedProperty: true, "kept": "yes"}}
+	resp := jsonRequest(t, http.MethodPost, ts.URL+"/manager/guilds/ensure",
+		EnsureGuildRequest{GuildSpec: spec, OrganizationID: testOrgID, CreatedBy: "user-1"}, nil)
+	_ = resp.Body.Close()
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	model, err := db.GetGuild("g-forged")
+	require.NoError(t, err)
+	require.NotContains(t, model.Properties, serviceProperty)
+	require.NotContains(t, model.Properties, serviceSharedProperty)
+	require.Equal(t, "yes", model.Properties["kept"])
+}

@@ -95,7 +95,11 @@ func TestInstallByAnOrganizationAdminAgreesForEveryone(t *testing.T) {
 	assert.True(t, next.Effects[0].Agreed)
 }
 
-func TestInstallByAMemberAgreesForThemselves(t *testing.T) {
+// A member who isn't an organization admin reviews an app as themselves, and
+// can't install it: install needs org.services.share, the organization admin
+// role's (service-at-install.md, "Who may share"), so nothing is installed or
+// agreed.
+func TestInstallByAMemberIsRefusedAndAgreesToNothing(t *testing.T) {
 	env := newAppTestEnv(t, readerHostRegistry)
 	t.Setenv("FORGE_IDENTITY_MODE", "header")
 	member := map[string]string{effectiveUserHeader: "user-1", effectiveOrgHeader: "org-1"}
@@ -106,21 +110,12 @@ func TestInstallByAMemberAgreesForThemselves(t *testing.T) {
 	assert.Contains(t, inspect.Effects[0].Summary, "on the server", "a Forge without its built-in node is hosted")
 
 	rr := env.uploadAs(t, "/catalog/apps", "1.0.0", member)
-	require.Equal(t, http.StatusCreated, rr.Code, rr.Body.String())
+	require.Equal(t, http.StatusForbidden, rr.Code, rr.Body.String())
+	assert.Equal(t, PermissionOrgServicesShare, refusedPermission(t, rr))
 	rows, err := env.db.ListEffectAgreementsForSource("org-1", "agent", "com.example.echo:"+testAppAgentClass)
 	require.NoError(t, err)
-	require.Len(t, rows, 1)
-	assert.Equal(t, store.EffectScopeUser, rows[0].Scope)
-	assert.Equal(t, "user-1", rows[0].UserID)
-
-	// The installer is covered; another user is asked at launch.
-	assert.Equal(t, "configured", appLaunchStatus(t, env.db, "user-1", "1.0.0"))
-	assert.Equal(t, "missing", appLaunchStatus(t, env.db, "user-2", "1.0.0"))
-
-	// Another member's review of an update shows the effect to agree.
-	other := map[string]string{effectiveUserHeader: "user-2", effectiveOrgHeader: "org-1"}
-	next := decodeJSON[AppInspectResponse](t, env.uploadAs(t, "/catalog/apps/inspect", "1.1.0", other))
-	require.NotNil(t, next.Upgrade)
-	require.Len(t, next.Upgrade.EffectsToAgree, 1)
-	assert.Equal(t, "browser-profile", next.Upgrade.EffectsToAgree[0].ID)
+	assert.Empty(t, rows)
+	installs, err := env.db.ListAppInstalls()
+	require.NoError(t, err)
+	assert.Empty(t, installs)
 }

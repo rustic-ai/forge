@@ -133,6 +133,9 @@ type serverLeadership struct {
 
 func (l serverLeadership) IsLeader() bool { return l.elector.IsLeader() }
 
+// Token is the leader lease's current token, which fences the leader's writes.
+func (l serverLeadership) Token() int64 { return l.elector.Token() }
+
 func (l serverLeadership) LeaderAddress() (string, bool, error) {
 	row, err := l.db.GetLeader()
 	if err != nil {

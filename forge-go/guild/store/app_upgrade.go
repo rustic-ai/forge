@@ -82,6 +82,13 @@ type GuildAppRows struct {
 	Agents        []AgentModel  `json:"agents"`
 	Routes        []GuildRoutes `json:"routes"`
 	BlueprintID   string        `json:"blueprint_id"`
+	// Bindings are the guild's bindings after the switch: a renamed field's
+	// binding follows it, and the ranges are the new version's
+	// (guild-dependencies.md, "Keeping the binding"). They replace the
+	// guild's only when ReplaceBindings is set, so rows saved before
+	// bindings were kept leave them as they are.
+	Bindings        []GuildBinding `json:"bindings,omitempty"`
+	ReplaceBindings bool           `json:"replace_bindings,omitempty"`
 }
 
 // AppUpgradeStore manages chat updates.
@@ -300,6 +307,11 @@ func (s *gormStore) ReadGuildAppRows(guildID string, agentIDs, routeIDs []string
 	} else if !errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, err
 	}
+	bindings, err := s.ListGuildBindings(guildID)
+	if err != nil {
+		return nil, err
+	}
+	rows.Bindings, rows.ReplaceBindings = bindings, true
 	return rows, nil
 }
 
@@ -318,6 +330,11 @@ func (s *gormStore) ReplaceGuildAppRows(guildID string, rows *GuildAppRows, remo
 		}
 		if result.RowsAffected == 0 {
 			return ErrNotFound
+		}
+		if rows.ReplaceBindings {
+			if err := replaceGuildBindings(tx, guildID, rows.Bindings); err != nil {
+				return err
+			}
 		}
 		keep := map[string]bool{}
 		for i := range rows.Agents {

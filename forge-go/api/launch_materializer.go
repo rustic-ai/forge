@@ -21,6 +21,13 @@ type materializedBlueprintLaunch struct {
 	DependencyProfiles map[string][]string
 	// App is the installed app version the blueprint came from, or nil.
 	App *protocol.AppRef
+	// Bindings are the launch's service fields and the guilds they name. A
+	// first launch records them once the guild exists; Forge alone writes
+	// them (guild-dependencies.md, "Keeping the binding").
+	Bindings []serviceBinding
+	// NeededServices are, for a stored guild's later materialization, the
+	// service fields it has no binding for that need one.
+	NeededServices []serviceField
 }
 
 // materializeBlueprintLaunch is the only interpretation of a launch request.
@@ -62,6 +69,9 @@ func materializeBlueprintLaunchWith(
 	}
 	assignStableBlueprintAgentIDs(blueprint, specMap)
 	rawNames := blueprintAgentNames(specMap)
+	var bindings []serviceBinding
+	var needed []serviceField
+	manifest, _ := installManifest(install)
 
 	if rawSchema, exists := specMap["configuration_schema"]; exists {
 		schema, ok := rawSchema.(map[string]interface{})
@@ -77,9 +87,19 @@ func materializeBlueprintLaunchWith(
 		for key, value := range req.Configuration {
 			merged[key] = value
 		}
-		if err := fillServiceFields(s, schema, merged, req.OrgID, req.UserID); err != nil {
+		fields := serviceFieldSpecs(schema, manifest)
+		if keepIDs != nil && req.GuildID != nil {
+			// A later materialization of a stored guild takes its services
+			// from its bindings, never from the request.
+			rows, err := s.ListGuildBindings(*req.GuildID)
+			if err != nil {
+				return nil, fmt.Errorf("read the guild's bindings: %w", err)
+			}
+			needed = keptServiceFields(rows, fields, merged)
+		} else if err := fillServiceFields(s, fields, merged, req.OrgID, req.UserID); err != nil {
 			return nil, err
 		}
+		bindings = launchBindings(fields, merged)
 		// A field that binds an agent's need, left out, follows the defaults,
 		// required or not (materializeBlueprintDependencySelections), so the
 		// schema doesn't require it here.
@@ -119,6 +139,10 @@ func materializeBlueprintLaunchWith(
 	}
 	guildSpec = *rendered
 	guildSpec.Configuration = configuration
+	// Only Forge marks a service, and a shared one: a blueprint's own
+	// properties never do (service-at-install.md, "Only Forge writes the
+	// service properties").
+	store.StripForgeOnlyServiceProperties(guildSpec.Properties)
 	// Tell core the spec is rendered: rendering it again would replace a
 	// {{name}} a user typed into a free-text field.
 	if len(configuration) > 0 {
@@ -135,6 +159,13 @@ func materializeBlueprintLaunchWith(
 			guildSpec.Properties = map[string]interface{}{}
 		}
 		guildSpec.Properties[serviceProperty] = true
+		if req.ShareWithOrg {
+			// Part of the rendered spec, so the preflight's fingerprint
+			// covers it.
+			guildSpec.Properties[serviceSharedProperty] = true
+		}
+	} else if req.ShareWithOrg {
+		return nil, fmt.Errorf("%s", shareWithOrgNeedsServiceDetail)
 	}
 	if req.GuildID != nil {
 		guildSpec.ID = *req.GuildID
@@ -172,6 +203,8 @@ func materializeBlueprintLaunchWith(
 		Spec:               &guildSpec,
 		DependencyProfiles: dependencyProfiles,
 		App:                appRef,
+		Bindings:           bindings,
+		NeededServices:     needed,
 	}, nil
 }
 

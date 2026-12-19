@@ -324,6 +324,11 @@ func (s *Server) planGuildUpgrade(r *http.Request, model *store.GuildModel, user
 		Errors: []string{}, Warnings: []string{},
 	}
 	diff := emptyVersionDiff()
+	if isServiceGuild(model.Properties) {
+		if err := s.checkServiceUpgradeRanges(&resp, model, install.Version); err != nil {
+			return nil, err
+		}
+	}
 
 	// Trust, as at install.
 	pkg, trust, mode, err := s.installedVersionTrust(r, install)
@@ -358,8 +363,34 @@ func (s *Server) planGuildUpgrade(r *http.Request, model *store.GuildModel, user
 			resp.Configuration.Dropped = append(resp.Configuration.Dropped, key)
 		}
 	}
+	// A service field takes the guild's binding, never a value from the
+	// request or the old version's rendered one (guild-dependencies.md,
+	// "Keeping the binding").
+	targetManifest, _ := installManifest(appInstallForBlueprint(s.store, blueprint.ID))
+	serviceFields := serviceFieldSpecs(schema, targetManifest)
+	isServiceField := map[string]bool{}
+	for _, field := range serviceFields {
+		isServiceField[field.Field] = true
+	}
 	for key, value := range req.Configuration {
-		values[key] = value
+		if !isServiceField[key] {
+			values[key] = value
+		}
+	}
+	bindingRows, err := s.store.ListGuildBindings(model.ID)
+	if err != nil {
+		return nil, err
+	}
+	for key := range values {
+		if isServiceField[key] {
+			delete(values, key)
+		}
+	}
+	neededServices := keptServiceFields(bindingRows, serviceFields, values)
+	for key, value := range values {
+		if value == "" && isServiceField[key] {
+			delete(values, key)
+		}
 	}
 	sort.Strings(resp.Configuration.CarriedOver)
 	sort.Strings(resp.Configuration.Dropped)
@@ -379,6 +410,32 @@ func (s *Server) planGuildUpgrade(r *http.Request, model *store.GuildModel, user
 			}
 		}
 	}
+	// A service field without a binding is never filled by an update: the
+	// guild has none, and a new one starts with a service.
+	var stillNeeded []string
+	for _, key := range resp.Configuration.Needed {
+		if !isServiceField[key] {
+			stillNeeded = append(stillNeeded, key)
+		}
+	}
+	resp.Configuration.Needed = append([]string{}, stillNeeded...)
+	var serviceProblems []string
+	if len(neededServices) > 0 {
+		versions, err := orgInstalledVersions(s.store, model.OrganizationID)
+		if err != nil {
+			return nil, err
+		}
+		kind := guildKind(isServiceGuild(model.Properties))
+		named := map[string]bool{}
+		for _, field := range neededServices {
+			resp.Configuration.Needed = append(resp.Configuration.Needed, field.Field)
+			if !named[field.AppID] {
+				named[field.AppID] = true
+				serviceProblems = append(serviceProblems, neededServicesText(appDisplayName(field.AppID, versions), kind))
+			}
+		}
+		sort.Strings(resp.Configuration.Needed)
+	}
 	resp.NeedsInput = len(resp.Configuration.Needed) > 0
 
 	active, err := s.activeGuildWorkloads(r.Context(), model)
@@ -389,7 +446,10 @@ func (s *Server) planGuildUpgrade(r *http.Request, model *store.GuildModel, user
 
 	plan := &upgradePlan{response: resp, userID: userID, orgID: model.OrganizationID}
 	if resp.NeedsInput {
-		resp.Errors = append(resp.Errors, "The new version needs settings this chat doesn't have: "+strings.Join(resp.Configuration.Needed, ", ")+".")
+		if len(stillNeeded) > 0 {
+			resp.Errors = append(resp.Errors, "The new version needs settings this chat doesn't have: "+strings.Join(stillNeeded, ", ")+".")
+		}
+		resp.Errors = append(resp.Errors, serviceProblems...)
 		plan.response = resp
 		plan.response.Fingerprint = planFingerprint(plan)
 		return plan, nil
@@ -447,9 +507,9 @@ func (s *Server) planGuildUpgrade(r *http.Request, model *store.GuildModel, user
 	if owner, ok := model.Properties[guild.DependencyDefaultsOfProperty].(string); ok {
 		guild.SetDependencyDefaultsOf(spec, owner)
 	}
-	// A service stays a service, and keeps when it started: other chats
-	// find it by them.
-	for _, key := range []string{serviceProperty, serviceStartedAtProperty} {
+	// A service stays a service, stays shared with the organization if it
+	// was, and keeps when it started: other chats find it by them.
+	for _, key := range []string{serviceProperty, serviceSharedProperty, serviceStartedAtProperty} {
 		if value, ok := model.Properties[key]; ok {
 			spec.Properties[key] = value
 		}
@@ -489,11 +549,12 @@ func (s *Server) planGuildUpgrade(r *http.Request, model *store.GuildModel, user
 		resp.Warnings = append(resp.Warnings, "Agents whose software changes keep their memory; they must read what the old version stored.")
 	}
 
-	requirements, err := s.evaluateRequirements(launchSpec, launch.DependencyProfiles, model.OrganizationID, storedEffectContext(model))
+	requirements, err := s.evaluateRequirements(launchSpec, launch.DependencyProfiles, model.OrganizationID,
+		storedEffectContext(model).withBindings(launch.Bindings))
 	if err != nil {
 		return nil, err
 	}
-	resp.Requirements = requirements.Requirements
+	resp.Requirements, requirements.Ready = upgradeAppDependencies(&resp, requirements, guildKind(isServiceGuild(model.Properties)))
 	resp.Ready = requirements.Ready && len(resp.Errors) == 0
 
 	removeAgents := make([]string, 0, len(record.Agents))
@@ -508,6 +569,7 @@ func (s *Server) planGuildUpgrade(r *http.Request, model *store.GuildModel, user
 		Rows: store.GuildAppRows{
 			Properties: guildModel.Properties, SpecData: guildModel.SpecData, DependencyMap: guildModel.DependencyMap,
 			Agents: agentModels, Routes: guildModel.Routes, BlueprintID: blueprintID,
+			Bindings: upgradeBindingRows(bindingRows, launch.Bindings), ReplaceBindings: true,
 		},
 		Spec:               spec,
 		LaunchSpec:         launchSpec,
@@ -520,6 +582,28 @@ func (s *Server) planGuildUpgrade(r *http.Request, model *store.GuildModel, user
 	plan.response = resp
 	plan.response.Fingerprint = planFingerprint(plan)
 	return plan, nil
+}
+
+// upgradeBindingRows is a guild's bindings after an update: each the new
+// version's field for a service the guild already has, with the new
+// version's range. The bound guild never changes.
+func upgradeBindingRows(current []store.GuildBinding, bindings []serviceBinding) []store.GuildBinding {
+	known := map[string]store.GuildBinding{}
+	for _, row := range current {
+		known[row.BoundGuildID+"\x00"+row.AppID] = row
+	}
+	rows := []store.GuildBinding{}
+	for _, binding := range bindings {
+		row, ok := known[binding.GuildID+"\x00"+binding.AppID]
+		if binding.GuildID == "" || !ok {
+			continue
+		}
+		rows = append(rows, store.GuildBinding{
+			GuildID: row.GuildID, Field: binding.Field, BoundGuildID: binding.GuildID, AppID: binding.AppID,
+			Version: binding.Version, Required: binding.Required, OrgID: row.OrgID,
+		})
+	}
+	return rows
 }
 
 // fixableFields lists the configuration fields to ask for again when the
@@ -580,6 +664,16 @@ func planFingerprint(plan *upgradePlan) string {
 	data, _ := json.Marshal(inputs)
 	sum := sha256.Sum256(data)
 	return hex.EncodeToString(sum[:])
+}
+
+// requirementsContext is the context an update's requirements are checked
+// in: the bindings the guild will have after it, when the plan has them.
+func (p *storedUpgradePlan) requirementsContext(model *store.GuildModel) effectContext {
+	ectx := storedEffectContext(model)
+	if p.Rows.ReplaceBindings {
+		ectx = ectx.withBindings(bindingsFromRows(p.Rows.Bindings))
+	}
+	return ectx
 }
 
 // requirementsSpec is the spec an update's requirements are checked on: the

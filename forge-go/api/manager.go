@@ -128,6 +128,10 @@ func (s *Server) HandleManagerEnsureGuild(w http.ResponseWriter, r *http.Request
 	// Its agents read its creator's own defaults, as a stored chat's do
 	// (guild.DependencyDefaultsOfProperty), whatever the spec it was sent says.
 	guild.SetDependencyDefaultsOf(spec, req.CreatedBy)
+	// Only Forge marks a service, and a shared one, at launch: a spec sent
+	// here doesn't (service-at-install.md, "Only Forge writes the service
+	// properties").
+	store.StripForgeOnlyServiceProperties(spec.Properties)
 	guildModel := store.FromGuildSpec(spec, req.OrganizationID, req.CreatedBy)
 	guildModel.Status = store.GuildStatusPendingLaunch
 	agents := append([]store.AgentModel{}, guildModel.Agents...)

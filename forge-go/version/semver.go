@@ -134,6 +134,47 @@ func EngineSatisfied(constraint, running string) (bool, error) {
 	return checkRange(version, constraint)
 }
 
+// AppVersionSatisfies reports whether an app's version satisfies constraint
+// (">=2.1.0 <3.0.0"), for one app's dependency on another
+// (guild-dependencies.md). Unlike EngineSatisfied it is strict: a version that
+// can't be parsed doesn't satisfy a range, and a prerelease satisfies it only
+// when a comparator in it names a prerelease of the same MAJOR.MINOR.PATCH
+// (npm's rule): 3.0.0-rc.1 doesn't satisfy ">=2.1.0 <3.0.0", and does satisfy
+// ">=3.0.0-rc.0". An empty constraint is satisfied; an unparseable one is an
+// error.
+func AppVersionSatisfies(constraint, appVersion string) (bool, error) {
+	constraint = strings.TrimSpace(constraint)
+	if constraint == "" {
+		return true, nil
+	}
+	if err := validRange(constraint); err != nil {
+		return false, err
+	}
+	v, err := parseSemver(appVersion)
+	if err != nil {
+		return false, nil
+	}
+	if v.pre != "" && !rangeNamesPrereleaseOf(constraint, v) {
+		return false, nil
+	}
+	return checkRange(v, constraint)
+}
+
+// rangeNamesPrereleaseOf reports whether a comparator of constraint names a
+// prerelease of v's MAJOR.MINOR.PATCH.
+func rangeNamesPrereleaseOf(constraint string, v semver) bool {
+	for _, field := range strings.Fields(constraint) {
+		target, err := parseSemver(strings.TrimLeft(field, "<>="))
+		if err != nil {
+			continue
+		}
+		if target.pre != "" && target.major == v.major && target.minor == v.minor && target.patch == v.patch {
+			return true
+		}
+	}
+	return false
+}
+
 // checkRange reports whether version satisfies a range such as ">=0.8.3" or
 // ">=0.8.3 <0.9.0". Comparators separated by spaces must all hold.
 func checkRange(version semver, constraint string) (bool, error) {

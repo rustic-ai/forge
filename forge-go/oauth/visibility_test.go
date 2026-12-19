@@ -58,7 +58,7 @@ func TestProviderVisibilityAndSignIn(t *testing.T) {
 
 	// ListProviders leaves out what the person can't see.
 	for _, id := range []string{"global", "person", "orgonly", "private"} {
-		require.NoError(t, m.ActivateProviderRequirements(id, nil))
+		require.NoError(t, m.ActivateProviderRequirements("", id, nil))
 	}
 	listed, err := m.ListProviders("org-b", "u2", "https://forge.example.com")
 	require.NoError(t, err)

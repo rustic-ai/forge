@@ -903,6 +903,10 @@
           },
           "blueprint_id": {
             "type": "string"
+          },
+          "offer_service": {
+            "type": "boolean",
+            "description": "True when Studio should offer to start the app as a service shared with the organization: the app can serve, this is the organization's first installed version of it, the organization has no shared service of it, and the caller holds org.services.share."
           }
         }
       },
@@ -2444,7 +2448,7 @@
       "AuthorizeRequest": {
         "type": "object",
         "title": "AuthorizeRequest",
-        "description": "OAuth authorize request. Providers that use static credentials need clientId, and clientSecret unless the provider uses PKCE (a public client, such as a desktop or native app, has no secret). Both must be omitted for providers using dynamic client registration or a configured client_id.",
+        "description": "OAuth authorize request. Providers that use static credentials need clientId, and clientSecret unless the provider uses PKCE (a public client, such as a desktop or native app, has no secret). Both must be omitted for providers using dynamic client registration or a configured client_id. A provider an organization added with a Client ID and PKCE off takes only clientSecret (requiresClientSecret); a clientId sent with it must be its own.",
         "properties": {
           "clientId": {
             "title": "Client Id",
@@ -2456,7 +2460,9 @@
           },
           "redirectUrl": {
             "title": "Redirect Url",
-            "type": "string"
+            "type": "string",
+            "deprecated": true,
+            "description": "Ignored: the callback is always Forge's own."
           }
         }
       },
@@ -2655,7 +2661,17 @@
             "title": "Is Live"
           },
           "service": {"type": "boolean", "description": "The guild was launched as a service."},
-          "app_id": {"anyOf": [{"type": "string"}, {"type": "null"}], "description": "The id of the app the guild was launched from, if any."}
+          "shared": {"type": "boolean", "description": "For a service: whether its owner shared it with the whole organization."},
+          "app_id": {"anyOf": [{"type": "string"}, {"type": "null"}], "description": "The id of the app the guild was launched from, if any."},
+          "required_by": {
+            "type": "array",
+            "items": {"$ref": "#/components/schemas/RequiredByGuild"},
+            "description": "For a service: the asking person's own guilds that require it, through others of theirs too, running and stopped, in the order they must stop (dependents of dependents first). Stopping it needs the running ones stopped first, in this order; deleting it needs the direct ones deleted."
+          },
+          "required_by_others": {
+            "type": "integer",
+            "description": "For a service: how many of other people's guilds require it directly. Omitted when none."
+          }
         },
         "required": [
           "created_by",
@@ -2665,6 +2681,33 @@
         ],
         "title": "BasicGuildInfo",
         "type": "object"
+      },
+      "RequiredByGuild": {
+        "type": "object",
+        "description": "A guild whose recorded bindings name a service as required.",
+        "required": ["id", "name", "status", "service", "direct"],
+        "properties": {
+          "id": {"type": "string"},
+          "name": {"type": "string"},
+          "status": {"type": "string"},
+          "service": {"type": "boolean", "description": "The guild is itself a service."},
+          "direct": {"type": "boolean", "description": "The guild is bound to the service itself, not through another."}
+        }
+      },
+      "ServiceRequiredError": {
+        "type": "object",
+        "description": "A service's stop or delete refused by the guilds that require it.",
+        "required": ["code", "detail", "required_by"],
+        "properties": {
+          "code": {"type": "string", "enum": ["service_required", "service_in_use"], "description": "service_required for a stop, service_in_use for a delete."},
+          "detail": {"type": "string"},
+          "required_by": {
+            "type": "array",
+            "items": {"$ref": "#/components/schemas/RequiredByGuild"},
+            "description": "The asking person's own guilds. For a stop: the running ones, through others of theirs too, in the order they must stop. For a delete: the direct ones, running or stopped."
+          },
+          "required_by_others": {"type": "integer", "description": "How many of other people's guilds would be listed. Omitted when none."}
+        }
       },
       "BlueprintAgentsIconReqRes": {
         "properties": {
@@ -3997,6 +4040,7 @@
         "description": "Request to evaluate the exact blueprint launch plan before launch.",
         "properties": {
           "as_service": {"type": "boolean", "description": "Launch the app as a service: listed apart from chats, and usable by other apps' chats. Only for a blueprint that can serve."},
+          "share_with_org": {"type": "boolean", "description": "Share the service with the whole organization, so every member's chats can use it. Only with as_service, and only for a caller with org.services.share."},
           "configuration": {
             "additionalProperties": true,
             "default": {},
@@ -4028,6 +4072,7 @@
         "description": "Request to launch a guild from a blueprint.",
         "properties": {
           "as_service": {"type": "boolean", "description": "Launch the app as a service: listed apart from chats, and usable by other apps' chats. Only for a blueprint that can serve."},
+          "share_with_org": {"type": "boolean", "description": "Share the service with the whole organization, so every member's chats can use it. Only with as_service, and only for a caller with org.services.share."},
           "configuration": {
             "additionalProperties": true,
             "default": {},
@@ -4118,6 +4163,7 @@
         "description": "Exact blueprint launch intent to prepare before launch.",
         "properties": {
           "as_service": {"type": "boolean", "description": "Launch the app as a service: listed apart from chats, and usable by other apps' chats. Only for a blueprint that can serve."},
+          "share_with_org": {"type": "boolean", "description": "Share the service with the whole organization, so every member's chats can use it. Only with as_service, and only for a caller with org.services.share."},
           "configuration": {"additionalProperties": true, "default": {}, "type": "object"},
           "description": {"anyOf": [{"type": "string"}, {"type": "null"}]},
           "fingerprint": {"type": "string"},
@@ -4469,7 +4515,7 @@
             "items": {
               "type": "string"
             },
-            "description": "Today only org.effects.manage, held by an organization admin. Ignore a name you don't know."
+            "description": "The organization permissions the caller holds: org.effects.manage, org.dependencies.manage, org.integrations.manage and org.services.share, each held by an organization admin. Ignore a name you don't know."
           }
         }
       },
@@ -4567,12 +4613,49 @@
           }
         }
       },
+      "LaunchAppDependency": {
+        "type": "object",
+        "description": "An app_dependency requirement: a required service a launch field needs, and why the launch has none it can use.",
+        "required": ["field", "app_id", "app_name", "reason"],
+        "properties": {
+          "field": {"type": "string", "description": "The launch field that binds the service."},
+          "app_id": {"type": "string"},
+          "app_name": {"type": "string"},
+          "version": {"type": "string", "description": "The field's range of the app's versions, such as >=2.1.0 <3.0.0; absent for any."},
+          "reason": {"enum": ["no_service", "app_missing", "app_out_of_range", "service_gone", "service_out_of_range"], "type": "string"},
+          "installed_version": {"type": "string", "description": "The organization's highest version of the app, when none is in range."},
+          "guild_id": {"type": "string", "description": "The bound service, for service_gone and service_out_of_range."},
+          "service_version": {"type": "string", "description": "The bound service's version, for service_out_of_range."}
+        }
+      },
+      "LaunchForService": {
+        "type": "object",
+        "description": "Marks a requirement of a required service's own start, shown with the launch that needs the service.",
+        "required": ["app_id", "app_name"],
+        "properties": {
+          "app_id": {"type": "string"},
+          "app_name": {"type": "string"},
+          "guild_id": {"type": "string", "description": "The service; absent for one the launch's start would create."}
+        }
+      },
+      "LaunchServiceStartedResponse": {
+        "type": "object",
+        "description": "The service an app_dependency requirement's Start started, or the person's service made meanwhile, for the launch form to bind.",
+        "required": ["guild_id", "name", "field"],
+        "properties": {
+          "guild_id": {"type": "string"},
+          "name": {"type": "string"},
+          "field": {"type": "string", "description": "The launch field to set to guild_id."}
+        }
+      },
       "LaunchRequirementAction": {
         "properties": {
           "href": {"type": "string"},
           "kind": {"type": "string"},
           "method": {"type": "string"},
           "requires_client_credentials": {"type": "boolean"},
+          "requires_client_secret": {"type": "boolean", "description": "Set on an OAuth action: true when the caller must send a client secret, because the provider has no client of its own from dynamic client registration and doesn't use PKCE. Absent from a Forge without the oauth-providers-v1 capability and from other actions."},
+          "permission": {"type": "string", "description": "The permission the action needs, when it needs one: an organization sign-in's connect or reconnect needs org.integrations.manage. A caller without it is shown that an admin must connect it."},
           "body": {
             "$ref": "#/components/schemas/EffectAgreementRequest",
             "description": "What the action sends: the agreement an allow_effect action records."
@@ -4597,6 +4680,18 @@
       },
       "LaunchRequirement": {
         "properties": {
+          "app_dependency": {
+            "anyOf": [
+              {"$ref": "#/components/schemas/LaunchAppDependency"},
+              {"type": "null"}
+            ]
+          },
+          "for_service": {
+            "anyOf": [
+              {"$ref": "#/components/schemas/LaunchForService"},
+              {"type": "null"}
+            ]
+          },
           "detail": {
             "type": "string",
             "description": "Why a sign-in is unavailable, when Forge can say: a per-person sign-in a launch no one started can't use."
@@ -4608,7 +4703,7 @@
             ]
           },
           "id": {"type": "string"},
-          "kind": {"enum": ["secret", "oauth", "dependency", "effect"], "type": "string"},
+          "kind": {"enum": ["secret", "oauth", "dependency", "effect", "app_dependency"], "type": "string"},
           "label": {"type": "string"},
           "missing_scopes": {"items": {"type": "string"}, "type": "array"},
           "optional": {"type": "boolean"},
@@ -5078,7 +5173,11 @@
           "isConnected",
           "scopes",
           "callbackUrl",
-          "requiresClientCredentials"
+          "requiresClientCredentials",
+          "requiresClientSecret",
+          "signIn",
+          "stored",
+          "replaced"
         ],
         "properties": {
           "id": {
@@ -5122,8 +5221,110 @@
           },
           "requiresClientCredentials": {
             "title": "Requires Client Credentials",
-            "type": "boolean"
+            "type": "boolean",
+            "description": "The caller must send a clientId (and a clientSecret unless the provider uses PKCE)."
+          },
+          "requiresClientSecret": {
+            "type": "boolean",
+            "description": "The caller must send a clientSecret: the provider has no client of its own from dynamic client registration and doesn't use PKCE. With requiresClientCredentials false, the secret is all the caller sends."
+          },
+          "signIn": {
+            "type": "string",
+            "enum": ["organization", "person"],
+            "description": "Whose sign-in the token is. Connecting or disconnecting an organization sign-in needs org.integrations.manage."
+          },
+          "stored": {
+            "type": "boolean",
+            "description": "The organization added this provider; it may be edited and removed (oauth-providers-v1)."
+          },
+          "replaced": {
+            "type": "boolean",
+            "description": "The organization added a provider with this id, but the host now provides it and wins; the organization's may only be removed."
           }
+        }
+      },
+      "OAuthProviderRequest": {
+        "type": "object",
+        "description": "An OAuth provider an organization adds by its URL, or an edit of one. Only these fields are taken: redirectUrl, authParams, visibility, organizations, owner, signIn, resourceUrl, useDcrp, clientSecret and any other field are refused with 422. Nothing is interpolated.",
+        "required": ["name", "url"],
+        "properties": {
+          "id": {"type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,62}$", "description": "What implementations name the provider by. Required to add; an edit may omit it, or must repeat the path's. An id the host defines is refused."},
+          "name": {"type": "string"},
+          "url": {"type": "string", "description": "An https URL: a protected resource, an authorization server or an OpenID Connect issuer."},
+          "scopes": {"type": "array", "items": {"type": "string"}, "description": "The provider's allowlist: requirements ask only for these."},
+          "authUrl": {"type": "string", "description": "For a URL that publishes no metadata, with tokenUrl."},
+          "tokenUrl": {"type": "string", "description": "For a URL that publishes no metadata, with authUrl."},
+          "usePkce": {"type": "boolean", "description": "For a URL that publishes no metadata; default true. With metadata, Forge reads it from the metadata."},
+          "clientId": {"type": "string", "description": "For a provider that doesn't register clients itself. With PKCE off, the secret is asked for at each connect."}
+        }
+      },
+      "OAuthProviderDefinition": {
+        "type": "object",
+        "description": "An OAuth provider the organization added.",
+        "required": ["id", "name", "url", "scopes", "usePkce", "discovered", "requiresClientSecret", "replaced", "revision", "createdAt", "updatedAt"],
+        "properties": {
+          "id": {"type": "string"},
+          "name": {"type": "string"},
+          "url": {"type": "string"},
+          "scopes": {"type": "array", "items": {"type": "string"}},
+          "authUrl": {"type": "string"},
+          "tokenUrl": {"type": "string"},
+          "usePkce": {"type": "boolean"},
+          "clientId": {"type": "string"},
+          "discovered": {"type": "boolean", "description": "The endpoints come from the URL's metadata, read again when a connection starts."},
+          "requiresClientSecret": {"type": "boolean", "description": "The secret is asked for at each connect."},
+          "replaced": {"type": "boolean", "description": "The host now provides this id and wins; this provider may only be removed."},
+          "revision": {"type": "integer", "description": "Raised by every edit but a name-only one. A connection made under another revision reads as not connected."},
+          "createdBy": {"type": "string"},
+          "createdAt": {"type": "string", "format": "date-time"},
+          "updatedAt": {"type": "string", "format": "date-time"}
+        }
+      },
+      "OAuthProviderNeeder": {
+        "type": "object",
+        "description": "Something that needs a provider: a profile whose requirements name it, or a running chat whose agents do.",
+        "required": ["kind", "id", "name"],
+        "properties": {
+          "kind": {"type": "string", "enum": ["profile", "chat"]},
+          "id": {"type": "string"},
+          "name": {"type": "string"}
+        }
+      },
+      "OAuthProviderRefusal": {
+        "type": "object",
+        "description": "A provider add, edit or remove refused, in the shape of ServiceRequiredError.",
+        "required": ["code", "detail"],
+        "properties": {
+          "code": {"type": "string", "enum": ["provider_id_taken", "provider_replaced", "provider_changed", "provider_in_use", "scope_in_use"], "description": "provider_id_taken: the host or the organization already has the id. provider_replaced: an edit of a provider the host now provides. provider_changed: another edit changed the provider after this one read it; reload and try again. provider_in_use: a remove while required_by need it. scope_in_use: an edit dropping a scope required_by's requirements use."},
+          "detail": {"type": "string"},
+          "required_by": {"type": "array", "items": {"$ref": "#/components/schemas/OAuthProviderNeeder"}}
+        }
+      },
+      "OAuthDiscoverRequest": {
+        "type": "object",
+        "required": ["url"],
+        "properties": {
+          "url": {"type": "string", "description": "An https URL."}
+        }
+      },
+      "OAuthDiscoverResponse": {
+        "type": "object",
+        "description": "What a provider's URL publishes and what the form still needs.",
+        "required": ["url", "status", "supportsDcr", "supportsPkce", "scopesSupported", "needsEndpoints", "needsClientId", "requiresClientSecret"],
+        "properties": {
+          "url": {"type": "string"},
+          "status": {"type": "string", "enum": ["found", "no_metadata", "unreachable"], "description": "found; no_metadata: the URL answered without usable metadata; unreachable: it never answered, or is an address this Forge doesn't connect to."},
+          "detail": {"type": "string", "description": "Why there is no metadata. Never a response body."},
+          "kind": {"type": "string", "enum": ["protected_resource", "authorization_server", "openid_connect"], "description": "Which document answered."},
+          "issuer": {"type": "string"},
+          "authorizationEndpoint": {"type": "string"},
+          "tokenEndpoint": {"type": "string"},
+          "supportsDcr": {"type": "boolean", "description": "The provider registers clients itself: no Client ID is needed."},
+          "supportsPkce": {"type": "boolean", "description": "The metadata lists S256."},
+          "scopesSupported": {"type": "array", "items": {"type": "string"}, "description": "To prefill the scopes."},
+          "needsEndpoints": {"type": "boolean", "description": "The form asks for the authorization and token URLs and whether the provider uses PKCE."},
+          "needsClientId": {"type": "boolean", "description": "The form asks for the Client ID."},
+          "requiresClientSecret": {"type": "boolean", "description": "With what was found, a provider given a Client ID will ask for the secret at each connect (no S256 listed). Without metadata it follows the form's PKCE switch."}
         }
       },
       "OAuthStatusResponse": {
@@ -8088,7 +8289,7 @@
                 }
               }
             },
-            "description": "Request from another site"
+            "description": "Request from another site, or the caller lacks org.services.share (the body names it)"
           },
           "500": {
             "content": {
@@ -8193,7 +8394,7 @@
                 }
               }
             },
-            "description": "Request from another site"
+            "description": "Request from another site, or the caller lacks org.services.share (the body names it)"
           },
           "413": {
             "content": {
@@ -9031,6 +9232,10 @@
             },
             "description": "Successful Response"
           },
+          "400": {
+            "content": {"application/json": {"schema": {"type": "object", "additionalProperties": true}}},
+            "description": "The spec's id begins svc-: ids beginning svc- are reserved"
+          },
           "422": {
             "content": {
               "application/json": {
@@ -9046,7 +9251,7 @@
                 }
               }
             },
-            "description": "Validation Error, or an agent with an effect the caller hasn't agreed to (EffectRefusal)"
+            "description": "Validation Error, an agent with an effect the caller hasn't agreed to (EffectRefusal), or the spec's properties set forge_service or forge_service_shared, which only Forge sets"
           }
         },
         "summary": "Create Guild"
@@ -9067,7 +9272,10 @@
           "204": {"description": "Guild deleted or already absent"},
           "403": {"description": "Only the guild creator may delete it: a participant's request names guild.delete", "content": {"application/json": {"schema": {"type": "object", "additionalProperties": true}}}},
           "404": {"description": "The caller can't open the guild"},
-          "409": {"description": "Guild runtime is not quiescent"},
+          "409": {
+            "description": "Guild runtime is not quiescent, or (code service_in_use) guilds require the service",
+            "content": {"application/json": {"schema": {"anyOf": [{"$ref": "#/components/schemas/ServiceRequiredError"}, {"type": "object", "additionalProperties": true}]}}}
+          },
           "422": {"description": "Invalid request"},
           "501": {"description": "Hosted deletion requires authenticated identity"}
         }
@@ -10024,6 +10232,10 @@
               }
             },
             "description": "Invalid request"
+          },
+          "409": {
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ServiceRequiredError"}}},
+            "description": "The service's owner's guilds that require it run (code service_required): stop them first, in the order listed"
           },
           "503": {
             "content": {
@@ -11153,13 +11365,21 @@
             },
             "description": "Launch requirements evaluated"
           },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {"oneOf": [{"$ref": "#/components/schemas/PermissionRefused"}, {"type": "object", "additionalProperties": true}]}
+              }
+            },
+            "description": "The user may not launch this blueprint, or share_with_org is set and the caller lacks org.services.share (PermissionRefused, which names it)"
+          },
           "422": {
             "content": {
               "application/json": {
                 "schema": {"$ref": "#/components/schemas/HTTPValidationError"}
               }
             },
-            "description": "Validation Error"
+            "description": "Validation Error, or share_with_org without as_service"
           }
         },
         "summary": "Preflight Guild From Blueprint",
@@ -11211,6 +11431,18 @@
             },
             "description": "Successful Response"
           },
+          "400": {
+            "content": {"application/json": {"schema": {"type": "object", "additionalProperties": true}}},
+            "description": "guild_id begins svc-: ids beginning svc- are reserved"
+          },
+          "403": {
+            "content": {"application/json": {"schema": {"oneOf": [{"$ref": "#/components/schemas/PermissionRefused"}, {"type": "object", "additionalProperties": true}]}}},
+            "description": "The user may not launch this blueprint, or share_with_org is set and the caller lacks org.services.share (PermissionRefused, which names it)"
+          },
+          "409": {
+            "content": {"application/json": {"schema": {"type": "object", "additionalProperties": true}}},
+            "description": "A service the launch requires is stopping"
+          },
           "412": {
             "content": {
               "application/json": {
@@ -11227,7 +11459,7 @@
                 }
               }
             },
-            "description": "Validation Error"
+            "description": "Validation Error, or share_with_org without as_service"
           }
         },
         "summary": "Launch Guild From Blueprint",
@@ -11245,9 +11477,9 @@
         "responses": {
           "200": {"description": "Existing preparation", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/LaunchPreparationResponse"}}}},
           "202": {"description": "Preparation accepted", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/LaunchPreparationResponse"}}}},
-          "403": {"description": "The user may not launch this blueprint"},
+          "403": {"description": "The user may not launch this blueprint, or share_with_org is set and the caller lacks org.services.share (PermissionRefused, which names it)", "content": {"application/json": {"schema": {"oneOf": [{"$ref": "#/components/schemas/PermissionRefused"}, {"type": "object", "additionalProperties": true}]}}}},
           "412": {"description": "Preflight is stale: the body is the current preflight, with its requirements"},
-          "422": {"description": "Validation Error", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/HTTPValidationError"}}}},
+          "422": {"description": "Validation Error, or share_with_org without as_service", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/HTTPValidationError"}}}},
           "503": {"description": "Unavailable. Forwarded to a leader that isn't answering, or while no replica leads: the body is an error and Retry-After is set. Preparation couldn't be set up (no capable node): the body is a failed preparation and Retry-After is not set.", "headers": {"Retry-After": {"description": "Seconds to wait before retrying; only when no leader answered", "schema": {"type": "integer"}}}, "content": {"application/json": {"schema": {"oneOf": [{"$ref": "#/components/schemas/LaunchPreparationResponse"}, {"type": "object", "additionalProperties": true}]}}}}
         },
         "summary": "Create Launch Preparation",
@@ -11306,6 +11538,29 @@
         "tags": ["guilds"]
       }
     },
+    "/catalog/launch-preflights/{preflight_id}/requirements/{requirement_id}/service": {
+      "post": {
+        "operationId": "startLaunchService",
+        "parameters": [
+          {"in": "path", "name": "preflight_id", "required": true, "schema": {"type": "string"}},
+          {"in": "path", "name": "requirement_id", "required": true, "schema": {"type": "string"}}
+        ],
+        "responses": {
+          "200": {
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/LaunchServiceStartedResponse"}}},
+            "description": "The person already has a service in range"
+          },
+          "201": {
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/LaunchServiceStartedResponse"}}},
+            "description": "Service started"
+          },
+          "404": {"description": "Launch requirement not found or expired"},
+          "409": {"description": "The service's own launch needs something first"}
+        },
+        "summary": "Start the service an app_dependency requirement needs",
+        "tags": ["guilds"]
+      }
+    },
     "/catalog/launch-preflights/{preflight_id}/requirements/{requirement_id}/oauth": {
       "post": {
         "operationId": "authorizeLaunchOAuth",
@@ -11330,7 +11585,9 @@
             },
             "description": "OAuth authorization started"
           },
+          "403": {"description": "The launch is another person's or organization's, or the requirement is an organization sign-in and the caller lacks org.integrations.manage (the body names it)"},
           "404": {"description": "Launch requirement not found or expired"},
+          "409": {"description": "The requested scopes would drop access the connection has"},
           "422": {"description": "Validation Error"}
         },
         "summary": "Authorize an opaque launch OAuth requirement",
@@ -12897,6 +13154,7 @@
           "oauth"
         ],
         "summary": "List OAuth Providers",
+        "description": "The host's activated providers the caller can see and the organization's own (stored), by id.",
         "operationId": "listOAuthProviders",
         "parameters": [
           {
@@ -12922,7 +13180,175 @@
                 }
               }
             }
+          },
+          "403": {"description": "The path names another organization than the caller's"}
+        }
+      },
+      "post": {
+        "tags": [
+          "oauth"
+        ],
+        "summary": "Add an OAuth provider",
+        "description": "Adds an OAuth provider to the organization by its URL. Forge runs discovery: with metadata it reads PKCE from it, and a Client ID is needed only when the provider doesn't register clients itself. Needs org.integrations.manage (oauth-providers-v1).",
+        "operationId": "createOAuthProvider",
+        "parameters": [
+          {
+            "name": "org_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "title": "Org Id",
+              "type": "string"
+            }
           }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {"application/json": {"schema": {"$ref": "#/components/schemas/OAuthProviderRequest"}}}
+        },
+        "responses": {
+          "201": {"description": "Added", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/OAuthProviderDefinition"}}}},
+          "403": {"description": "The path names another organization than the caller's, or the caller lacks org.integrations.manage (the body names it)", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/PermissionRefused"}}}},
+          "409": {"description": "The id is taken (provider_id_taken)", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/OAuthProviderRefusal"}}}},
+          "422": {"description": "The provider is invalid, has a refused field, its URL publishes no metadata and no endpoints were given, or it needs a Client ID"}
+        }
+      }
+    },
+    "/oauth/organizations/{org_id}/providers/discover": {
+      "post": {
+        "tags": [
+          "oauth"
+        ],
+        "summary": "Check an OAuth provider's URL",
+        "description": "Runs discovery from a URL, in order: RFC 9728 then RFC 8414 (a protected resource), RFC 8414 at the URL as issuer, then OpenID Connect discovery, whose issuer must equal the URL. Answers what it found and what the form still needs. Needs org.integrations.manage (oauth-providers-v1).",
+        "operationId": "discoverOAuthProvider",
+        "parameters": [
+          {
+            "name": "org_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "title": "Org Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {"application/json": {"schema": {"$ref": "#/components/schemas/OAuthDiscoverRequest"}}}
+        },
+        "responses": {
+          "200": {"description": "What the URL publishes", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/OAuthDiscoverResponse"}}}},
+          "403": {"description": "The path names another organization than the caller's, or the caller lacks org.integrations.manage (the body names it)", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/PermissionRefused"}}}},
+          "422": {"description": "The URL isn't a complete https URL, or is an address this Forge doesn't connect to, or the body is over 64 KiB"},
+          "429": {"description": "The organization checked too many URLs in the last minute; Retry-After says when to try again"}
+        }
+      }
+    },
+    "/oauth/organizations/{org_id}/providers/{provider_id}/definition": {
+      "get": {
+        "tags": [
+          "oauth"
+        ],
+        "summary": "Read an OAuth provider the organization added",
+        "operationId": "getOAuthProviderDefinition",
+        "parameters": [
+          {
+            "name": "org_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "title": "Org Id",
+              "type": "string"
+            }
+          },
+          {
+            "name": "provider_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "title": "Provider Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {"description": "The provider", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/OAuthProviderDefinition"}}}},
+          "403": {"description": "The path names another organization than the caller's"},
+          "404": {"description": "The organization added no provider with this id"}
+        }
+      },
+      "put": {
+        "tags": [
+          "oauth"
+        ],
+        "summary": "Edit an OAuth provider the organization added",
+        "description": "An edit of anything but the name raises the revision, so the organization connects again. An edit dropping a scope a profile's requirements use is refused. Needs org.integrations.manage.",
+        "operationId": "updateOAuthProvider",
+        "parameters": [
+          {
+            "name": "org_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "title": "Org Id",
+              "type": "string"
+            }
+          },
+          {
+            "name": "provider_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "title": "Provider Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {"application/json": {"schema": {"$ref": "#/components/schemas/OAuthProviderRequest"}}}
+        },
+        "responses": {
+          "200": {"description": "Saved", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/OAuthProviderDefinition"}}}},
+          "403": {"description": "The path names another organization than the caller's, or the caller lacks org.integrations.manage (the body names it)", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/PermissionRefused"}}}},
+          "404": {"description": "The organization added no provider with this id"},
+          "409": {"description": "The host now provides this id (provider_replaced), another edit changed the provider meanwhile (provider_changed), or profiles use a scope the edit drops (scope_in_use, listed in required_by)", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/OAuthProviderRefusal"}}}},
+          "422": {"description": "The provider is invalid or has a refused field"}
+        }
+      },
+      "delete": {
+        "tags": [
+          "oauth"
+        ],
+        "summary": "Remove an OAuth provider the organization added",
+        "description": "Refused while a profile's requirements or a running or starting chat's agents need it (a chat whose agents' requirements can't be read counts as needing it). Otherwise the provider is removed with its connection and its registered client; adding the id again starts a new revision, so no old token is used. Needs org.integrations.manage.",
+        "operationId": "removeOAuthProvider",
+        "parameters": [
+          {
+            "name": "org_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "title": "Org Id",
+              "type": "string"
+            }
+          },
+          {
+            "name": "provider_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "title": "Provider Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {"description": "Removed"},
+          "403": {"description": "The path names another organization than the caller's, or the caller lacks org.integrations.manage (the body names it)", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/PermissionRefused"}}}},
+          "404": {"description": "The organization added no provider with this id"},
+          "409": {"description": "Something needs the provider (provider_in_use, listed in required_by)", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/OAuthProviderRefusal"}}}}
         }
       }
     },
@@ -12932,6 +13358,7 @@
           "oauth"
         ],
         "summary": "Authorize OAuth Provider",
+        "description": "Starts a connection and answers the provider's sign-in URL. Refused with 403 from an Origin this Forge doesn't accept (FORGE_ALLOWED_ORIGINS). In hosted mode the response sets a short-lived HttpOnly cookie the callback must carry: open the URL in the same browser.",
         "operationId": "authorizeOAuthProvider",
         "parameters": [
           {
@@ -12973,7 +13400,11 @@
                 }
               }
             }
-          }
+          },
+          "403": {"description": "The path names another organization than the caller's, or the provider is an organization sign-in and the caller lacks org.integrations.manage (the body names it)", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/PermissionRefused"}}}},
+          "404": {"description": "Unknown provider"},
+          "409": {"description": "The requested scopes would drop access the connection has"},
+          "422": {"description": "The client credentials don't fit the provider"}
         }
       }
     },
@@ -13036,7 +13467,7 @@
         ],
         "responses": {
           "200": {
-            "description": "An HTML page indicating success or failure.",
+            "description": "An HTML page indicating success (\"Connected to {provider}\"). A failure answers 400 with the fixed text \"Connection failed\" and \"The connection failed. Close this tab and try again.\"; its detail is logged, never shown. In hosted (external identity) mode, or with FORGE_OAUTH_CALLBACK_BINDING=cookie, the callback must also carry the short-lived cookie the authorize response set in the same browser; without it the connection fails.",
             "content": {
               "text/html": {
                 "schema": {
@@ -13085,7 +13516,9 @@
                 }
               }
             }
-          }
+          },
+          "403": {"description": "The path names another organization than the caller's"},
+          "404": {"description": "Unknown provider"}
         }
       }
     },
@@ -13126,7 +13559,9 @@
                 }
               }
             }
-          }
+          },
+          "403": {"description": "The path names another organization than the caller's, or the provider is an organization sign-in and the caller lacks org.integrations.manage (the body names it)", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/PermissionRefused"}}}},
+          "404": {"description": "Unknown provider"}
         }
       }
     },

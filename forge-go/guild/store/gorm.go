@@ -93,6 +93,8 @@ func NewGormStore(driverName, dsn string) (Store, error) {
 			&AppAgentEntry{}, &AgentOverride{},
 			&AgentGeneration{}, &PlacementRow{},
 			&DependencyEffectAgreement{}, &DependencyVersionCheck{},
+			&GuildBinding{}, &DataMigration{},
+			&OAuthProvider{},
 		); err != nil {
 			return fmt.Errorf("failed to auto-migrate database schema: %w", err)
 		}
@@ -452,6 +454,62 @@ func (s *gormStore) ListGuilds() ([]GuildModel, error) {
 	return guilds, err
 }
 
+// ServiceProperty marks a guild launched as a service in its properties.
+const ServiceProperty = "forge_service"
+
+// ServiceSharedProperty marks a service its owner shared with the whole organization
+// (service-at-install.md, "Sharing a service with the organization").
+const ServiceSharedProperty = "forge_service_shared"
+
+// appRecordKey is the guild property naming the app a guild was launched from (guild.AppRecordKey,
+// which this package can't import): {"id": ..., "version": ...}.
+const appRecordKey = "forge_app"
+
+// ForgeOnlyServiceProperty returns the first guild property among those only Forge writes (a
+// service's mark and its shared flag) that properties carries, or "". A caller's spec, a
+// blueprint and an app package may not carry them: a forged shared flag would make someone's
+// guild the organization's service.
+func ForgeOnlyServiceProperty(properties map[string]interface{}) string {
+	for _, key := range []string{ServiceProperty, ServiceSharedProperty} {
+		if _, ok := properties[key]; ok {
+			return key
+		}
+	}
+	return ""
+}
+
+// StripForgeOnlyServiceProperties removes the properties only Forge writes.
+func StripForgeOnlyServiceProperties(properties map[string]interface{}) {
+	delete(properties, ServiceProperty)
+	delete(properties, ServiceSharedProperty)
+}
+
+// ListSharedServiceGuilds lists an organization's shared services of an app, filtering in SQL.
+func (s *gormStore) ListSharedServiceGuilds(orgID, appID string) ([]GuildModel, error) {
+	marked := "json_extract(properties, '$." + ServiceProperty + "') = 1 AND json_extract(properties, '$." +
+		ServiceSharedProperty + "') = 1 AND json_extract(properties, '$." + appRecordKey + ".id') = ?"
+	if s.driver == DriverPostgres {
+		marked = "(properties ->> '" + ServiceProperty + "') = 'true' AND (properties ->> '" + ServiceSharedProperty +
+			"') = 'true' AND (properties -> '" + appRecordKey + "' ->> 'id') = ?"
+	}
+	var guilds []GuildModel
+	err := s.db.Where("organization_id = ?", orgID).Where(marked, appID).Order("id").Find(&guilds).Error
+	return guilds, err
+}
+
+// ListServiceGuilds lists the guilds marked a service, filtering in SQL so a pass over services
+// doesn't read every chat.
+func (s *gormStore) ListServiceGuilds() ([]GuildModel, error) {
+	marked := "json_extract(properties, '$." + ServiceProperty + "') = 1"
+	if s.driver == DriverPostgres {
+		marked = "(properties ->> '" + ServiceProperty + "') = 'true'"
+	}
+	var guilds []GuildModel
+	err := s.db.Preload("Agents", inPositionOrder).Preload("Routes", inPositionOrder).
+		Where(marked).Order("id").Find(&guilds).Error
+	return guilds, err
+}
+
 func (s *gormStore) UpdateGuildStatus(id string, status GuildStatus) error {
 	result := s.db.Model(&GuildModel{}).Where("id = ?", id).Update("status", status)
 	if result.Error != nil {
@@ -501,6 +559,7 @@ func (s *gormStore) PurgeGuild(guild *GuildModel) error {
 			{&GuildRoutes{}, "guild_id = ?"},
 			{&AgentModel{}, "guild_id = ?"},
 			{&AgentGeneration{}, "guild_id = ?"},
+			{&GuildBinding{}, "guild_id = ?"},
 		}
 		for _, deletion := range deletions {
 			if err := tx.Unscoped().Where(deletion.where, guild.ID).Delete(deletion.query).Error; err != nil {

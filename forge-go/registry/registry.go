@@ -6,8 +6,10 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -406,8 +408,10 @@ func (r *Registry) build() (builtRegistry, error) {
 			b.host[entry.ClassName] = entry
 		}
 	}
+	// A platform agent whose OAuth the host file refuses no longer stops
+	// Forge (oauth-providers.md §4): its launches are refused at preflight.
 	if err := validateOAuth(b.host, r.oauthMgr); err != nil {
-		return builtRegistry{}, err
+		slog.Warn("a platform agent's OAuth requirements name a scope its provider doesn't allow; its launches are refused", "error", err)
 	}
 
 	// A broken app layer or overrides file is skipped with a warning, so it
@@ -537,6 +541,10 @@ func (r *Registry) Lookup(className string) (*AgentRegistryEntry, error) {
 // in the apps folder (FORGE_APPS_DIR), as on a standalone node that doesn't share the server's.
 var ErrAppNotInstalled = errors.New("app version not installed on this machine")
 
+// ErrAgentClassNotFound is a lookup miss: no installed app version, override or
+// host entry defines the agent class. AppNotInstalledError matches it too.
+var ErrAgentClassNotFound = errors.New("agent class not found in registry")
+
 // AppNotInstalledError is ErrAppNotInstalled for one app version. Its text is the lookup miss's.
 type AppNotInstalledError struct {
 	App, Version, Class string
@@ -546,7 +554,9 @@ func (e *AppNotInstalledError) Error() string {
 	return fmt.Sprintf("agent class not found in registry for %s@%s: %s", e.App, e.Version, e.Class)
 }
 
-func (e *AppNotInstalledError) Is(target error) bool { return target == ErrAppNotInstalled }
+func (e *AppNotInstalledError) Is(target error) bool {
+	return target == ErrAppNotInstalled || target == ErrAgentClassNotFound
+}
 
 // LookupAgent finds the registry entry for an agent spec: its class, as the
 // installed app version the agent belongs to sees it.
@@ -595,9 +605,9 @@ func (r *Registry) LookupFor(className string, app *protocol.AppRef) (*AgentRegi
 			if !installed {
 				return nil, &AppNotInstalledError{App: app.ID, Version: app.Version, Class: className}
 			}
-			return nil, fmt.Errorf("agent class not found in registry for %s@%s: %s", app.ID, app.Version, className)
+			return nil, fmt.Errorf("%w for %s@%s: %s", ErrAgentClassNotFound, app.ID, app.Version, className)
 		}
-		return nil, fmt.Errorf("agent class not found in registry: %s", className)
+		return nil, fmt.Errorf("%w: %s", ErrAgentClassNotFound, className)
 	}
 	return &entry, nil
 }
@@ -789,18 +799,26 @@ func (r *Registry) ValidateOAuth(oauthMgr *oauth.Manager) error {
 	return nil
 }
 
+// validateOAuth activates every OAuth need the entries name whose provider
+// allows its scopes, and returns every need that fails, joined, so one bad
+// need never hides another's provider (oauth-providers.md §4). A provider
+// the host file doesn't define may be one an organization added: launches
+// check it for their organization at preflight.
 func validateOAuth(entries map[string]AgentRegistryEntry, oauthMgr *oauth.Manager) error {
 	if oauthMgr == nil {
 		return nil
 	}
-	for className, entry := range entries {
+	var errs []error
+	for _, className := range slices.Sorted(maps.Keys(entries)) {
+		entry := entries[className]
 		for _, need := range entry.Requirements.OAuth {
-			if err := oauthMgr.ActivateProviderRequirements(need.Provider, need.Scopes); err != nil {
-				return fmt.Errorf("registry agent %q (class %s) OAuth requirements: %w", entry.ID, className, err)
+			err := oauthMgr.ActivateProviderRequirements("", need.Provider, need.Scopes)
+			if err != nil && !errors.Is(err, oauth.ErrUnknownProvider) {
+				errs = append(errs, fmt.Errorf("registry agent %q (class %s) OAuth requirements: %w", entry.ID, className, err))
 			}
 		}
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
 // ResolveCommand generates the OS exec slice strings required to launch the given agent entry.

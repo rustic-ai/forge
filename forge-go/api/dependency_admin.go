@@ -382,7 +382,7 @@ func (s *Server) handleSaveDependencyProfile() http.HandlerFunc {
 		}
 		// OAuth is activated before saving, so a profile the provider
 		// catalog refuses is never stored.
-		if err := s.activateProfileOAuth(profileID, profile.Requirements); err != nil {
+		if err := s.activateProfileOAuth(orgID, profileID, profile.Requirements); err != nil {
 			ReplyError(w, http.StatusUnprocessableEntity, err.Error())
 			return
 		}
@@ -1013,7 +1013,7 @@ func (s *Server) handleUpdateProfileImplementation() http.HandlerFunc {
 		}
 		// As a save does: OAuth is activated before saving, so a version
 		// whose credentials the provider catalog refuses is never stored.
-		if err := s.activateProfileOAuth(profileID, profile.Requirements); err != nil {
+		if err := s.activateProfileOAuth(orgID, profileID, profile.Requirements); err != nil {
 			ReplyError(w, http.StatusUnprocessableEntity, err.Error())
 			return
 		}
@@ -1349,7 +1349,7 @@ func (s *Server) handleSaveDependencyBinding() http.HandlerFunc {
 		// that person's: it can be their own default, never the
 		// organization's or an app's (profile-schema.md, "Who can see an
 		// OAuth provider").
-		if provider := s.privateSignIn(profile.Requirements); provider != "" {
+		if provider := s.privateSignIn(orgID, profile.Requirements); provider != "" {
 			ReplyError(w, http.StatusUnprocessableEntity, fmt.Sprintf("profile %q signs in with %s, which is private to one person; it can only be their own default", req.ProfileID, provider))
 			return
 		}

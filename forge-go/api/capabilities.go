@@ -37,6 +37,27 @@ const (
 	// defaults (/api/me/dependency-defaults), and bindings may be agent
 	// defaults (dependency-defaults.md, agent-and-personal-defaults.md).
 	DependencyDefaultsV1Capability = "dependency_defaults_v1"
+	// ServiceRestartsV1Capability: the leader starts services again by itself after a restart
+	// (org-services.md, "After a restart"), so a service whose manager is down is starting, not
+	// waiting to be opened.
+	ServiceRestartsV1Capability = "service_restarts_v1"
+	// GuildDependenciesV1Capability: a launch's required services are app_dependency
+	// requirements with a Start action, a service lists the guilds that need it (required_by),
+	// and its stop and delete are refused while they would leave one without it
+	// (guild-dependencies.md).
+	GuildDependenciesV1Capability = "guild_dependencies_v1"
+	// OAuthProvidersV1Capability: organization admins add OAuth providers by
+	// their URL (the /oauth/organizations/{org_id}/providers routes and
+	// .../providers/discover), ProviderStatus carries requiresClientSecret
+	// and a launch's OAuth action requires_client_secret, and
+	// org.integrations.manage guards providers and organization sign-ins
+	// (oauth-providers.md).
+	OAuthProvidersV1Capability = "oauth-providers-v1"
+	// ServiceSharingV1Capability: a launch, preflight or preparation may ask for its service to be
+	// shared with the organization (share_with_org, guarded by org.services.share), dependents see
+	// the organization's shared services, install replies carry offer_service, and the guild list
+	// says whether a service is shared (service-at-install.md).
+	ServiceSharingV1Capability = "service_sharing_v1"
 )
 
 var rusticV1Capabilities = []string{
@@ -48,6 +69,10 @@ var rusticV1Capabilities = []string{
 	PermissionsV1Capability,
 	AgentActivityV1Capability,
 	DependencyDefaultsV1Capability,
+	ServiceRestartsV1Capability,
+	GuildDependenciesV1Capability,
+	OAuthProvidersV1Capability,
+	ServiceSharingV1Capability,
 }
 
 type RusticCapabilitiesResponse struct {

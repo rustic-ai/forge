@@ -22,9 +22,13 @@ import (
 // CoreFieldFloors maps a message or spec field, "<Struct>.<json name>", to the
 // rusticai-core version that reads it.
 var CoreFieldFloors = map[string]string{
-	"Message.presentation":         "1.5.7",
-	"MessageRoutable.presentation": "1.5.7",
-	"RoutingRule.presentation":     "1.5.7",
+	// An older core ignores reply_expected (GuildStackEntry takes pydantic's
+	// default, extra="ignore"), and only a core that marks requests writes it,
+	// so it doesn't raise the floor.
+	"GuildStackEntry.reply_expected": "1.5.7",
+	"Message.presentation":           "1.5.7",
+	"MessageRoutable.presentation":   "1.5.7",
+	"RoutingRule.presentation":       "1.5.7",
 }
 
 // MaxCoreFieldFloor is the highest floor in the table: the oldest

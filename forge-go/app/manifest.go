@@ -199,6 +199,42 @@ type Contents struct {
 type Requires struct {
 	Models   []ModelRequirement `json:"models,omitempty"`
 	Platform []string           `json:"platform,omitempty"`
+	// Apps lists the apps whose services this app's guilds use
+	// (guild-dependencies.md): each by id, with the range of its versions the
+	// app was built against, and whether the app can't work without it.
+	Apps []AppRequirement `json:"apps,omitempty"`
+}
+
+// AppRequirement is one app another app uses: a launch form field marked
+// x-rustic-service binds a service of it.
+type AppRequirement struct {
+	ID string `json:"id"`
+	// Version is a range in the engines syntax (">=2.1.0 <3.0.0").
+	Version string `json:"version"`
+	// Required means the app can't work without it: a guild doesn't launch
+	// without a service of it, and it can't be removed while needed.
+	Required bool `json:"required,omitempty"`
+}
+
+// RequiredApps returns the apps the app can't work without.
+func (r Requires) RequiredApps() []AppRequirement {
+	var out []AppRequirement
+	for _, app := range r.Apps {
+		if app.Required {
+			out = append(out, app)
+		}
+	}
+	return out
+}
+
+// App returns the requirement on appID, if the manifest lists one.
+func (r Requires) App(appID string) (AppRequirement, bool) {
+	for _, app := range r.Apps {
+		if app.ID == appID {
+			return app, true
+		}
+	}
+	return AppRequirement{}, false
 }
 
 // ModelRequirement asks for a local model by capability, or a specific one by id.
@@ -259,6 +295,25 @@ func (m *Manifest) Validate() error {
 	for _, req := range m.Requires.Models {
 		if req.Capability == "" && req.ID == "" {
 			problems = append(problems, "requires.models entries need a capability or an id")
+		}
+	}
+	seenApps := map[string]bool{}
+	for index, req := range m.Requires.Apps {
+		if !appIDPattern.MatchString(req.ID) {
+			problems = append(problems, fmt.Sprintf("requires.apps[%d].id %q must be an app id such as com.example.my-app", index, req.ID))
+			continue
+		}
+		if req.ID == m.ID {
+			problems = append(problems, fmt.Sprintf("requires.apps: %s can't require itself", req.ID))
+		}
+		if seenApps[req.ID] {
+			problems = append(problems, fmt.Sprintf("requires.apps lists %s twice", req.ID))
+		}
+		seenApps[req.ID] = true
+		if strings.TrimSpace(req.Version) == "" {
+			problems = append(problems, fmt.Sprintf("requires.apps: %s needs a version range, such as \">=1.0.0 <2.0.0\"", req.ID))
+		} else if err := validRange(req.Version); err != nil {
+			problems = append(problems, fmt.Sprintf("requires.apps: %s: %v", req.ID, err))
 		}
 	}
 	if len(problems) > 0 {

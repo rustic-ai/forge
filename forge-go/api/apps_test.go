@@ -61,6 +61,11 @@ type testAppOptions struct {
 	badSpec  bool
 	noAgents bool
 	registry string // replaces registry.yaml when set
+	// serve gives the blueprint a gateway that takes requests, so the app
+	// can run as a service.
+	serve bool
+	// properties are the blueprint spec's own properties.
+	properties map[string]interface{}
 }
 
 func buildTestApp(t *testing.T, opts testAppOptions) *app.Package {
@@ -82,6 +87,12 @@ func buildTestApp(t *testing.T, opts testAppOptions) *app.Package {
 				"id": "echo", "name": "Echo", "description": "Echoes", "class_name": testAppAgentClass,
 			},
 		},
+	}
+	if opts.serve {
+		spec["gateway"] = map[string]interface{}{"enabled": true, "input_formats": []interface{}{"app.Request"}, "output_formats": []interface{}{}}
+	}
+	if opts.properties != nil {
+		spec["properties"] = opts.properties
 	}
 	if opts.badSpec {
 		// configuration_schema without configuration fails blueprint validation.
@@ -191,8 +202,7 @@ func TestAppInstallListExportUninstall(t *testing.T) {
 	if rr.Code != http.StatusCreated {
 		t.Fatalf("install: %d %s", rr.Code, rr.Body.String())
 	}
-	result := decodeJSON[map[string]string](t, rr)
-	blueprintID := result["blueprint_id"]
+	blueprintID := decodeJSON[AppInstallResult](t, rr).BlueprintID
 
 	dir := filepath.Join(env.appsDir, "com.example.echo", "1.0.0")
 	if _, err := os.Stat(filepath.Join(dir, applayers.MarkerFile)); err != nil {
@@ -276,7 +286,7 @@ func TestAppUninstallRemovesEverything(t *testing.T) {
 	if rr.Code != http.StatusCreated {
 		t.Fatalf("install: %d %s", rr.Code, rr.Body.String())
 	}
-	blueprintID := decodeJSON[map[string]string](t, rr)["blueprint_id"]
+	blueprintID := decodeJSON[AppInstallResult](t, rr).BlueprintID
 
 	rr = env.do(http.MethodDelete, "/catalog/apps/com.example.echo/1.0.0")
 	if rr.Code != http.StatusNoContent {
