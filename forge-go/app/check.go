@@ -68,6 +68,9 @@ func Check(pkg *Package, host *Host) Report {
 	if depMap, _ := pkg.Blueprint.Spec["dependency_map"].(map[string]interface{}); len(depMap) > 0 {
 		report.Errors = append(report.Errors, "the blueprint binds dependencies (dependency_map); bindings are made in the host, so name a preferred_implementation in "+SourceManifestFile+" instead")
 	}
+	if problem := forgeOnlyPropertyProblem(pkg.Blueprint.Spec); problem != "" {
+		report.Errors = append(report.Errors, problem)
+	}
 	for _, agent := range specAgents(pkg.Blueprint.Spec) {
 		if agent.dependencyMap {
 			report.Errors = append(report.Errors, fmt.Sprintf("agent %s binds dependencies (dependency_map); bindings are made in the host, so name a preferred_implementation in %s instead", agent.name, SourceManifestFile))

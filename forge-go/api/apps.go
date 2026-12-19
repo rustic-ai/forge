@@ -939,13 +939,19 @@ func (s *Server) handleInstallApp() http.HandlerFunc {
 		if !ok {
 			return
 		}
+		if !s.orgPermission(w, r, PermissionOrgServicesShare, installPermissionDetail) {
+			return
+		}
 		source := strings.TrimSpace(r.FormValue("source"))
 		if source == "" || source == appSourceStore {
 			// "store" is set only by Forge, for packages it downloaded.
 			source = "file"
 		}
 		approve := strings.EqualFold(strings.TrimSpace(r.FormValue("approve_access")), "true")
-		status, body := s.installPackage(r.Context(), pkg, installRequest{userID: userID, orgID: orgID, source: source, approveAccess: approve, orgAdmin: s.holdsOrgPermission(r, PermissionOrgEffectsManage)})
+		status, body := s.installPackage(r.Context(), pkg, installRequest{
+			userID: userID, orgID: orgID, source: source, approveAccess: approve, orgAdmin: s.holdsOrgPermission(r, PermissionOrgEffectsManage),
+			mayShare: s.holdsOrgPermission(r, PermissionOrgServicesShare),
+		})
 		ReplyJSON(w, status, body)
 	}
 }
@@ -965,6 +971,52 @@ type installRequest struct {
 	// orgAdmin is whether the installer is an organization admin: their
 	// agreements to the agents' effects cover the organization.
 	orgAdmin bool
+	// mayShare is whether the installer holds org.services.share, so the
+	// install may offer them to start the organization's shared service.
+	mayShare bool
+}
+
+// installPermissionDetail refuses an install by a caller without
+// org.services.share: the person who installs a service app sets up the
+// organization's service (service-at-install.md, "Who may share").
+const installPermissionDetail = "installing an app needs org.services.share"
+
+// AppInstallResult is an install's reply. OfferService asks Studio to offer
+// starting the app as the organization's shared service
+// (service-at-install.md, "A service right after install").
+type AppInstallResult struct {
+	AppID        string `json:"app_id"`
+	Version      string `json:"version"`
+	BlueprintID  string `json:"blueprint_id"`
+	OfferService bool   `json:"offer_service"`
+}
+
+// offerService decides an install's offer_service, before its rows are
+// recorded and under appInstallMu, which serialises installs on the leader
+// (installs are forwarded to it): two installs of an app at once can't both
+// see the organization's first version. True only when the app can serve,
+// the organization has no installed version of it yet, nor a shared service
+// of it, and the installer may share services.
+func (s *Server) offerService(pkg *app.Package, orgID string, mayShare bool) bool {
+	if !mayShare || !blueprintCanServe(pkg.Blueprint.Spec) {
+		return false
+	}
+	versions, err := orgInstalledVersions(s.store, orgID)
+	if err != nil {
+		slog.Warn("install: list the organization's apps", "org_id", orgID, "error", err)
+		return false
+	}
+	for _, v := range versions {
+		if v.appID == pkg.Manifest.ID {
+			return false
+		}
+	}
+	shared, err := s.store.ListSharedServiceGuilds(orgID, pkg.Manifest.ID)
+	if err != nil {
+		slog.Warn("install: list the organization's shared services", "org_id", orgID, "app_id", pkg.Manifest.ID, "error", err)
+		return false
+	}
+	return len(shared) == 0
 }
 
 // storeOrigin is the app store a package was downloaded from.
@@ -1021,10 +1073,16 @@ func (s *Server) installPackage(ctx context.Context, pkg *app.Package, req insta
 	if err != nil {
 		return http.StatusInternalServerError, detail("%s", err.Error())
 	}
+	// Decided before this install records anything.
+	offer := s.offerService(pkg, orgID, req.mayShare)
 	if existing != nil {
 		status, body := s.installForAnotherOrg(pkg, existing, userID, orgID, req.origin, inspection.Agents)
 		if status == http.StatusCreated {
 			s.recordInstallAgreements(inspection.Effects, orgID, who)
+			if result, ok := body.(AppInstallResult); ok {
+				result.OfferService = offer
+				body = result
+			}
 		}
 		return status, body
 	}
@@ -1092,11 +1150,7 @@ func (s *Server) installPackage(ctx context.Context, pkg *app.Package, req insta
 	// Installing agrees to the effects the review showed.
 	s.recordInstallAgreements(inspection.Effects, orgID, who)
 
-	return http.StatusCreated, map[string]string{
-		"app_id":       install.AppID,
-		"version":      install.Version,
-		"blueprint_id": blueprintID,
-	}
+	return http.StatusCreated, AppInstallResult{AppID: install.AppID, Version: install.Version, BlueprintID: blueprintID, OfferService: offer}
 }
 
 // installForAnotherOrg gives orgID its own blueprint for an app version
@@ -1138,11 +1192,7 @@ func (s *Server) installForAnotherOrg(pkg *app.Package, existing *store.AppInsta
 		_ = s.store.DeleteBlueprint(blueprintID)
 		return http.StatusInternalServerError, detail("record install: %v", err)
 	}
-	return http.StatusCreated, map[string]string{
-		"app_id":       existing.AppID,
-		"version":      existing.Version,
-		"blueprint_id": blueprintID,
-	}
+	return http.StatusCreated, AppInstallResult{AppID: existing.AppID, Version: existing.Version, BlueprintID: blueprintID}
 }
 
 func installSigner(install store.AppInstall) *AppSigner {

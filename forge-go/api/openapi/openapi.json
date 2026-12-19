@@ -903,6 +903,10 @@
           },
           "blueprint_id": {
             "type": "string"
+          },
+          "offer_service": {
+            "type": "boolean",
+            "description": "True when Studio should offer to start the app as a service shared with the organization: the app can serve, this is the organization's first installed version of it, the organization has no shared service of it, and the caller holds org.services.share."
           }
         }
       },
@@ -2657,6 +2661,7 @@
             "title": "Is Live"
           },
           "service": {"type": "boolean", "description": "The guild was launched as a service."},
+          "shared": {"type": "boolean", "description": "For a service: whether its owner shared it with the whole organization."},
           "app_id": {"anyOf": [{"type": "string"}, {"type": "null"}], "description": "The id of the app the guild was launched from, if any."},
           "required_by": {
             "type": "array",
@@ -4035,6 +4040,7 @@
         "description": "Request to evaluate the exact blueprint launch plan before launch.",
         "properties": {
           "as_service": {"type": "boolean", "description": "Launch the app as a service: listed apart from chats, and usable by other apps' chats. Only for a blueprint that can serve."},
+          "share_with_org": {"type": "boolean", "description": "Share the service with the whole organization, so every member's chats can use it. Only with as_service, and only for a caller with org.services.share."},
           "configuration": {
             "additionalProperties": true,
             "default": {},
@@ -4066,6 +4072,7 @@
         "description": "Request to launch a guild from a blueprint.",
         "properties": {
           "as_service": {"type": "boolean", "description": "Launch the app as a service: listed apart from chats, and usable by other apps' chats. Only for a blueprint that can serve."},
+          "share_with_org": {"type": "boolean", "description": "Share the service with the whole organization, so every member's chats can use it. Only with as_service, and only for a caller with org.services.share."},
           "configuration": {
             "additionalProperties": true,
             "default": {},
@@ -4156,6 +4163,7 @@
         "description": "Exact blueprint launch intent to prepare before launch.",
         "properties": {
           "as_service": {"type": "boolean", "description": "Launch the app as a service: listed apart from chats, and usable by other apps' chats. Only for a blueprint that can serve."},
+          "share_with_org": {"type": "boolean", "description": "Share the service with the whole organization, so every member's chats can use it. Only with as_service, and only for a caller with org.services.share."},
           "configuration": {"additionalProperties": true, "default": {}, "type": "object"},
           "description": {"anyOf": [{"type": "string"}, {"type": "null"}]},
           "fingerprint": {"type": "string"},
@@ -4507,7 +4515,7 @@
             "items": {
               "type": "string"
             },
-            "description": "Today only org.effects.manage, held by an organization admin. Ignore a name you don't know."
+            "description": "The organization permissions the caller holds: org.effects.manage, org.dependencies.manage, org.integrations.manage and org.services.share, each held by an organization admin. Ignore a name you don't know."
           }
         }
       },
@@ -8281,7 +8289,7 @@
                 }
               }
             },
-            "description": "Request from another site"
+            "description": "Request from another site, or the caller lacks org.services.share (the body names it)"
           },
           "500": {
             "content": {
@@ -8386,7 +8394,7 @@
                 }
               }
             },
-            "description": "Request from another site"
+            "description": "Request from another site, or the caller lacks org.services.share (the body names it)"
           },
           "413": {
             "content": {
@@ -9243,7 +9251,7 @@
                 }
               }
             },
-            "description": "Validation Error, or an agent with an effect the caller hasn't agreed to (EffectRefusal)"
+            "description": "Validation Error, an agent with an effect the caller hasn't agreed to (EffectRefusal), or the spec's properties set forge_service or forge_service_shared, which only Forge sets"
           }
         },
         "summary": "Create Guild"
@@ -11357,13 +11365,21 @@
             },
             "description": "Launch requirements evaluated"
           },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {"oneOf": [{"$ref": "#/components/schemas/PermissionRefused"}, {"type": "object", "additionalProperties": true}]}
+              }
+            },
+            "description": "The user may not launch this blueprint, or share_with_org is set and the caller lacks org.services.share (PermissionRefused, which names it)"
+          },
           "422": {
             "content": {
               "application/json": {
                 "schema": {"$ref": "#/components/schemas/HTTPValidationError"}
               }
             },
-            "description": "Validation Error"
+            "description": "Validation Error, or share_with_org without as_service"
           }
         },
         "summary": "Preflight Guild From Blueprint",
@@ -11419,6 +11435,10 @@
             "content": {"application/json": {"schema": {"type": "object", "additionalProperties": true}}},
             "description": "guild_id begins svc-: ids beginning svc- are reserved"
           },
+          "403": {
+            "content": {"application/json": {"schema": {"oneOf": [{"$ref": "#/components/schemas/PermissionRefused"}, {"type": "object", "additionalProperties": true}]}}},
+            "description": "The user may not launch this blueprint, or share_with_org is set and the caller lacks org.services.share (PermissionRefused, which names it)"
+          },
           "409": {
             "content": {"application/json": {"schema": {"type": "object", "additionalProperties": true}}},
             "description": "A service the launch requires is stopping"
@@ -11439,7 +11459,7 @@
                 }
               }
             },
-            "description": "Validation Error"
+            "description": "Validation Error, or share_with_org without as_service"
           }
         },
         "summary": "Launch Guild From Blueprint",
@@ -11457,9 +11477,9 @@
         "responses": {
           "200": {"description": "Existing preparation", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/LaunchPreparationResponse"}}}},
           "202": {"description": "Preparation accepted", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/LaunchPreparationResponse"}}}},
-          "403": {"description": "The user may not launch this blueprint"},
+          "403": {"description": "The user may not launch this blueprint, or share_with_org is set and the caller lacks org.services.share (PermissionRefused, which names it)", "content": {"application/json": {"schema": {"oneOf": [{"$ref": "#/components/schemas/PermissionRefused"}, {"type": "object", "additionalProperties": true}]}}}},
           "412": {"description": "Preflight is stale: the body is the current preflight, with its requirements"},
-          "422": {"description": "Validation Error", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/HTTPValidationError"}}}},
+          "422": {"description": "Validation Error, or share_with_org without as_service", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/HTTPValidationError"}}}},
           "503": {"description": "Unavailable. Forwarded to a leader that isn't answering, or while no replica leads: the body is an error and Retry-After is set. Preparation couldn't be set up (no capable node): the body is a failed preparation and Retry-After is not set.", "headers": {"Retry-After": {"description": "Seconds to wait before retrying; only when no leader answered", "schema": {"type": "integer"}}}, "content": {"application/json": {"schema": {"oneOf": [{"$ref": "#/components/schemas/LaunchPreparationResponse"}, {"type": "object", "additionalProperties": true}]}}}}
         },
         "summary": "Create Launch Preparation",

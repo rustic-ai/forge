@@ -142,6 +142,15 @@ func (s *Server) addAppDependencyRequirements(response *LaunchPreflightResponse,
 				service = model
 			}
 		}
+		// A new launch can't start another person's shared service, so one
+		// that is down doesn't meet the requirement: the person starts their
+		// own. A stored guild keeps its binding and gets Forge's answer when
+		// it asks the service (guild-dependencies.md, "After a restart").
+		newLaunch := ectx.bindingsGiven && !ectx.stored
+		if service != nil && newLaunch && service.CreatedBy != ectx.ownerID && !sharedServiceLive(service) {
+			service = nil
+			binding.GuildID = ""
+		}
 		switch {
 		case binding.GuildID != "" && service == nil:
 			dep.Reason, dep.GuildID = appDependencyServiceGone, binding.GuildID
@@ -337,9 +346,11 @@ func (s *Server) handleLaunchServiceAction() http.HandlerFunc {
 		dep := requirement.AppDependency
 		field := serviceField{Field: dep.Field, AppID: dep.AppID, Version: dep.Version, Required: true}
 		// A service made meanwhile (another tab, a second click) is used.
-		if services, err := usableServicesFor(s.store, field, record.OrgID, record.UserID); err == nil && len(services) > 0 {
-			ReplyJSON(w, http.StatusOK, map[string]string{"guild_id": services[0].ID, "name": services[0].Name, "field": dep.Field})
-			return
+		if services, err := usableServicesFor(s.store, field, record.OrgID, record.UserID); err == nil {
+			if chosen := defaultService(services, record.UserID); chosen != nil {
+				ReplyJSON(w, http.StatusOK, map[string]string{"guild_id": chosen.ID, "name": chosen.Name, "field": dep.Field})
+				return
+			}
 		}
 		// The default id only if no guild has it (guild-dependencies.md,
 		// "The default service").

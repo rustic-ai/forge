@@ -1301,6 +1301,9 @@ func handleLaunchGuildFromBlueprint(server *Server) http.HandlerFunc {
 			ReplyError(w, http.StatusBadRequest, reservedGuildIDDetail)
 			return
 		}
+		if !server.checkShareWithOrg(w, r, req) {
+			return
+		}
 
 		blueprint, err := server.store.GetBlueprint(blueprintID)
 		if err != nil {
@@ -1339,7 +1342,7 @@ func handleLaunchGuildFromBlueprint(server *Server) http.HandlerFunc {
 		// preflight and the launch (guild-dependencies.md, "Hosted Forge").
 		lockedCtx, unlock := server.lockServices(r.Context(), boundIDs(launch.Bindings))
 		defer unlock()
-		current, err := server.evaluateRequirements(launch.Spec, launch.DependencyProfiles, req.OrgID, effectContext{ownerID: req.UserID}.withBindings(launch.Bindings))
+		current, err := server.evaluateRequirements(launch.Spec, launch.DependencyProfiles, req.OrgID, effectContext{ownerID: req.UserID, service: req.AsService}.withBindings(launch.Bindings))
 		if err != nil {
 			replyRequirementsError(w, err)
 			return
@@ -1496,6 +1499,7 @@ func buildGuildListWithBlueprints(ctx context.Context, s store.Store, statusStor
 			"user_agent_status": nil,
 			"is_live":           nil,
 			"service":           isServiceGuild(g.Properties),
+			"shared":            serviceSharedWithOrg(&g),
 			"app_id":            nil,
 		}
 		if appID := guildAppID(g.Properties); appID != "" {

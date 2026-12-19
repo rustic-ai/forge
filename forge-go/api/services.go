@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"sort"
 	"strings"
 	"time"
@@ -24,6 +25,10 @@ import (
 const (
 	// serviceProperty marks a guild launched as a service.
 	serviceProperty = store.ServiceProperty
+	// serviceSharedProperty marks a service its owner shared with the whole
+	// organization (service-at-install.md, "Sharing a service with the
+	// organization"). Like serviceProperty, only Forge writes it.
+	serviceSharedProperty = store.ServiceSharedProperty
 	// serviceStartedAtProperty records when a service last started, so a
 	// launch can offer the most recently started one first.
 	serviceStartedAtProperty = "forge_service_started_at"
@@ -174,10 +179,34 @@ func serviceInRange(field serviceField, service store.GuildModel) bool {
 }
 
 // serviceSharedWithOrg says whether a service's owner has shared it with
-// its whole organization. Forge has no sharing yet (guild-dependencies.md,
-// "Not now"), so no service is; when it has, this is where a shared service
-// becomes one other people can use.
-func serviceSharedWithOrg(_ *store.GuildModel) bool { return false }
+// its whole organization: a launch with share_with_org marked it
+// (service-at-install.md, "Sharing a service with the organization").
+func serviceSharedWithOrg(service *store.GuildModel) bool {
+	if service == nil || !isServiceGuild(service.Properties) {
+		return false
+	}
+	shared, _ := service.Properties[serviceSharedProperty].(bool)
+	return shared
+}
+
+// shareWithOrgNeedsServiceDetail refuses share_with_org on a launch that
+// isn't a service.
+const shareWithOrgNeedsServiceDetail = "share_with_org needs as_service: only a service can be shared"
+
+// checkShareWithOrg refuses a launch, preflight or preparation that asks to
+// share its service with the organization when it can't: with 422 when it
+// isn't a service, with 403 naming org.services.share when the caller lacks
+// it. It answers the request when it refuses.
+func (s *Server) checkShareWithOrg(w http.ResponseWriter, r *http.Request, req LaunchGuildFromBlueprintRequest) bool {
+	if !req.ShareWithOrg {
+		return true
+	}
+	if !req.AsService {
+		ReplyError(w, http.StatusUnprocessableEntity, shareWithOrgNeedsServiceDetail)
+		return false
+	}
+	return s.orgPermission(w, r, PermissionOrgServicesShare, "sharing a service with the organization needs org.services.share")
+}
 
 // canUseService says whether a person may bind a guild as a service: it is a
 // service in their organization, and their own or shared with the
@@ -202,13 +231,21 @@ func byLatestStart(services []store.GuildModel) {
 }
 
 // usableServices lists the services of an app a person can use in an
-// organization: their own first, then shared ones, each the most recently
-// started first.
+// organization: their own first, the most recently started first; then the
+// ones others shared with the organization, those that run first, then those
+// meant to run, then those that aren't (stopped, or whose start failed), each
+// the most recently started first. defaultService picks from it
+// (service-at-install.md, "What it changes for dependents").
 func usableServices(s store.Store, orgID, appID, userID string) ([]store.GuildModel, error) {
 	guilds, err := s.GetGuildsForUser(userID, &orgID, nil)
 	if err != nil {
 		return nil, err
 	}
+	sharedGuilds, err := s.ListSharedServiceGuilds(orgID, appID)
+	if err != nil {
+		return nil, err
+	}
+	guilds = append(guilds, sharedGuilds...)
 	var own, shared []store.GuildModel
 	seen := map[string]bool{}
 	for _, g := range guilds {
@@ -224,7 +261,43 @@ func usableServices(s store.Store, orgID, appID, userID string) ([]store.GuildMo
 	}
 	byLatestStart(own)
 	byLatestStart(shared)
+	sort.SliceStable(shared, func(i, j int) bool { return sharedServiceRank(&shared[i]) < sharedServiceRank(&shared[j]) })
 	return append(own, shared...), nil
+}
+
+// sharedServiceLive says whether another person's shared service can serve a
+// new launch: it is meant to run, as the restart loop reads it
+// (serviceShouldRun): its owner hasn't stopped it and no launch failure is
+// recorded for it. A dependent can't start another person's service, so one
+// that isn't stays among the choices but is never the default and never meets
+// a requirement of a new launch.
+func sharedServiceLive(service *store.GuildModel) bool {
+	return service != nil && serviceShouldRun(service)
+}
+
+// sharedServiceRank orders shared services: running, then meant to run, then
+// down.
+func sharedServiceRank(service *store.GuildModel) int {
+	switch {
+	case !sharedServiceLive(service):
+		return 2
+	case service.Status == store.GuildStatusRunning:
+		return 0
+	default:
+		return 1
+	}
+}
+
+// defaultService is the service a launch binds when the person names none:
+// their own most recently started service (they can start it), else the first
+// shared one that is live, else none.
+func defaultService(services []store.GuildModel, userID string) *store.GuildModel {
+	for i := range services {
+		if services[i].CreatedBy == userID || sharedServiceLive(&services[i]) {
+			return &services[i]
+		}
+	}
+	return nil
 }
 
 // usableServicesFor lists the services a person can use that a field may
@@ -290,8 +363,8 @@ func fillServiceFields(s store.Store, fields []serviceField, configuration map[s
 				continue
 			}
 		}
-		if len(services) > 0 {
-			configuration[field.Field] = services[0].ID
+		if chosen := defaultService(services, userID); chosen != nil {
+			configuration[field.Field] = chosen.ID
 			continue
 		}
 		if field.Required {

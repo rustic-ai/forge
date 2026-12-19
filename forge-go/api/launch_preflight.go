@@ -546,6 +546,9 @@ func (s *Server) handlePreflightGuildFromBlueprint() http.HandlerFunc {
 			ReplyError(w, http.StatusUnprocessableEntity, "guild_id, guild_name, user_id and org_id are required")
 			return
 		}
+		if !s.checkShareWithOrg(w, r, req) {
+			return
+		}
 		blueprint, err := s.store.GetBlueprint(blueprintID)
 		if err != nil {
 			if err == store.ErrNotFound {
@@ -572,7 +575,7 @@ func (s *Server) handlePreflightGuildFromBlueprint() http.HandlerFunc {
 			ReplyError(w, http.StatusUnprocessableEntity, err.Error())
 			return
 		}
-		response, err := s.evaluateRequirements(launch.Spec, launch.DependencyProfiles, req.OrgID, effectContext{ownerID: req.UserID}.withBindings(launch.Bindings))
+		response, err := s.evaluateRequirements(launch.Spec, launch.DependencyProfiles, req.OrgID, effectContext{ownerID: req.UserID, service: req.AsService}.withBindings(launch.Bindings))
 		if err != nil {
 			replyRequirementsError(w, err)
 			return

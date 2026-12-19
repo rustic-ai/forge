@@ -145,9 +145,10 @@ func TestOpeningAChatStartsOnlyItsOwnersBoundServices(t *testing.T) {
 	env := newDependencyEnv(t)
 	depService(t, env.db, "svc-own", "user-1", store.GuildStatusStopped)
 	depService(t, env.db, "svc-shared", "ben", store.GuildStatusStopped)
+	shareService(t, env.db, "svc-shared")
 	depGuild(t, env.db, "chat", "user-1", store.GuildStatusRunning, false, "svc-own")
-	// Another person's service: optional, as no service is shared yet, so
-	// a required binding to it reads as gone.
+	// Another person's service, shared with the organization: the chat may
+	// use it, but opening the chat never starts it.
 	rows, err := env.db.ListGuildBindings("chat")
 	require.NoError(t, err)
 	rows = append(rows, store.GuildBinding{Field: "g", BoundGuildID: "svc-shared", AppID: "ai.example.scholar", OrgID: "org-1"})

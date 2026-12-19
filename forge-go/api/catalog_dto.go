@@ -128,6 +128,10 @@ type LaunchGuildFromBlueprintRequest struct {
 	// AsService launches the app as a service, listed apart from chats,
 	// which other apps' chats can use. Only an app that can serve may.
 	AsService bool `json:"as_service,omitempty"`
+	// ShareWithOrg shares the service with the whole organization, so every
+	// member's chats can use it. Only with AsService, and only for a caller
+	// holding org.services.share (service-at-install.md).
+	ShareWithOrg bool `json:"share_with_org,omitempty"`
 }
 
 type AgentEntryResponse struct {

@@ -60,6 +60,13 @@ func (s *Server) HandleCreateGuild(w http.ResponseWriter, r *http.Request) {
 		ReplyError(w, http.StatusBadRequest, reservedGuildIDDetail)
 		return
 	}
+	// Only Forge marks a service, and a shared one: a forged shared flag would
+	// make a caller's guild the organization's service (service-at-install.md,
+	// "Only Forge writes the service properties").
+	if key := store.ForgeOnlyServiceProperty(req.Spec.Properties); key != "" {
+		ReplyError(w, http.StatusUnprocessableEntity, key+" is set only by Forge")
+		return
+	}
 	if strings.TrimSpace(req.Spec.ID) != "" {
 		if err := guild.ValidateID(req.Spec.ID); err != nil {
 			ReplyError(w, http.StatusUnprocessableEntity, err.Error())

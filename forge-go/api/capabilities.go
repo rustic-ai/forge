@@ -53,6 +53,11 @@ const (
 	// org.integrations.manage guards providers and organization sign-ins
 	// (oauth-providers.md).
 	OAuthProvidersV1Capability = "oauth-providers-v1"
+	// ServiceSharingV1Capability: a launch, preflight or preparation may ask for its service to be
+	// shared with the organization (share_with_org, guarded by org.services.share), dependents see
+	// the organization's shared services, install replies carry offer_service, and the guild list
+	// says whether a service is shared (service-at-install.md).
+	ServiceSharingV1Capability = "service_sharing_v1"
 )
 
 var rusticV1Capabilities = []string{
@@ -67,6 +72,7 @@ var rusticV1Capabilities = []string{
 	ServiceRestartsV1Capability,
 	GuildDependenciesV1Capability,
 	OAuthProvidersV1Capability,
+	ServiceSharingV1Capability,
 }
 
 type RusticCapabilitiesResponse struct {

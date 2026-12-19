@@ -468,6 +468,10 @@ export interface AppInstallResult {
     'app_id': string;
     'version': string;
     'blueprint_id': string;
+    /**
+     * True when Studio should offer to start the app as a service shared with the organization: the app can serve, this is the organization\'s first installed version of it, the organization has no shared service of it, and the caller holds org.services.share.
+     */
+    'offer_service'?: boolean;
 }
 /**
  * Who signed an installed app, recorded at install.
@@ -952,6 +956,10 @@ export interface BasicGuildInfo {
      * The guild was launched as a service.
      */
     'service'?: boolean;
+    /**
+     * For a service: whether its owner shared it with the whole organization.
+     */
+    'shared'?: boolean;
     /**
      * The id of the app the guild was launched from, if any.
      */
@@ -2080,6 +2088,10 @@ export interface LaunchGuildFromBlueprintRequest {
      * Launch the app as a service: listed apart from chats, and usable by other apps\' chats. Only for a blueprint that can serve.
      */
     'as_service'?: boolean;
+    /**
+     * Share the service with the whole organization, so every member\'s chats can use it. Only with as_service, and only for a caller with org.services.share.
+     */
+    'share_with_org'?: boolean;
     'configuration'?: { [key: string]: any; };
     'description'?: string | null;
     'fingerprint': string;
@@ -2139,6 +2151,10 @@ export interface LaunchPreflightRequest {
      * Launch the app as a service: listed apart from chats, and usable by other apps\' chats. Only for a blueprint that can serve.
      */
     'as_service'?: boolean;
+    /**
+     * Share the service with the whole organization, so every member\'s chats can use it. Only with as_service, and only for a caller with org.services.share.
+     */
+    'share_with_org'?: boolean;
     'configuration'?: { [key: string]: any; };
     'description'?: string | null;
     'guild_id': string;
@@ -2194,6 +2210,10 @@ export interface LaunchPreparationRequest {
      * Launch the app as a service: listed apart from chats, and usable by other apps\' chats. Only for a blueprint that can serve.
      */
     'as_service'?: boolean;
+    /**
+     * Share the service with the whole organization, so every member\'s chats can use it. Only with as_service, and only for a caller with org.services.share.
+     */
+    'share_with_org'?: boolean;
     'configuration'?: { [key: string]: any; };
     'description'?: string | null;
     'fingerprint': string | null;
@@ -2793,7 +2813,7 @@ export interface PermissionRefused {
  */
 export interface PermissionsResponse {
     /**
-     * Today only org.effects.manage, held by an organization admin. Ignore a name you don\'t know.
+     * The organization permissions the caller holds: org.effects.manage, org.dependencies.manage, org.integrations.manage and org.services.share, each held by an organization admin. Ignore a name you don\'t know.
      */
     'permissions': Array<string>;
 }
@@ -2847,6 +2867,11 @@ export type PersonalDependencyDefaultRequestMatchEnum = typeof PersonalDependenc
  * @type PredicatesValue
  */
 export type PredicatesValue = CelPredicate | JSONataPredicate | TypeEqualsPredicate;
+
+/**
+ * @type PreflightGuildFromBlueprint403Response
+ */
+export type PreflightGuildFromBlueprint403Response = PermissionRefused | { [key: string]: any; };
 
 /**
  * A unit waiting to be tried again after a temporary failure.

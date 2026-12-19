@@ -384,3 +384,44 @@ func TestBuildRefusesACreationDateAfterTheBuild(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+// Only Forge marks a guild a service, or shared with the organization: a
+// blueprint that sets either is refused when packed, and its package fails
+// the install check (service-at-install.md, "Only Forge writes the service
+// properties").
+func TestBlueprintsMayNotSetTheServiceProperties(t *testing.T) {
+	for _, key := range []string{"forge_service", "forge_service_shared"} {
+		t.Run(key, func(t *testing.T) {
+			dir := initTemplate(t)
+			guildPath := filepath.Join(dir, "blueprint", "guild.yaml")
+			data, err := os.ReadFile(guildPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			patched := strings.Replace(string(data), "properties:\n", "properties:\n  "+key+": true\n", 1)
+			if patched == string(data) {
+				t.Fatal("template no longer has properties")
+			}
+			if err := os.WriteFile(guildPath, []byte(patched), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := Build(dir, nil); err == nil || !strings.Contains(err.Error(), key) {
+				t.Fatalf("build = %v, want a refusal naming %s", err, key)
+			}
+
+			manifest := Manifest{Schema: SchemaVersion, ID: "com.example.forged", Version: "1.0.0", Listing: Listing{Name: "Forged"}}
+			blueprint := BlueprintDoc{Name: "Forged", Spec: map[string]interface{}{
+				"properties": map[string]interface{}{key: true},
+				"agents":     []interface{}{},
+			}}
+			pkg, err := NewPackage(manifest, blueprint, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			report := Check(pkg, nil)
+			if report.OK() || !strings.Contains(strings.Join(report.Errors, "\n"), key) {
+				t.Fatalf("check errors = %v, want one naming %s", report.Errors, key)
+			}
+		})
+	}
+}

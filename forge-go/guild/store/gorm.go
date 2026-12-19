@@ -457,6 +457,46 @@ func (s *gormStore) ListGuilds() ([]GuildModel, error) {
 // ServiceProperty marks a guild launched as a service in its properties.
 const ServiceProperty = "forge_service"
 
+// ServiceSharedProperty marks a service its owner shared with the whole organization
+// (service-at-install.md, "Sharing a service with the organization").
+const ServiceSharedProperty = "forge_service_shared"
+
+// appRecordKey is the guild property naming the app a guild was launched from (guild.AppRecordKey,
+// which this package can't import): {"id": ..., "version": ...}.
+const appRecordKey = "forge_app"
+
+// ForgeOnlyServiceProperty returns the first guild property among those only Forge writes (a
+// service's mark and its shared flag) that properties carries, or "". A caller's spec, a
+// blueprint and an app package may not carry them: a forged shared flag would make someone's
+// guild the organization's service.
+func ForgeOnlyServiceProperty(properties map[string]interface{}) string {
+	for _, key := range []string{ServiceProperty, ServiceSharedProperty} {
+		if _, ok := properties[key]; ok {
+			return key
+		}
+	}
+	return ""
+}
+
+// StripForgeOnlyServiceProperties removes the properties only Forge writes.
+func StripForgeOnlyServiceProperties(properties map[string]interface{}) {
+	delete(properties, ServiceProperty)
+	delete(properties, ServiceSharedProperty)
+}
+
+// ListSharedServiceGuilds lists an organization's shared services of an app, filtering in SQL.
+func (s *gormStore) ListSharedServiceGuilds(orgID, appID string) ([]GuildModel, error) {
+	marked := "json_extract(properties, '$." + ServiceProperty + "') = 1 AND json_extract(properties, '$." +
+		ServiceSharedProperty + "') = 1 AND json_extract(properties, '$." + appRecordKey + ".id') = ?"
+	if s.driver == DriverPostgres {
+		marked = "(properties ->> '" + ServiceProperty + "') = 'true' AND (properties ->> '" + ServiceSharedProperty +
+			"') = 'true' AND (properties -> '" + appRecordKey + "' ->> 'id') = ?"
+	}
+	var guilds []GuildModel
+	err := s.db.Where("organization_id = ?", orgID).Where(marked, appID).Order("id").Find(&guilds).Error
+	return guilds, err
+}
+
 // ListServiceGuilds lists the guilds marked a service, filtering in SQL so a pass over services
 // doesn't read every chat.
 func (s *gormStore) ListServiceGuilds() ([]GuildModel, error) {

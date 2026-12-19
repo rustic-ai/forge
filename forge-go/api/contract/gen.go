@@ -1969,7 +1969,10 @@ type AppInstallConflict struct {
 type AppInstallResult struct {
 	AppId       string `json:"app_id"`
 	BlueprintId string `json:"blueprint_id"`
-	Version     string `json:"version"`
+
+	// OfferService True when Studio should offer to start the app as a service shared with the organization: the app can serve, this is the organization's first installed version of it, the organization has no shared service of it, and the caller holds org.services.share.
+	OfferService *bool  `json:"offer_service,omitempty"`
+	Version      string `json:"version"`
 }
 
 // AppInstallSigner Who signed an installed app, recorded at install.
@@ -2429,8 +2432,11 @@ type BasicGuildInfo struct {
 	RequiredByOthers *int `json:"required_by_others,omitempty"`
 
 	// Service The guild was launched as a service.
-	Service *bool  `json:"service,omitempty"`
-	Status  string `json:"status"`
+	Service *bool `json:"service,omitempty"`
+
+	// Shared For a service: whether its owner shared it with the whole organization.
+	Shared *bool  `json:"shared,omitempty"`
+	Status string `json:"status"`
 
 	// UserAgentStatus The status of the caller's own user proxy agent in the guild (listing a user's guilds only); null when it has none.
 	UserAgentStatus *string `json:"user_agent_status,omitempty"`
@@ -3377,7 +3383,10 @@ type LaunchGuildFromBlueprintRequest struct {
 	OrgId         string  `json:"org_id"`
 	PreflightId   string  `json:"preflight_id"`
 	PreparationId string  `json:"preparation_id"`
-	UserId        string  `json:"user_id"`
+
+	// ShareWithOrg Share the service with the whole organization, so every member's chats can use it. Only with as_service, and only for a caller with org.services.share.
+	ShareWithOrg *bool  `json:"share_with_org,omitempty"`
+	UserId       string `json:"user_id"`
 }
 
 // LaunchGuildReq defines model for LaunchGuildReq.
@@ -3438,7 +3447,10 @@ type LaunchPreflightRequest struct {
 	// LaunchPreset The id of the preset the chat starts from. Send the same id at launch.
 	LaunchPreset *string `json:"launch_preset,omitempty"`
 	OrgId        string  `json:"org_id"`
-	UserId       string  `json:"user_id"`
+
+	// ShareWithOrg Share the service with the whole organization, so every member's chats can use it. Only with as_service, and only for a caller with org.services.share.
+	ShareWithOrg *bool  `json:"share_with_org,omitempty"`
+	UserId       string `json:"user_id"`
 }
 
 // LaunchPreflightResponse defines model for LaunchPreflightResponse.
@@ -3478,7 +3490,10 @@ type LaunchPreparationRequest struct {
 	GuildName     string                  `json:"guild_name"`
 	OrgId         string                  `json:"org_id"`
 	PreflightId   string                  `json:"preflight_id"`
-	UserId        string                  `json:"user_id"`
+
+	// ShareWithOrg Share the service with the whole organization, so every member's chats can use it. Only with as_service, and only for a caller with org.services.share.
+	ShareWithOrg *bool  `json:"share_with_org,omitempty"`
+	UserId       string `json:"user_id"`
 }
 
 // LaunchPreparationResponse defines model for LaunchPreparationResponse.
@@ -3964,7 +3979,7 @@ type PermissionRefused struct {
 
 // PermissionsResponse The organization permissions the caller holds that this Forge accepts now.
 type PermissionsResponse struct {
-	// Permissions Today only org.effects.manage, held by an organization admin. Ignore a name you don't know.
+	// Permissions The organization permissions the caller holds: org.effects.manage, org.dependencies.manage, org.integrations.manage and org.services.share, each held by an organization admin. Ignore a name you don't know.
 	Permissions []string `json:"permissions"`
 }
 
@@ -4930,6 +4945,30 @@ type GetBlueprintByIdParams struct {
 // LaunchGuildFromBlueprintParams defines parameters for LaunchGuildFromBlueprint.
 type LaunchGuildFromBlueprintParams struct {
 	Sqldb *string `form:"sqldb,omitempty" json:"sqldb,omitempty"`
+}
+
+// LaunchGuildFromBlueprint403JSONResponseBody1 defines parameters for LaunchGuildFromBlueprint.
+type LaunchGuildFromBlueprint403JSONResponseBody1 map[string]interface{}
+
+// LaunchGuildFromBlueprint403JSONResponseBody defines parameters for LaunchGuildFromBlueprint.
+type LaunchGuildFromBlueprint403JSONResponseBody struct {
+	union json.RawMessage
+}
+
+// PreflightGuildFromBlueprint403JSONResponseBody1 defines parameters for PreflightGuildFromBlueprint.
+type PreflightGuildFromBlueprint403JSONResponseBody1 map[string]interface{}
+
+// PreflightGuildFromBlueprint403JSONResponseBody defines parameters for PreflightGuildFromBlueprint.
+type PreflightGuildFromBlueprint403JSONResponseBody struct {
+	union json.RawMessage
+}
+
+// CreateLaunchPreparation403JSONResponseBody1 defines parameters for CreateLaunchPreparation.
+type CreateLaunchPreparation403JSONResponseBody1 map[string]interface{}
+
+// CreateLaunchPreparation403JSONResponseBody defines parameters for CreateLaunchPreparation.
+type CreateLaunchPreparation403JSONResponseBody struct {
+	union json.RawMessage
 }
 
 // CreateLaunchPreparation503JSONResponseBody1 defines parameters for CreateLaunchPreparation.
@@ -6418,6 +6457,192 @@ func (t DeleteGuild409JSONResponseBody) MarshalJSON() ([]byte, error) {
 }
 
 func (t *DeleteGuild409JSONResponseBody) UnmarshalJSON(b []byte) error {
+	err := t.union.UnmarshalJSON(b)
+	return err
+}
+
+// AsPermissionRefused returns the union data inside the LaunchGuildFromBlueprint403JSONResponseBody as a PermissionRefused
+func (t LaunchGuildFromBlueprint403JSONResponseBody) AsPermissionRefused() (PermissionRefused, error) {
+	var body PermissionRefused
+	err := json.Unmarshal(t.union, &body)
+	return body, err
+}
+
+// FromPermissionRefused overwrites any union data inside the LaunchGuildFromBlueprint403JSONResponseBody as the provided PermissionRefused
+func (t *LaunchGuildFromBlueprint403JSONResponseBody) FromPermissionRefused(v PermissionRefused) error {
+	b, err := json.Marshal(v)
+	t.union = b
+	return err
+}
+
+// MergePermissionRefused performs a merge with any union data inside the LaunchGuildFromBlueprint403JSONResponseBody, using the provided PermissionRefused
+func (t *LaunchGuildFromBlueprint403JSONResponseBody) MergePermissionRefused(v PermissionRefused) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
+// AsLaunchGuildFromBlueprint403JSONResponseBody1 returns the union data inside the LaunchGuildFromBlueprint403JSONResponseBody as a LaunchGuildFromBlueprint403JSONResponseBody1
+func (t LaunchGuildFromBlueprint403JSONResponseBody) AsLaunchGuildFromBlueprint403JSONResponseBody1() (LaunchGuildFromBlueprint403JSONResponseBody1, error) {
+	var body LaunchGuildFromBlueprint403JSONResponseBody1
+	err := json.Unmarshal(t.union, &body)
+	return body, err
+}
+
+// FromLaunchGuildFromBlueprint403JSONResponseBody1 overwrites any union data inside the LaunchGuildFromBlueprint403JSONResponseBody as the provided LaunchGuildFromBlueprint403JSONResponseBody1
+func (t *LaunchGuildFromBlueprint403JSONResponseBody) FromLaunchGuildFromBlueprint403JSONResponseBody1(v LaunchGuildFromBlueprint403JSONResponseBody1) error {
+	b, err := json.Marshal(v)
+	t.union = b
+	return err
+}
+
+// MergeLaunchGuildFromBlueprint403JSONResponseBody1 performs a merge with any union data inside the LaunchGuildFromBlueprint403JSONResponseBody, using the provided LaunchGuildFromBlueprint403JSONResponseBody1
+func (t *LaunchGuildFromBlueprint403JSONResponseBody) MergeLaunchGuildFromBlueprint403JSONResponseBody1(v LaunchGuildFromBlueprint403JSONResponseBody1) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
+func (t LaunchGuildFromBlueprint403JSONResponseBody) MarshalJSON() ([]byte, error) {
+	b, err := t.union.MarshalJSON()
+	return b, err
+}
+
+func (t *LaunchGuildFromBlueprint403JSONResponseBody) UnmarshalJSON(b []byte) error {
+	err := t.union.UnmarshalJSON(b)
+	return err
+}
+
+// AsPermissionRefused returns the union data inside the PreflightGuildFromBlueprint403JSONResponseBody as a PermissionRefused
+func (t PreflightGuildFromBlueprint403JSONResponseBody) AsPermissionRefused() (PermissionRefused, error) {
+	var body PermissionRefused
+	err := json.Unmarshal(t.union, &body)
+	return body, err
+}
+
+// FromPermissionRefused overwrites any union data inside the PreflightGuildFromBlueprint403JSONResponseBody as the provided PermissionRefused
+func (t *PreflightGuildFromBlueprint403JSONResponseBody) FromPermissionRefused(v PermissionRefused) error {
+	b, err := json.Marshal(v)
+	t.union = b
+	return err
+}
+
+// MergePermissionRefused performs a merge with any union data inside the PreflightGuildFromBlueprint403JSONResponseBody, using the provided PermissionRefused
+func (t *PreflightGuildFromBlueprint403JSONResponseBody) MergePermissionRefused(v PermissionRefused) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
+// AsPreflightGuildFromBlueprint403JSONResponseBody1 returns the union data inside the PreflightGuildFromBlueprint403JSONResponseBody as a PreflightGuildFromBlueprint403JSONResponseBody1
+func (t PreflightGuildFromBlueprint403JSONResponseBody) AsPreflightGuildFromBlueprint403JSONResponseBody1() (PreflightGuildFromBlueprint403JSONResponseBody1, error) {
+	var body PreflightGuildFromBlueprint403JSONResponseBody1
+	err := json.Unmarshal(t.union, &body)
+	return body, err
+}
+
+// FromPreflightGuildFromBlueprint403JSONResponseBody1 overwrites any union data inside the PreflightGuildFromBlueprint403JSONResponseBody as the provided PreflightGuildFromBlueprint403JSONResponseBody1
+func (t *PreflightGuildFromBlueprint403JSONResponseBody) FromPreflightGuildFromBlueprint403JSONResponseBody1(v PreflightGuildFromBlueprint403JSONResponseBody1) error {
+	b, err := json.Marshal(v)
+	t.union = b
+	return err
+}
+
+// MergePreflightGuildFromBlueprint403JSONResponseBody1 performs a merge with any union data inside the PreflightGuildFromBlueprint403JSONResponseBody, using the provided PreflightGuildFromBlueprint403JSONResponseBody1
+func (t *PreflightGuildFromBlueprint403JSONResponseBody) MergePreflightGuildFromBlueprint403JSONResponseBody1(v PreflightGuildFromBlueprint403JSONResponseBody1) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
+func (t PreflightGuildFromBlueprint403JSONResponseBody) MarshalJSON() ([]byte, error) {
+	b, err := t.union.MarshalJSON()
+	return b, err
+}
+
+func (t *PreflightGuildFromBlueprint403JSONResponseBody) UnmarshalJSON(b []byte) error {
+	err := t.union.UnmarshalJSON(b)
+	return err
+}
+
+// AsPermissionRefused returns the union data inside the CreateLaunchPreparation403JSONResponseBody as a PermissionRefused
+func (t CreateLaunchPreparation403JSONResponseBody) AsPermissionRefused() (PermissionRefused, error) {
+	var body PermissionRefused
+	err := json.Unmarshal(t.union, &body)
+	return body, err
+}
+
+// FromPermissionRefused overwrites any union data inside the CreateLaunchPreparation403JSONResponseBody as the provided PermissionRefused
+func (t *CreateLaunchPreparation403JSONResponseBody) FromPermissionRefused(v PermissionRefused) error {
+	b, err := json.Marshal(v)
+	t.union = b
+	return err
+}
+
+// MergePermissionRefused performs a merge with any union data inside the CreateLaunchPreparation403JSONResponseBody, using the provided PermissionRefused
+func (t *CreateLaunchPreparation403JSONResponseBody) MergePermissionRefused(v PermissionRefused) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
+// AsCreateLaunchPreparation403JSONResponseBody1 returns the union data inside the CreateLaunchPreparation403JSONResponseBody as a CreateLaunchPreparation403JSONResponseBody1
+func (t CreateLaunchPreparation403JSONResponseBody) AsCreateLaunchPreparation403JSONResponseBody1() (CreateLaunchPreparation403JSONResponseBody1, error) {
+	var body CreateLaunchPreparation403JSONResponseBody1
+	err := json.Unmarshal(t.union, &body)
+	return body, err
+}
+
+// FromCreateLaunchPreparation403JSONResponseBody1 overwrites any union data inside the CreateLaunchPreparation403JSONResponseBody as the provided CreateLaunchPreparation403JSONResponseBody1
+func (t *CreateLaunchPreparation403JSONResponseBody) FromCreateLaunchPreparation403JSONResponseBody1(v CreateLaunchPreparation403JSONResponseBody1) error {
+	b, err := json.Marshal(v)
+	t.union = b
+	return err
+}
+
+// MergeCreateLaunchPreparation403JSONResponseBody1 performs a merge with any union data inside the CreateLaunchPreparation403JSONResponseBody, using the provided CreateLaunchPreparation403JSONResponseBody1
+func (t *CreateLaunchPreparation403JSONResponseBody) MergeCreateLaunchPreparation403JSONResponseBody1(v CreateLaunchPreparation403JSONResponseBody1) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
+func (t CreateLaunchPreparation403JSONResponseBody) MarshalJSON() ([]byte, error) {
+	b, err := t.union.MarshalJSON()
+	return b, err
+}
+
+func (t *CreateLaunchPreparation403JSONResponseBody) UnmarshalJSON(b []byte) error {
 	err := t.union.UnmarshalJSON(b)
 	return err
 }

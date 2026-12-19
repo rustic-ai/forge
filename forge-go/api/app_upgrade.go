@@ -507,9 +507,9 @@ func (s *Server) planGuildUpgrade(r *http.Request, model *store.GuildModel, user
 	if owner, ok := model.Properties[guild.DependencyDefaultsOfProperty].(string); ok {
 		guild.SetDependencyDefaultsOf(spec, owner)
 	}
-	// A service stays a service, and keeps when it started: other chats
-	// find it by them.
-	for _, key := range []string{serviceProperty, serviceStartedAtProperty} {
+	// A service stays a service, stays shared with the organization if it
+	// was, and keeps when it started: other chats find it by them.
+	for _, key := range []string{serviceProperty, serviceSharedProperty, serviceStartedAtProperty} {
 		if value, ok := model.Properties[key]; ok {
 			spec.Properties[key] = value
 		}

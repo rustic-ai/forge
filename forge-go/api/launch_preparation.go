@@ -255,6 +255,9 @@ func (s *Server) handleCreateLaunchPreparation() http.HandlerFunc {
 			ReplyError(w, http.StatusUnprocessableEntity, "guild_id, guild_name, user_id, org_id, preflight_id and fingerprint are required")
 			return
 		}
+		if !s.checkShareWithOrg(w, r, req) {
+			return
+		}
 		blueprint, err := s.store.GetBlueprint(blueprintID)
 		if err != nil {
 			if err == store.ErrNotFound {
@@ -277,7 +280,7 @@ func (s *Server) handleCreateLaunchPreparation() http.HandlerFunc {
 			ReplyError(w, http.StatusUnprocessableEntity, err.Error())
 			return
 		}
-		current, err := s.evaluateRequirements(launch.Spec, launch.DependencyProfiles, req.OrgID, effectContext{ownerID: req.UserID}.withBindings(launch.Bindings))
+		current, err := s.evaluateRequirements(launch.Spec, launch.DependencyProfiles, req.OrgID, effectContext{ownerID: req.UserID, service: req.AsService}.withBindings(launch.Bindings))
 		if err != nil {
 			replyRequirementsError(w, err)
 			return

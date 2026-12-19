@@ -67,6 +67,11 @@ const (
 	// disconnects an organization sign-in (oauth-providers.md §5, "Who may do
 	// it"). A per-person sign-in needs no permission.
 	PermissionOrgIntegrationsManage Permission = "org.integrations.manage"
+	// PermissionOrgServicesShare shares a service with the whole organization
+	// (share_with_org on a launch), and installs apps, so the person who
+	// installs a service app can set up the organization's service
+	// (service-at-install.md, "Who may share").
+	PermissionOrgServicesShare Permission = "org.services.share"
 )
 
 // Role is who the caller is to a guild or the organization
@@ -108,6 +113,7 @@ var rolePermissions = map[Role][]Permission{
 		PermissionOrgEffectsManage,
 		PermissionOrgDependenciesManage,
 		PermissionOrgIntegrationsManage,
+		PermissionOrgServicesShare,
 	},
 }
 

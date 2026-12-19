@@ -231,7 +231,7 @@ func (env *upgradeTestEnv) install(t *testing.T, pkg *app.Package) string {
 	// upgrade does once its access is approved.
 	rr := env.upload(t, "/catalog/apps", pkg, approvedInstallFields)
 	require.Equal(t, http.StatusCreated, rr.Code, rr.Body.String())
-	return decodeJSON[map[string]string](t, rr)["blueprint_id"]
+	return decodeJSON[AppInstallResult](t, rr).BlueprintID
 }
 
 // launch launches a guild from a blueprint the way the launch handler does,
@@ -990,8 +990,8 @@ func TestGuildUpgradeKeepsWhoseDefaultsTheChatReads(t *testing.T) {
 	require.Equal(t, "", after.Properties[guild.DependencyDefaultsOfProperty])
 }
 
-// An updated service stays a service, with when it started: other chats find
-// it by them.
+// An updated service stays a service, shared with the organization if it
+// was, with when it started: other chats find it by them.
 func TestGuildUpgradeKeepsAServiceAService(t *testing.T) {
 	env := newUpgradeTestEnv(t)
 	shortUpgradeTimings(env)
@@ -1002,6 +1002,7 @@ func TestGuildUpgradeKeepsAServiceAService(t *testing.T) {
 	stored, err := env.db.GetGuild(model.ID)
 	require.NoError(t, err)
 	stored.Properties[serviceProperty] = true
+	stored.Properties[serviceSharedProperty] = true
 	stored.Properties[serviceStartedAtProperty] = "2026-12-16T01:00:00Z"
 	require.NoError(t, env.db.UpdateGuild(stored))
 	env.install(t, buildUpgradeTestApp(t, "0.2.0", []string{"Assistant"}, "helper-2", ""))
@@ -1013,5 +1014,6 @@ func TestGuildUpgradeKeepsAServiceAService(t *testing.T) {
 	after, err := env.db.GetGuild(model.ID)
 	require.NoError(t, err)
 	require.Equal(t, true, after.Properties[serviceProperty])
+	require.Equal(t, true, after.Properties[serviceSharedProperty], "a shared service stays shared")
 	require.Equal(t, "2026-12-16T01:00:00Z", after.Properties[serviceStartedAtProperty])
 }

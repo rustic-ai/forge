@@ -148,7 +148,7 @@ func TestAppPinSurvivesUnsignedInstallAndUninstall(t *testing.T) {
 func TestAppInstallForAnotherOrganization(t *testing.T) {
 	env := newAppTestEnv(t, emptyHostRegistry)
 	pkg := buildTestApp(t, testAppOptions{})
-	first := decodeJSON[map[string]string](t, env.upload(t, "/catalog/apps", pkg, installFields))
+	first := decodeJSON[AppInstallResult](t, env.upload(t, "/catalog/apps", pkg, installFields))
 	org2 := map[string]string{"user_id": "user-2", "organization_id": "org-2"}
 
 	inspect := decodeJSON[AppInspectResponse](t, env.upload(t, "/catalog/apps/inspect", pkg, org2))
@@ -159,17 +159,17 @@ func TestAppInstallForAnotherOrganization(t *testing.T) {
 	if rr.Code != http.StatusCreated {
 		t.Fatalf("org-2 install: %d %s", rr.Code, rr.Body.String())
 	}
-	second := decodeJSON[map[string]string](t, rr)
-	if second["blueprint_id"] == "" || second["blueprint_id"] == first["blueprint_id"] {
+	second := decodeJSON[AppInstallResult](t, rr)
+	if second.BlueprintID == "" || second.BlueprintID == first.BlueprintID {
 		t.Fatalf("org-2 blueprint = %v (org-1 %v)", second, first)
 	}
 	// org-1 sees its own blueprint, org-2 its own; a conflict reply never
 	// hands out another organization's blueprint.
-	if rr := env.upload(t, "/catalog/apps", pkg, org2); rr.Code != http.StatusConflict || !strings.Contains(rr.Body.String(), second["blueprint_id"]) {
+	if rr := env.upload(t, "/catalog/apps", pkg, org2); rr.Code != http.StatusConflict || !strings.Contains(rr.Body.String(), second.BlueprintID) {
 		t.Fatalf("org-2 again: %d %s", rr.Code, rr.Body.String())
 	}
 	list := decodeJSON[[]AppInstallResponse](t, env.do(http.MethodGet, "/catalog/apps?organization_id=org-2"))
-	if len(list) != 1 || list[0].BlueprintID != second["blueprint_id"] {
+	if len(list) != 1 || list[0].BlueprintID != second.BlueprintID {
 		t.Fatalf("org-2 list = %+v", list)
 	}
 	if list := decodeJSON[[]AppInstallResponse](t, env.do(http.MethodGet, "/catalog/apps?organization_id=org-3")); len(list) != 0 {
@@ -190,7 +190,7 @@ func TestAppInstallForAnotherOrganization(t *testing.T) {
 		t.Fatalf("files removed while org-2 still has the app: %v", err)
 	}
 	install, err := env.db.GetAppInstall("com.example.echo", "1.0.0")
-	if err != nil || install.OrgID != "org-2" || install.BlueprintID != second["blueprint_id"] {
+	if err != nil || install.OrgID != "org-2" || install.BlueprintID != second.BlueprintID {
 		t.Fatalf("install after hand-over = %+v, %v", install, err)
 	}
 	if rr := env.do(http.MethodDelete, "/catalog/apps/com.example.echo/1.0.0?organization_id=org-2"); rr.Code != http.StatusNoContent {
@@ -222,12 +222,12 @@ func TestAppInstallRecoversFromInterruptedInstall(t *testing.T) {
 
 func TestAppExportRefusesDamagedInstall(t *testing.T) {
 	env := newAppTestEnv(t, emptyHostRegistry)
-	resp := decodeJSON[map[string]string](t, env.upload(t, "/catalog/apps", buildTestApp(t, testAppOptions{}), installFields))
+	resp := decodeJSON[AppInstallResult](t, env.upload(t, "/catalog/apps", buildTestApp(t, testAppOptions{}), installFields))
 	icon := filepath.Join(env.appsDir, "com.example.echo", "1.0.0", "assets", "icon.svg")
 	if err := os.WriteFile(icon, []byte("changed"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	rr := env.do(http.MethodGet, "/catalog/blueprints/"+resp["blueprint_id"]+"/export")
+	rr := env.do(http.MethodGet, "/catalog/blueprints/"+resp.BlueprintID+"/export")
 	if rr.Code != http.StatusUnprocessableEntity || !strings.Contains(rr.Body.String(), "reinstall") {
 		t.Fatalf("export: %d %s", rr.Code, rr.Body.String())
 	}

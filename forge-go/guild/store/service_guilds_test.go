@@ -42,6 +42,47 @@ func TestListServiceGuildsListsOnlyServicesInEveryOrganization(t *testing.T) {
 	}
 }
 
+// ListSharedServiceGuilds filters in SQL, by organization and app, on SQLite and on Postgres
+// (with FORGE_TEST_POSTGRES_DSN): only services marked shared.
+func TestListSharedServiceGuildsListsAnOrganizationsSharedServicesOfAnApp(t *testing.T) {
+	for name, db := range leaderStores(t) {
+		t.Run(name, func(t *testing.T) {
+			prefix := fmt.Sprintf("shared-%s-%d-", name, time.Now().UnixNano())
+			org := prefix + "org"
+			add := func(id, orgID, appID string, properties store.JSONB) {
+				properties["forge_app"] = map[string]interface{}{"id": appID, "version": "1.0.0"}
+				require.NoError(t, db.CreateGuild(&store.GuildModel{ID: prefix + id, Name: id, OrganizationID: orgID, CreatedBy: "ana",
+					Status: store.GuildStatusRunning, Properties: properties}))
+			}
+			add("b", org, "ai.example.scholar", store.JSONB{store.ServiceProperty: true, store.ServiceSharedProperty: true})
+			add("a", org, "ai.example.scholar", store.JSONB{store.ServiceProperty: true, store.ServiceSharedProperty: true})
+			add("not-shared", org, "ai.example.scholar", store.JSONB{store.ServiceProperty: true})
+			add("unshared", org, "ai.example.scholar", store.JSONB{store.ServiceProperty: true, store.ServiceSharedProperty: false})
+			add("chat", org, "ai.example.scholar", store.JSONB{store.ServiceSharedProperty: true})
+			add("other-app", org, "ai.example.todo", store.JSONB{store.ServiceProperty: true, store.ServiceSharedProperty: true})
+			add("other-org", prefix+"elsewhere", "ai.example.scholar", store.JSONB{store.ServiceProperty: true, store.ServiceSharedProperty: true})
+
+			shared, err := db.ListSharedServiceGuilds(org, "ai.example.scholar")
+			require.NoError(t, err)
+			require.Len(t, shared, 2)
+			require.Equal(t, prefix+"a", shared[0].ID)
+			require.Equal(t, prefix+"b", shared[1].ID)
+			none, err := db.ListSharedServiceGuilds(org, "ai.example.missing")
+			require.NoError(t, err)
+			require.Empty(t, none)
+		})
+	}
+}
+
+func TestForgeOnlyServicePropertiesAreFoundAndStripped(t *testing.T) {
+	require.Equal(t, "", store.ForgeOnlyServiceProperty(map[string]interface{}{"other": true}))
+	require.Equal(t, store.ServiceProperty, store.ForgeOnlyServiceProperty(map[string]interface{}{store.ServiceProperty: false}))
+	require.Equal(t, store.ServiceSharedProperty, store.ForgeOnlyServiceProperty(map[string]interface{}{store.ServiceSharedProperty: true}))
+	properties := map[string]interface{}{store.ServiceProperty: true, store.ServiceSharedProperty: true, "other": 1}
+	store.StripForgeOnlyServiceProperties(properties)
+	require.Equal(t, map[string]interface{}{"other": 1}, properties)
+}
+
 // The bindings table: written only through its own methods, read by bound
 // guild, on SQLite and on Postgres (with FORGE_TEST_POSTGRES_DSN).
 func TestGuildBindingsAreFoundByTheBoundGuild(t *testing.T) {

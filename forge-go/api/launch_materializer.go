@@ -139,6 +139,10 @@ func materializeBlueprintLaunchWith(
 	}
 	guildSpec = *rendered
 	guildSpec.Configuration = configuration
+	// Only Forge marks a service, and a shared one: a blueprint's own
+	// properties never do (service-at-install.md, "Only Forge writes the
+	// service properties").
+	store.StripForgeOnlyServiceProperties(guildSpec.Properties)
 	// Tell core the spec is rendered: rendering it again would replace a
 	// {{name}} a user typed into a free-text field.
 	if len(configuration) > 0 {
@@ -155,6 +159,13 @@ func materializeBlueprintLaunchWith(
 			guildSpec.Properties = map[string]interface{}{}
 		}
 		guildSpec.Properties[serviceProperty] = true
+		if req.ShareWithOrg {
+			// Part of the rendered spec, so the preflight's fingerprint
+			// covers it.
+			guildSpec.Properties[serviceSharedProperty] = true
+		}
+	} else if req.ShareWithOrg {
+		return nil, fmt.Errorf("%s", shareWithOrgNeedsServiceDetail)
 	}
 	if req.GuildID != nil {
 		guildSpec.ID = *req.GuildID
