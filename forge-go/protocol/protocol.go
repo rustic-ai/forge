@@ -33,10 +33,16 @@ type SpawnRequest struct {
 	// providers PersonalSignIns lists (profile-schema.md, "Per-person
 	// sign-ins"): the guild's owner. Forge sets both when it accepts the
 	// spawn; a caller's values are replaced.
-	SignInUser      string            `json:"sign_in_user,omitempty"`
-	PersonalSignIns []string          `json:"personal_sign_ins,omitempty"`
-	ResponseMode    string            `json:"response_mode,omitempty"`
-	TraceContext    map[string]string `json:"trace_context,omitempty"`
+	SignInUser      string   `json:"sign_in_user,omitempty"`
+	PersonalSignIns []string `json:"personal_sign_ins,omitempty"`
+	// OAuthProviders are the providers the launch's OAuth needs name, as
+	// Forge resolved them for the guild's organization when it accepted the
+	// spawn (oauth-providers.md §4, "Agent nodes get the provider in the spawn
+	// request"). A node reads them, never its own provider file or Forge's
+	// provider table. A caller's values are replaced.
+	OAuthProviders []SpawnOAuthProvider `json:"oauth_providers,omitempty"`
+	ResponseMode   string               `json:"response_mode,omitempty"`
+	TraceContext   map[string]string    `json:"trace_context,omitempty"`
 	// LaunchID identifies this launch of the agent in every launch event, status and heartbeat
 	// it produces (rusticai-core's launch protocol). The intake mints one when it is empty.
 	LaunchID string `json:"launch_id,omitempty"`
@@ -46,6 +52,20 @@ type SpawnRequest struct {
 	// every re-placement, kept by a resend. Nodes dedupe spawns by (LaunchID, Generation), and a
 	// status of a higher generation always wins (agent-state-authority.md).
 	Generation int64 `json:"generation,omitempty"`
+}
+
+// SpawnOAuthProvider is what a node needs to know of an OAuth provider a
+// launch signs in with: whose sign-in it is, where its tokens refresh, and the
+// provider revision a token must carry to be used.
+type SpawnOAuthProvider struct {
+	ID string `json:"id"`
+	// SignIn is "organization" or "person".
+	SignIn string `json:"sign_in"`
+	// DisplayName names the provider in a refusal.
+	DisplayName string `json:"display_name,omitempty"`
+	// Revision is the provider revision a token must carry. A provider
+	// Forge couldn't resolve carries -1, which no token has.
+	Revision int64 `json:"revision,omitempty"`
 }
 
 const (

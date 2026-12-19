@@ -62,6 +62,11 @@ const (
 	// needs resolve to: its key and type defaults, for every app or one
 	// (dependency-defaults.md, "Who writes defaults").
 	PermissionOrgDependenciesManage Permission = "org.dependencies.manage"
+	// PermissionOrgIntegrationsManage adds (including the URL check), edits
+	// and removes the organization's OAuth providers, and connects and
+	// disconnects an organization sign-in (oauth-providers.md §5, "Who may do
+	// it"). A per-person sign-in needs no permission.
+	PermissionOrgIntegrationsManage Permission = "org.integrations.manage"
 )
 
 // Role is who the caller is to a guild or the organization
@@ -102,6 +107,7 @@ var rolePermissions = map[Role][]Permission{
 	RoleOrgAdmin: {
 		PermissionOrgEffectsManage,
 		PermissionOrgDependenciesManage,
+		PermissionOrgIntegrationsManage,
 	},
 }
 

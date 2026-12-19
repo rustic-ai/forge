@@ -437,8 +437,8 @@ func (c profileSaveCheck) label(impl *dependencies.Implementation, own *protocol
 			need.Label = oauthLabels[need.Provider]
 		case implementationOAuthLabel(impl, need.Provider) != "":
 			need.Label = implementationOAuthLabel(impl, need.Provider)
-		case c.s.oauthManager != nil && c.s.oauthManager.ProviderDisplayName(need.Provider) != "":
-			need.Label = c.s.oauthManager.ProviderDisplayName(need.Provider)
+		case c.s.oauthManager != nil && c.s.oauthManager.ProviderDisplayName(c.orgID, need.Provider) != "":
+			need.Label = c.s.oauthManager.ProviderDisplayName(c.orgID, need.Provider)
 		default:
 			need.Label = need.Provider
 		}

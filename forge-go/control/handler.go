@@ -509,7 +509,7 @@ func (h *ControlQueueHandler) handleSpawn(ctx context.Context, req *protocol.Spa
 	}
 
 	launchSpec := withNodeManagerAddress(req.AgentSpec, req.GuildID, h.managerAPIAddress)
-	launch, err := envvars.BuildAgentLaunch(ctx, req.LaunchID, guildSpec, &launchSpec, req.Requirements, h.secrets, orgID, envvars.SignIns{User: req.SignInUser, Personal: req.PersonalSignIns})
+	launch, err := envvars.BuildAgentLaunch(ctx, req.LaunchID, guildSpec, &launchSpec, req.Requirements, h.secrets, orgID, envvars.SignInsFor(req))
 	launch.Attempt = req.Attempt
 	launch.Generation = req.Generation
 	if err != nil {

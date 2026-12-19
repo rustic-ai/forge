@@ -46,6 +46,13 @@ const (
 	// and its stop and delete are refused while they would leave one without it
 	// (guild-dependencies.md).
 	GuildDependenciesV1Capability = "guild_dependencies_v1"
+	// OAuthProvidersV1Capability: organization admins add OAuth providers by
+	// their URL (the /oauth/organizations/{org_id}/providers routes and
+	// .../providers/discover), ProviderStatus carries requiresClientSecret
+	// and a launch's OAuth action requires_client_secret, and
+	// org.integrations.manage guards providers and organization sign-ins
+	// (oauth-providers.md).
+	OAuthProvidersV1Capability = "oauth-providers-v1"
 )
 
 var rusticV1Capabilities = []string{
@@ -59,6 +66,7 @@ var rusticV1Capabilities = []string{
 	DependencyDefaultsV1Capability,
 	ServiceRestartsV1Capability,
 	GuildDependenciesV1Capability,
+	OAuthProvidersV1Capability,
 }
 
 type RusticCapabilitiesResponse struct {

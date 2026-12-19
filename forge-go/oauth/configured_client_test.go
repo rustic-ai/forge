@@ -27,7 +27,7 @@ func configuredClientManager(t *testing.T) *Manager {
 
 func TestConfiguredClient_NeedsNoCallerCredentials(t *testing.T) {
 	m := configuredClientManager(t)
-	if m.RequiresClientCredentials("native") {
+	if m.RequiresClientCredentials("", "native") {
 		t.Error("RequiresClientCredentials = true, want false for a configured client_id")
 	}
 	providers, err := m.ListProviders("org1", "", "https://forge.example.com")
@@ -38,11 +38,11 @@ func TestConfiguredClient_NeedsNoCallerCredentials(t *testing.T) {
 		t.Errorf("listed providers = %+v, want native without requiresClientCredentials", providers)
 	}
 
-	if err := m.CheckClientCredentials("native", "", ""); err != nil {
+	if err := m.CheckClientCredentials("", "native", "", ""); err != nil {
 		t.Errorf("no credentials sent: unexpected error %v", err)
 	}
 	for _, sent := range [][2]string{{"cid", ""}, {"", "csecret"}, {"cid", "csecret"}} {
-		err := m.CheckClientCredentials("native", sent[0], sent[1])
+		err := m.CheckClientCredentials("", "native", sent[0], sent[1])
 		if err == nil || !strings.Contains(err.Error(), "client is configured") {
 			t.Errorf("credentials %q sent: error = %v, want one saying the client is configured", sent, err)
 		}

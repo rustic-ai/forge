@@ -29,7 +29,6 @@ import (
 	"github.com/rustic-ai/forge/forge-go/logstore"
 	"github.com/rustic-ai/forge/forge-go/messaging"
 	"github.com/rustic-ai/forge/forge-go/nodestate"
-	"github.com/rustic-ai/forge/forge-go/oauth"
 	"github.com/rustic-ai/forge/forge-go/protocol"
 	"github.com/rustic-ai/forge/forge-go/registry"
 	"github.com/rustic-ai/forge/forge-go/scheduler"
@@ -65,12 +64,10 @@ func StartServer(ctx context.Context, cfg *ServerConfig) error {
 		return fmt.Errorf("load agent credential declarations: %w", err)
 	}
 	defer registry.FollowOverrides(credentialRegistry)()
-	// The OAuth provider file says whose sign-in a spawn uses
-	// (profile-schema.md, "Per-person sign-ins").
-	oauthProviders, err := oauth.LoadProvidersConfig(forgepath.OAuthProvidersConfigPath())
-	if err != nil {
-		return fmt.Errorf("load OAuth providers: %w", err)
-	}
+	// The API server resolves a spawn's OAuth providers for the guild's
+	// organization, once its secure stores are up (oauth-providers.md §4,
+	// "Agent nodes get the provider in the spawn request").
+	var signInProviders atomic.Pointer[api.Server]
 	if unsafeProviders {
 		l.Warn("UNSAFE SECRET PROVIDERS ENABLED; runtime credentials may be read outside the OS keychain", "providers", strings.Join(providerNames, ","))
 	}
@@ -456,7 +453,15 @@ func StartServer(ctx context.Context, cfg *ServerConfig) error {
 			_ = responder.SendError(ctx, req.RequestID, fmt.Sprintf("failed to resolve agent credential requirements: %v", err))
 			return nil
 		}
-		kept, signInUser, personal, signInRefusal := api.SpawnSignIns(gm, resolvedRequirements, oauthProviders)
+		providerSource := signInProviders.Load()
+		if providerSource == nil {
+			return fmt.Errorf("the OAuth providers aren't loaded yet")
+		}
+		spawnProviders, signInRefusal := providerSource.SpawnOAuthProviders(gm, resolvedRequirements)
+		kept, signInUser, personal := resolvedRequirements, "", []string(nil)
+		if signInRefusal == "" {
+			kept, signInUser, personal, signInRefusal = api.SpawnSignIns(gm, resolvedRequirements, spawnProviders)
+		}
 		if signInRefusal != "" {
 			slog.Default().Info("Refusing a spawn whose sign-in it can't use", "guild", req.GuildID, "agent", agentID, "detail", signInRefusal)
 			event := launchevents.FailedWith(req.GuildID, agentID, req.LaunchID, launchevents.ReasonCredentialMissing, "", signInRefusal)
@@ -468,6 +473,7 @@ func StartServer(ctx context.Context, cfg *ServerConfig) error {
 		}
 		req.Requirements = kept
 		req.SignInUser, req.PersonalSignIns = signInUser, personal
+		req.OAuthProviders = spawnProviders
 
 		req.ResponseMode = protocol.SpawnResponseModeNone
 		payloadBytes, err := json.Marshal(req)
@@ -571,6 +577,7 @@ func StartServer(ctx context.Context, cfg *ServerConfig) error {
 		return fmt.Errorf("initialize secure stores: %w", err)
 	}
 	defer httpServer.ClearSecureCaches()
+	signInProviders.Store(httpServer)
 	serviceErr := make(chan error, 2)
 	wg.Add(1)
 	go func() {

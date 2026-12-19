@@ -34,7 +34,14 @@ type resolvedProvider struct {
 	scopesSupported      []string
 	authMethods          []string // token_endpoint_auth_methods_supported
 	supportsS256         bool
-	fetchedAt            time.Time
+	// kind is which document answered: set by discovery from a stored
+	// provider's URL (resolveURL), empty for a resource_url provider.
+	kind DiscoveryKind
+	// issuer is the authorization server's issuer identifier.
+	issuer    string
+	fetchedAt time.Time
+	// usedAt is when the cache last answered with it (discoverer.put).
+	usedAt time.Time
 }
 
 // supportsPublicClient reports whether the authorization server allows the
@@ -88,22 +95,61 @@ func (d *discoverer) resolve(ctx context.Context, resourceURL string) (*resolved
 		return nil, fmt.Errorf("resolve: empty resource URL")
 	}
 
-	d.mu.Lock()
-	if r, ok := d.cache[resourceURL]; ok && time.Since(r.fetchedAt) < discoveryTTL {
-		d.mu.Unlock()
+	if r, ok := d.get(resourceURL); ok {
 		return r, nil
 	}
-	d.mu.Unlock()
 
 	r, err := d.discover(ctx, resourceURL)
 	if err != nil {
 		return nil, err
 	}
-
-	d.mu.Lock()
-	d.cache[resourceURL] = r
-	d.mu.Unlock()
+	d.put(resourceURL, r)
 	return r, nil
+}
+
+// maxDiscoveryCache caps the entries a discoverer keeps: stored providers'
+// URLs are typed by admins, and checking one caches it.
+const maxDiscoveryCache = 256
+
+// get returns a cached entry younger than discoveryTTL.
+func (d *discoverer) get(key string) (*resolvedProvider, bool) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	r, ok := d.cache[key]
+	if !ok {
+		return nil, false
+	}
+	if time.Since(r.fetchedAt) >= discoveryTTL {
+		delete(d.cache, key)
+		return nil, false
+	}
+	r.usedAt = time.Now()
+	return r, true
+}
+
+// put caches an entry, first dropping expired ones and, at the cap, the
+// least recently used.
+func (d *discoverer) put(key string, r *resolvedProvider) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	r.usedAt = time.Now()
+	if _, ok := d.cache[key]; !ok && len(d.cache) >= maxDiscoveryCache {
+		for k, cached := range d.cache {
+			if time.Since(cached.fetchedAt) >= discoveryTTL {
+				delete(d.cache, k)
+			}
+		}
+		for len(d.cache) >= maxDiscoveryCache {
+			oldest := ""
+			for k, cached := range d.cache {
+				if oldest == "" || cached.usedAt.Before(d.cache[oldest].usedAt) {
+					oldest = k
+				}
+			}
+			delete(d.cache, oldest)
+		}
+	}
+	d.cache[key] = r
 }
 
 func (d *discoverer) discover(ctx context.Context, resourceURL string) (*resolvedProvider, error) {

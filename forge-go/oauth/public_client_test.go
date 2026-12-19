@@ -41,7 +41,7 @@ func TestCheckClientCredentials(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			err := m.CheckClientCredentials(tc.provider, tc.clientID, tc.clientSecret)
+			err := m.CheckClientCredentials("", tc.provider, tc.clientID, tc.clientSecret)
 			if tc.wantErr == "" {
 				if err != nil {
 					t.Fatalf("unexpected error: %v", err)

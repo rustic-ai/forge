@@ -26,6 +26,10 @@ type storedEntry struct {
 	// Resource is the RFC 8707 resource indicator, needed to refresh the token
 	// with the same audience. Absent in entries written before it was supported.
 	Resource string `json:"resource,omitempty"`
+	// Revision is the provider revision the token was issued under
+	// (oauth-providers.md §4). Absent, 0, for a host provider's token and in
+	// entries written before revisions.
+	Revision int64 `json:"revision,omitempty"`
 }
 
 func toStoredEntry(e *tokenEntry) *storedEntry {
@@ -41,6 +45,7 @@ func toStoredEntry(e *tokenEntry) *storedEntry {
 		AuthStyle:    int(e.endpoint.AuthStyle),
 		Scopes:       e.scopes,
 		Resource:     e.resource,
+		Revision:     e.revision,
 	}
 }
 
@@ -61,6 +66,7 @@ func fromStoredEntry(s *storedEntry) *tokenEntry {
 		},
 		scopes:   s.Scopes,
 		resource: s.Resource,
+		revision: s.Revision,
 	}
 }
 

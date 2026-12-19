@@ -3,6 +3,7 @@ package keychain
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/rustic-ai/forge/forge-go/forgepath"
@@ -146,5 +147,54 @@ func TestSecretProvider_InExplicitProviderChain(t *testing.T) {
 	}
 	if val != "chain_value" {
 		t.Errorf("expected chain_value, got %s", val)
+	}
+}
+
+// A launch's token must carry the provider revision its spawn request names
+// or a newer one: an older one is deleted. A provider the spawn couldn't
+// resolve has no token, and with no revision only a token without one is
+// used.
+func TestSecretProvider_OAuthToken_NoManager_Revision(t *testing.T) {
+	keyring.MockInit()
+	service := forgepath.KeychainService()
+	p := NewSecretProvider()
+	seed := func(revision int) {
+		raw := fmt.Sprintf(`{"access_token":"tok","revision":%d}`, revision)
+		if err := keyring.Set(service, "oauth:org1|acme", raw); err != nil {
+			t.Fatalf("seed: %v", err)
+		}
+	}
+	at := func(revision int64) context.Context { return oauth.WithTokenRevision(context.Background(), revision) }
+
+	seed(2)
+	for _, want := range []int64{1, 2} {
+		if val, err := p.Resolve(at(want), "oauth:org1|acme"); err != nil || val != "tok" {
+			t.Fatalf("token at 2, spawn at %d: got %q, %v", want, val, err)
+		}
+	}
+	if _, err := p.Resolve(context.Background(), "oauth:org1|acme"); !errors.Is(err, secrets.ErrSecretNotFound) {
+		t.Fatalf("no revision in the context: expected not found, got %v", err)
+	}
+	if _, err := p.Resolve(at(oauth.UnknownProviderRevision), "oauth:org1|acme"); !errors.Is(err, secrets.ErrSecretNotFound) {
+		t.Fatalf("unknown provider: expected not found, got %v", err)
+	}
+	if _, err := keyring.Get(service, "oauth:org1|acme"); err != nil {
+		t.Fatalf("the token is kept: %v", err)
+	}
+	if _, err := p.Resolve(at(3), "oauth:org1|acme"); !errors.Is(err, secrets.ErrSecretNotFound) {
+		t.Fatalf("older token: expected not found, got %v", err)
+	}
+	if _, err := keyring.Get(service, "oauth:org1|acme"); !errors.Is(err, keyring.ErrNotFound) {
+		t.Fatalf("an older token is deleted, got %v", err)
+	}
+
+	// A host provider's token written before revisions existed still works.
+	if err := keyring.Set(service, "oauth:org1|github", `{"access_token":"legacy","token_type":"bearer"}`); err != nil {
+		t.Fatal(err)
+	}
+	for _, ctx := range []context.Context{context.Background(), at(0)} {
+		if val, err := p.Resolve(ctx, "oauth:org1|github"); err != nil || val != "legacy" {
+			t.Fatalf("legacy token: got %q, %v", val, err)
+		}
 	}
 }

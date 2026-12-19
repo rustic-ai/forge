@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -9,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/rustic-ai/forge/forge-go/api/contract"
@@ -51,13 +53,15 @@ type Server struct {
 	msgClient        messaging.Backend
 	infraPublisher   *infraevents.Publisher
 	// launchPublisher sends the platform's typed protocol requests (retry, stop) to guild managers.
-	launchPublisher    *launchevents.Publisher
-	fileStore          *filesystem.LocalFileStore
-	localUI            *localUIState
-	observeService     *observeService
-	oauthManager       *oauth.Manager
-	oauthTokens        *oauth.CachedTokenStore
-	oauthClients       *oauth.CachedClientCredentialsStore
+	launchPublisher *launchevents.Publisher
+	fileStore       *filesystem.LocalFileStore
+	localUI         *localUIState
+	observeService  *observeService
+	oauthManager    *oauth.Manager
+	oauthTokens     *oauth.CachedTokenStore
+	oauthClients    *oauth.CachedClientCredentialsStore
+	// discoverLimits rate-limits provider URL checks per organization.
+	discoverLimits     *orgRateLimiter
 	secretManager      *secrets.Manager
 	credentialRegistry *registry.Registry
 	launchPreflights   *launchPreflightCache
@@ -115,6 +119,7 @@ func NewServer(db store.Store, statusStore supervisor.AgentStatusStore, controlP
 		dataDir:            forgepath.Resolve("data"),
 		maxFileUploadBytes: filesystem.DefaultMaxFileUploadBytes,
 		listenAddr:         listenAddr,
+		discoverLimits:     newOrgRateLimiter(discoverLimitPerMinute, time.Minute),
 	}
 	return s
 }
@@ -162,8 +167,17 @@ func (s *Server) WithSecureStores(provider *secrets.CachedProvider) error {
 	// FORGE_OAUTH_CLIENT_NAME / FORGE_OAUTH_CLIENT_URI override the client_name
 	// and client_uri registered with DCR providers; empty keeps the defaults
 	// (name "Forge", uri omitted).
-	s.oauthManager = oauth.NewManagerWithStores(cfg, store, credStore,
-		oauth.WithDynamicClient(os.Getenv("FORGE_OAUTH_CLIENT_NAME"), os.Getenv("FORGE_OAUTH_CLIENT_URI")))
+	// Stored providers come from Forge's database; their addresses may be
+	// private ones only when FORGE_OAUTH_ALLOW_PRIVATE_ADDRESSES is on
+	// (oauth-providers.md §3, "Addresses").
+	opts := []oauth.ManagerOption{
+		oauth.WithDynamicClient(os.Getenv("FORGE_OAUTH_CLIENT_NAME"), os.Getenv("FORGE_OAUTH_CLIENT_URI")),
+		oauth.WithAllowPrivateAddresses(oauth.AllowPrivateAddressesFromEnv()),
+	}
+	if s.store != nil {
+		opts = append(opts, oauth.WithProviderStore(oauthProviderSource{db: s.store}))
+	}
+	s.oauthManager = oauth.NewManagerWithStores(cfg, store, credStore, opts...)
 	credentialRegistry, err := registry.Load("", s.oauthManager)
 	if err != nil {
 		return fmt.Errorf("load credential declarations from agent registry: %w", err)
@@ -178,9 +192,15 @@ func (s *Server) WithSecureStores(provider *secrets.CachedProvider) error {
 	for orgID, err := range validateCredentialCatalogByOrg(credentialRegistry, profiles) {
 		slog.Warn("an organization's credential labels clash; launches that need both are refused", "org_id", orgID, "error", err)
 	}
+	// A profile whose requirements name an unknown provider or an
+	// undeclared scope no longer stops Forge (oauth-providers.md §4): it is
+	// logged, and the profile's launches are refused at preflight, naming
+	// the provider.
 	for key, profile := range profiles {
-		if err := s.activateProfileOAuth(key, profile.Requirements); err != nil {
-			return err
+		orgID, profileID, _ := strings.Cut(key, "/")
+		if err := s.activateProfileOAuth(orgID, profileID, profile.Requirements); err != nil {
+			slog.Warn("a dependency profile's OAuth requirements name a provider or scope that isn't configured; its launches are refused",
+				"org_id", orgID, "profile", profileID, "error", err)
 		}
 	}
 	// The other versions a profile may be bound to bring their own
@@ -207,18 +227,22 @@ func (s *Server) ResolveAgentCredentialRequirements(agent *protocol.AgentSpec, g
 	return ResolveAgentCredentialRequirements(agent, guildMap, dependencyProfiles, s.credentialRegistry, s.store, orgID)
 }
 
-// activateProfileOAuth lets the OAuth manager request the scopes a
-// profile's requirements name.
-func (s *Server) activateProfileOAuth(key string, requirements protocol.CredentialRequirements) error {
+// activateProfileOAuth lets the OAuth manager request the scopes an
+// organization's profile's requirements name: a host provider is activated,
+// and one of the organization's stored providers, always active, is checked.
+func (s *Server) activateProfileOAuth(orgID, profileID string, requirements protocol.CredentialRequirements) error {
 	if s.oauthManager == nil {
 		return nil
 	}
+	// Every need is tried, so one bad need never leaves another's provider
+	// inactive.
+	var errs []error
 	for _, requirement := range requirements.OAuth {
-		if err := s.oauthManager.ActivateProviderRequirements(requirement.Provider, requirement.Scopes); err != nil {
-			return fmt.Errorf("dependency profile %q OAuth requirements: %w", key, err)
+		if err := s.oauthManager.ActivateProviderRequirements(orgID, requirement.Provider, requirement.Scopes); err != nil {
+			errs = append(errs, fmt.Errorf("dependency profile %q OAuth requirements: %w", profileID, err))
 		}
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
 func (s *Server) ClearSecureCaches() {

@@ -1130,6 +1130,111 @@ func (e NeedResolutionMatch) Valid() bool {
 	}
 }
 
+// Defines values for OAuthDiscoverResponseKind.
+const (
+	AuthorizationServer OAuthDiscoverResponseKind = "authorization_server"
+	OpenidConnect       OAuthDiscoverResponseKind = "openid_connect"
+	ProtectedResource   OAuthDiscoverResponseKind = "protected_resource"
+)
+
+// Valid indicates whether the value is a known member of the OAuthDiscoverResponseKind enum.
+func (e OAuthDiscoverResponseKind) Valid() bool {
+	switch e {
+	case AuthorizationServer:
+		return true
+	case OpenidConnect:
+		return true
+	case ProtectedResource:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for OAuthDiscoverResponseStatus.
+const (
+	OAuthDiscoverResponseStatusFound       OAuthDiscoverResponseStatus = "found"
+	OAuthDiscoverResponseStatusNoMetadata  OAuthDiscoverResponseStatus = "no_metadata"
+	OAuthDiscoverResponseStatusUnreachable OAuthDiscoverResponseStatus = "unreachable"
+)
+
+// Valid indicates whether the value is a known member of the OAuthDiscoverResponseStatus enum.
+func (e OAuthDiscoverResponseStatus) Valid() bool {
+	switch e {
+	case OAuthDiscoverResponseStatusFound:
+		return true
+	case OAuthDiscoverResponseStatusNoMetadata:
+		return true
+	case OAuthDiscoverResponseStatusUnreachable:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for OAuthProviderNeederKind.
+const (
+	OAuthProviderNeederKindChat    OAuthProviderNeederKind = "chat"
+	OAuthProviderNeederKindProfile OAuthProviderNeederKind = "profile"
+)
+
+// Valid indicates whether the value is a known member of the OAuthProviderNeederKind enum.
+func (e OAuthProviderNeederKind) Valid() bool {
+	switch e {
+	case OAuthProviderNeederKindChat:
+		return true
+	case OAuthProviderNeederKindProfile:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for OAuthProviderRefusalCode.
+const (
+	ProviderChanged  OAuthProviderRefusalCode = "provider_changed"
+	ProviderIdTaken  OAuthProviderRefusalCode = "provider_id_taken"
+	ProviderInUse    OAuthProviderRefusalCode = "provider_in_use"
+	ProviderReplaced OAuthProviderRefusalCode = "provider_replaced"
+	ScopeInUse       OAuthProviderRefusalCode = "scope_in_use"
+)
+
+// Valid indicates whether the value is a known member of the OAuthProviderRefusalCode enum.
+func (e OAuthProviderRefusalCode) Valid() bool {
+	switch e {
+	case ProviderChanged:
+		return true
+	case ProviderIdTaken:
+		return true
+	case ProviderInUse:
+		return true
+	case ProviderReplaced:
+		return true
+	case ScopeInUse:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for OAuthProviderStatusSignIn.
+const (
+	OAuthProviderStatusSignInOrganization OAuthProviderStatusSignIn = "organization"
+	OAuthProviderStatusSignInPerson       OAuthProviderStatusSignIn = "person"
+)
+
+// Valid indicates whether the value is a known member of the OAuthProviderStatusSignIn enum.
+func (e OAuthProviderStatusSignIn) Valid() bool {
+	switch e {
+	case OAuthProviderStatusSignInOrganization:
+		return true
+	case OAuthProviderStatusSignInPerson:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for PayloadTransformerStyle.
 const (
 	PayloadTransformerStyleContentBasedRouter PayloadTransformerStyle = "content_based_router"
@@ -2283,11 +2388,14 @@ type AppVulnerability struct {
 // AppVulnerabilitySeverity defines model for AppVulnerability.Severity.
 type AppVulnerabilitySeverity string
 
-// AuthorizeRequest OAuth authorize request. Providers that use static credentials need clientId, and clientSecret unless the provider uses PKCE (a public client, such as a desktop or native app, has no secret). Both must be omitted for providers using dynamic client registration or a configured client_id.
+// AuthorizeRequest OAuth authorize request. Providers that use static credentials need clientId, and clientSecret unless the provider uses PKCE (a public client, such as a desktop or native app, has no secret). Both must be omitted for providers using dynamic client registration or a configured client_id. A provider an organization added with a Client ID and PKCE off takes only clientSecret (requiresClientSecret); a clientId sent with it must be its own.
 type AuthorizeRequest struct {
 	ClientId     *string `json:"clientId,omitempty"`
 	ClientSecret *string `json:"clientSecret,omitempty"`
-	RedirectUrl  *string `json:"redirectUrl,omitempty"`
+
+	// RedirectUrl Ignored: the callback is always Forge's own.
+	// Deprecated: this property has been marked as deprecated upstream, but no `x-deprecated-reason` was set
+	RedirectUrl *string `json:"redirectUrl,omitempty"`
 }
 
 // AuthorizeResponse defines model for AuthorizeResponse.
@@ -3461,11 +3569,17 @@ type LaunchRequirementStatus string
 // LaunchRequirementAction defines model for LaunchRequirementAction.
 type LaunchRequirementAction struct {
 	// Body What the action sends: the agreement an allow_effect action records.
-	Body                      *EffectAgreementRequest `json:"body,omitempty"`
-	Href                      string                  `json:"href"`
-	Kind                      string                  `json:"kind"`
-	Method                    string                  `json:"method"`
-	RequiresClientCredentials *bool                   `json:"requires_client_credentials,omitempty"`
+	Body   *EffectAgreementRequest `json:"body,omitempty"`
+	Href   string                  `json:"href"`
+	Kind   string                  `json:"kind"`
+	Method string                  `json:"method"`
+
+	// Permission The permission the action needs, when it needs one: an organization sign-in's connect or reconnect needs org.integrations.manage. A caller without it is shown that an admin must connect it.
+	Permission                *string `json:"permission,omitempty"`
+	RequiresClientCredentials *bool   `json:"requires_client_credentials,omitempty"`
+
+	// RequiresClientSecret Set on an OAuth action: true when the caller must send a client secret, because the provider has no client of its own from dynamic client registration and doesn't use PKCE. Absent from a Forge without the oauth-providers-v1 capability and from other actions.
+	RequiresClientSecret *bool `json:"requires_client_secret,omitempty"`
 }
 
 // LaunchRequirementConfiguredResponse defines model for LaunchRequirementConfiguredResponse.
@@ -3675,17 +3789,154 @@ type OAuthDisconnectResponse struct {
 	ProviderId   string `json:"providerId"`
 }
 
+// OAuthDiscoverRequest defines model for OAuthDiscoverRequest.
+type OAuthDiscoverRequest struct {
+	// Url An https URL.
+	Url string `json:"url"`
+}
+
+// OAuthDiscoverResponse What a provider's URL publishes and what the form still needs.
+type OAuthDiscoverResponse struct {
+	AuthorizationEndpoint *string `json:"authorizationEndpoint,omitempty"`
+
+	// Detail Why there is no metadata. Never a response body.
+	Detail *string `json:"detail,omitempty"`
+	Issuer *string `json:"issuer,omitempty"`
+
+	// Kind Which document answered.
+	Kind *OAuthDiscoverResponseKind `json:"kind,omitempty"`
+
+	// NeedsClientId The form asks for the Client ID.
+	NeedsClientId bool `json:"needsClientId"`
+
+	// NeedsEndpoints The form asks for the authorization and token URLs and whether the provider uses PKCE.
+	NeedsEndpoints bool `json:"needsEndpoints"`
+
+	// RequiresClientSecret With what was found, a provider given a Client ID will ask for the secret at each connect (no S256 listed). Without metadata it follows the form's PKCE switch.
+	RequiresClientSecret bool `json:"requiresClientSecret"`
+
+	// ScopesSupported To prefill the scopes.
+	ScopesSupported []string `json:"scopesSupported"`
+
+	// Status found; no_metadata: the URL answered without usable metadata; unreachable: it never answered, or is an address this Forge doesn't connect to.
+	Status OAuthDiscoverResponseStatus `json:"status"`
+
+	// SupportsDcr The provider registers clients itself: no Client ID is needed.
+	SupportsDcr bool `json:"supportsDcr"`
+
+	// SupportsPkce The metadata lists S256.
+	SupportsPkce  bool    `json:"supportsPkce"`
+	TokenEndpoint *string `json:"tokenEndpoint,omitempty"`
+	Url           string  `json:"url"`
+}
+
+// OAuthDiscoverResponseKind Which document answered.
+type OAuthDiscoverResponseKind string
+
+// OAuthDiscoverResponseStatus found; no_metadata: the URL answered without usable metadata; unreachable: it never answered, or is an address this Forge doesn't connect to.
+type OAuthDiscoverResponseStatus string
+
+// OAuthProviderDefinition An OAuth provider the organization added.
+type OAuthProviderDefinition struct {
+	AuthUrl   *string   `json:"authUrl,omitempty"`
+	ClientId  *string   `json:"clientId,omitempty"`
+	CreatedAt time.Time `json:"createdAt"`
+	CreatedBy *string   `json:"createdBy,omitempty"`
+
+	// Discovered The endpoints come from the URL's metadata, read again when a connection starts.
+	Discovered bool   `json:"discovered"`
+	Id         string `json:"id"`
+	Name       string `json:"name"`
+
+	// Replaced The host now provides this id and wins; this provider may only be removed.
+	Replaced bool `json:"replaced"`
+
+	// RequiresClientSecret The secret is asked for at each connect.
+	RequiresClientSecret bool `json:"requiresClientSecret"`
+
+	// Revision Raised by every edit but a name-only one. A connection made under another revision reads as not connected.
+	Revision  int       `json:"revision"`
+	Scopes    []string  `json:"scopes"`
+	TokenUrl  *string   `json:"tokenUrl,omitempty"`
+	UpdatedAt time.Time `json:"updatedAt"`
+	Url       string    `json:"url"`
+	UsePkce   bool      `json:"usePkce"`
+}
+
+// OAuthProviderNeeder Something that needs a provider: a profile whose requirements name it, or a running chat whose agents do.
+type OAuthProviderNeeder struct {
+	Id   string                  `json:"id"`
+	Kind OAuthProviderNeederKind `json:"kind"`
+	Name string                  `json:"name"`
+}
+
+// OAuthProviderNeederKind defines model for OAuthProviderNeeder.Kind.
+type OAuthProviderNeederKind string
+
+// OAuthProviderRefusal A provider add, edit or remove refused, in the shape of ServiceRequiredError.
+type OAuthProviderRefusal struct {
+	// Code provider_id_taken: the host or the organization already has the id. provider_replaced: an edit of a provider the host now provides. provider_changed: another edit changed the provider after this one read it; reload and try again. provider_in_use: a remove while required_by need it. scope_in_use: an edit dropping a scope required_by's requirements use.
+	Code       OAuthProviderRefusalCode `json:"code"`
+	Detail     string                   `json:"detail"`
+	RequiredBy *[]OAuthProviderNeeder   `json:"required_by,omitempty"`
+}
+
+// OAuthProviderRefusalCode provider_id_taken: the host or the organization already has the id. provider_replaced: an edit of a provider the host now provides. provider_changed: another edit changed the provider after this one read it; reload and try again. provider_in_use: a remove while required_by need it. scope_in_use: an edit dropping a scope required_by's requirements use.
+type OAuthProviderRefusalCode string
+
+// OAuthProviderRequest An OAuth provider an organization adds by its URL, or an edit of one. Only these fields are taken: redirectUrl, authParams, visibility, organizations, owner, signIn, resourceUrl, useDcrp, clientSecret and any other field are refused with 422. Nothing is interpolated.
+type OAuthProviderRequest struct {
+	// AuthUrl For a URL that publishes no metadata, with tokenUrl.
+	AuthUrl *string `json:"authUrl,omitempty"`
+
+	// ClientId For a provider that doesn't register clients itself. With PKCE off, the secret is asked for at each connect.
+	ClientId *string `json:"clientId,omitempty"`
+
+	// Id What implementations name the provider by. Required to add; an edit may omit it, or must repeat the path's. An id the host defines is refused.
+	Id   *string `json:"id,omitempty"`
+	Name string  `json:"name"`
+
+	// Scopes The provider's allowlist: requirements ask only for these.
+	Scopes *[]string `json:"scopes,omitempty"`
+
+	// TokenUrl For a URL that publishes no metadata, with authUrl.
+	TokenUrl *string `json:"tokenUrl,omitempty"`
+
+	// Url An https URL: a protected resource, an authorization server or an OpenID Connect issuer.
+	Url string `json:"url"`
+
+	// UsePkce For a URL that publishes no metadata; default true. With metadata, Forge reads it from the metadata.
+	UsePkce *bool `json:"usePkce,omitempty"`
+}
+
 // OAuthProviderStatus defines model for OAuthProviderStatus.
 type OAuthProviderStatus struct {
-	CallbackUrl               string     `json:"callbackUrl"`
-	Description               *string    `json:"description,omitempty"`
-	DisplayName               string     `json:"displayName"`
-	ExpiresAt                 *time.Time `json:"expiresAt,omitempty"`
-	Id                        string     `json:"id"`
-	IsConnected               bool       `json:"isConnected"`
-	RequiresClientCredentials bool       `json:"requiresClientCredentials"`
-	Scopes                    []string   `json:"scopes"`
+	CallbackUrl string     `json:"callbackUrl"`
+	Description *string    `json:"description,omitempty"`
+	DisplayName string     `json:"displayName"`
+	ExpiresAt   *time.Time `json:"expiresAt,omitempty"`
+	Id          string     `json:"id"`
+	IsConnected bool       `json:"isConnected"`
+
+	// Replaced The organization added a provider with this id, but the host now provides it and wins; the organization's may only be removed.
+	Replaced bool `json:"replaced"`
+
+	// RequiresClientCredentials The caller must send a clientId (and a clientSecret unless the provider uses PKCE).
+	RequiresClientCredentials bool `json:"requiresClientCredentials"`
+
+	// RequiresClientSecret The caller must send a clientSecret: the provider has no client of its own from dynamic client registration and doesn't use PKCE. With requiresClientCredentials false, the secret is all the caller sends.
+	RequiresClientSecret bool     `json:"requiresClientSecret"`
+	Scopes               []string `json:"scopes"`
+
+	// SignIn Whose sign-in the token is. Connecting or disconnecting an organization sign-in needs org.integrations.manage.
+	SignIn OAuthProviderStatusSignIn `json:"signIn"`
+
+	// Stored The organization added this provider; it may be edited and removed (oauth-providers-v1).
+	Stored bool `json:"stored"`
 }
+
+// OAuthProviderStatusSignIn Whose sign-in the token is. Connecting or disconnecting an organization sign-in needs org.integrations.manage.
+type OAuthProviderStatusSignIn string
 
 // OAuthStatusResponse defines model for OAuthStatusResponse.
 type OAuthStatusResponse struct {
@@ -5072,8 +5323,17 @@ type RegisterNodeJSONRequestBody RegisterNodeJSONBody
 // NodeHeartbeatJSONRequestBody defines body for NodeHeartbeat for application/json ContentType.
 type NodeHeartbeatJSONRequestBody NodeHeartbeatJSONBody
 
+// CreateOAuthProviderJSONRequestBody defines body for CreateOAuthProvider for application/json ContentType.
+type CreateOAuthProviderJSONRequestBody = OAuthProviderRequest
+
+// DiscoverOAuthProviderJSONRequestBody defines body for DiscoverOAuthProvider for application/json ContentType.
+type DiscoverOAuthProviderJSONRequestBody = OAuthDiscoverRequest
+
 // AuthorizeOAuthProviderJSONRequestBody defines body for AuthorizeOAuthProvider for application/json ContentType.
 type AuthorizeOAuthProviderJSONRequestBody = AuthorizeRequest
+
+// UpdateOAuthProviderJSONRequestBody defines body for UpdateOAuthProvider for application/json ContentType.
+type UpdateOAuthProviderJSONRequestBody = OAuthProviderRequest
 
 // CreateOrganizationSecretJSONRequestBody defines body for CreateOrganizationSecret for application/json ContentType.
 type CreateOrganizationSecretJSONRequestBody = CreateSecretRequest
@@ -6586,12 +6846,27 @@ type ServerInterface interface {
 	// ListOAuthProviders List OAuth Providers
 	// (GET /oauth/organizations/{org_id}/providers)
 	ListOAuthProviders(c *gin.Context, orgId string)
+	// CreateOAuthProvider Add an OAuth provider
+	// (POST /oauth/organizations/{org_id}/providers)
+	CreateOAuthProvider(c *gin.Context, orgId string)
+	// DiscoverOAuthProvider Check an OAuth provider's URL
+	// (POST /oauth/organizations/{org_id}/providers/discover)
+	DiscoverOAuthProvider(c *gin.Context, orgId string)
 	// DisconnectOAuthProvider Disconnect OAuth Provider
 	// (DELETE /oauth/organizations/{org_id}/providers/{provider_id})
 	DisconnectOAuthProvider(c *gin.Context, orgId string, providerId string)
 	// AuthorizeOAuthProvider Authorize OAuth Provider
 	// (POST /oauth/organizations/{org_id}/providers/{provider_id}/authorize)
 	AuthorizeOAuthProvider(c *gin.Context, orgId string, providerId string)
+	// RemoveOAuthProvider Remove an OAuth provider the organization added
+	// (DELETE /oauth/organizations/{org_id}/providers/{provider_id}/definition)
+	RemoveOAuthProvider(c *gin.Context, orgId string, providerId string)
+	// GetOAuthProviderDefinition Read an OAuth provider the organization added
+	// (GET /oauth/organizations/{org_id}/providers/{provider_id}/definition)
+	GetOAuthProviderDefinition(c *gin.Context, orgId string, providerId string)
+	// UpdateOAuthProvider Edit an OAuth provider the organization added
+	// (PUT /oauth/organizations/{org_id}/providers/{provider_id}/definition)
+	UpdateOAuthProvider(c *gin.Context, orgId string, providerId string)
 	// GetOAuthProviderStatus Get OAuth Provider Status
 	// (GET /oauth/organizations/{org_id}/providers/{provider_id}/status)
 	GetOAuthProviderStatus(c *gin.Context, orgId string, providerId string)
@@ -10861,6 +11136,56 @@ func (siw *ServerInterfaceWrapper) ListOAuthProviders(c *gin.Context) {
 	siw.Handler.ListOAuthProviders(c, orgId)
 }
 
+// CreateOAuthProvider operation middleware
+func (siw *ServerInterfaceWrapper) CreateOAuthProvider(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "org_id" -------------
+	var orgId string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "org_id", c.Param("org_id"), &orgId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter org_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.CreateOAuthProvider(c, orgId)
+}
+
+// DiscoverOAuthProvider operation middleware
+func (siw *ServerInterfaceWrapper) DiscoverOAuthProvider(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "org_id" -------------
+	var orgId string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "org_id", c.Param("org_id"), &orgId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter org_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.DiscoverOAuthProvider(c, orgId)
+}
+
 // DisconnectOAuthProvider operation middleware
 func (siw *ServerInterfaceWrapper) DisconnectOAuthProvider(c *gin.Context) {
 
@@ -10927,6 +11252,108 @@ func (siw *ServerInterfaceWrapper) AuthorizeOAuthProvider(c *gin.Context) {
 	}
 
 	siw.Handler.AuthorizeOAuthProvider(c, orgId, providerId)
+}
+
+// RemoveOAuthProvider operation middleware
+func (siw *ServerInterfaceWrapper) RemoveOAuthProvider(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "org_id" -------------
+	var orgId string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "org_id", c.Param("org_id"), &orgId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter org_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// ------------- Path parameter "provider_id" -------------
+	var providerId string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "provider_id", c.Param("provider_id"), &providerId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter provider_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.RemoveOAuthProvider(c, orgId, providerId)
+}
+
+// GetOAuthProviderDefinition operation middleware
+func (siw *ServerInterfaceWrapper) GetOAuthProviderDefinition(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "org_id" -------------
+	var orgId string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "org_id", c.Param("org_id"), &orgId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter org_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// ------------- Path parameter "provider_id" -------------
+	var providerId string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "provider_id", c.Param("provider_id"), &providerId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter provider_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.GetOAuthProviderDefinition(c, orgId, providerId)
+}
+
+// UpdateOAuthProvider operation middleware
+func (siw *ServerInterfaceWrapper) UpdateOAuthProvider(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "org_id" -------------
+	var orgId string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "org_id", c.Param("org_id"), &orgId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter org_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// ------------- Path parameter "provider_id" -------------
+	var providerId string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "provider_id", c.Param("provider_id"), &providerId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter provider_id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.UpdateOAuthProvider(c, orgId, providerId)
 }
 
 // GetOAuthProviderStatus operation middleware
@@ -11267,8 +11694,13 @@ func RegisterHandlersWithOptions(router gin.IRouter, si ServerInterface, options
 	router.POST(options.BaseURL+"/nodes/:node_id/heartbeat", wrapper.NodeHeartbeat)
 	router.GET(options.BaseURL+"/oauth/callback", wrapper.OauthCallback)
 	router.GET(options.BaseURL+"/oauth/organizations/:org_id/providers", wrapper.ListOAuthProviders)
+	router.POST(options.BaseURL+"/oauth/organizations/:org_id/providers", wrapper.CreateOAuthProvider)
+	router.POST(options.BaseURL+"/oauth/organizations/:org_id/providers/discover", wrapper.DiscoverOAuthProvider)
 	router.DELETE(options.BaseURL+"/oauth/organizations/:org_id/providers/:provider_id", wrapper.DisconnectOAuthProvider)
 	router.POST(options.BaseURL+"/oauth/organizations/:org_id/providers/:provider_id/authorize", wrapper.AuthorizeOAuthProvider)
+	router.DELETE(options.BaseURL+"/oauth/organizations/:org_id/providers/:provider_id/definition", wrapper.RemoveOAuthProvider)
+	router.GET(options.BaseURL+"/oauth/organizations/:org_id/providers/:provider_id/definition", wrapper.GetOAuthProviderDefinition)
+	router.PUT(options.BaseURL+"/oauth/organizations/:org_id/providers/:provider_id/definition", wrapper.UpdateOAuthProvider)
 	router.GET(options.BaseURL+"/oauth/organizations/:org_id/providers/:provider_id/status", wrapper.GetOAuthProviderStatus)
 	router.GET(options.BaseURL+"/openapi.json", wrapper.GetOpenapiJson)
 	router.GET(options.BaseURL+"/openapi.sha256", wrapper.GetOpenapiSha256)

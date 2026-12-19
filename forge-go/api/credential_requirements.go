@@ -1,6 +1,7 @@
 package api
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 	"sort"
@@ -92,6 +93,11 @@ func resolveGuildCredentialRequirementsAt(
 	}
 	return resolved, nil
 }
+
+// errDependencyProfileMissing is an agent selecting a dependency profile the
+// organization doesn't have. Its text completes "selected dependency profile
+// %q ...".
+var errDependencyProfileMissing = errors.New("does not exist")
 
 // ResolveAgentCredentialRequirements resolves one agent against the supplied
 // Forge registry and dependency profile configuration. Each profile is taken
@@ -285,7 +291,7 @@ func resolveAgentCredentialRequirements(
 	for _, key := range profileKeys {
 		profile, exists := profiles[key]
 		if !exists {
-			return resolvedAgentCredentialRequirements{}, fmt.Errorf("selected dependency profile %q does not exist", key)
+			return resolvedAgentCredentialRequirements{}, fmt.Errorf("selected dependency profile %q %w", key, errDependencyProfileMissing)
 		}
 		profileName := strings.TrimSpace(profile.Catalog.DisplayName)
 		if profileName == "" {

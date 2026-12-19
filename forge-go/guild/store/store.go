@@ -17,6 +17,7 @@ type Store interface {
 	LeaderStore
 	PlacementStore
 	BindingStore
+	OAuthProviderStore
 
 	CreateGuild(guild *GuildModel) error
 	CreateGuildWithAgents(guild *GuildModel, agents []AgentModel) error

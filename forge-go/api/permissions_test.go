@@ -241,7 +241,7 @@ func TestPermissions_Local_HoldsEveryAcceptedPermission(t *testing.T) {
 	}
 	rr := f.send("", http.MethodGet, "/api/me/permissions", "")
 	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
-	assert.JSONEq(t, `{"permissions":["org.effects.manage","org.dependencies.manage"]}`, rr.Body.String())
+	assert.JSONEq(t, `{"permissions":["org.effects.manage","org.dependencies.manage","org.integrations.manage"]}`, rr.Body.String())
 
 	// Delete takes the caller, not a query naming them.
 	rr = f.send("", http.MethodDelete, "/api/guilds/"+memberGuild, "")
@@ -265,9 +265,9 @@ func TestPermissions_Hosted_MyPermissions(t *testing.T) {
 	assert.JSONEq(t, `{"permissions":[]}`, rr.Body.String(), "the role header isn't honoured unless trusted")
 
 	t.Setenv(trustRoleHeaderEnv, "1")
-	assert.JSONEq(t, `{"permissions":["org.effects.manage","org.dependencies.manage"]}`, mine(effectiveRoleHeader, roleOrgAdmin).Body.String())
+	assert.JSONEq(t, `{"permissions":["org.effects.manage","org.dependencies.manage","org.integrations.manage"]}`, mine(effectiveRoleHeader, roleOrgAdmin).Body.String())
 	assert.JSONEq(t, `{"permissions":[]}`, mine().Body.String())
-	assert.JSONEq(t, `{"permissions":["org.effects.manage","org.dependencies.manage"]}`, f.send("alice", http.MethodGet, "/rustic/api/me/permissions", "", effectiveRoleHeader, roleOrgAdmin).Body.String())
+	assert.JSONEq(t, `{"permissions":["org.effects.manage","org.dependencies.manage","org.integrations.manage"]}`, f.send("alice", http.MethodGet, "/rustic/api/me/permissions", "", effectiveRoleHeader, roleOrgAdmin).Body.String())
 
 	rr = f.send("", http.MethodGet, "/api/me/permissions", "")
 	assert.Equal(t, http.StatusForbidden, rr.Code)

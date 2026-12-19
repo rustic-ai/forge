@@ -167,6 +167,8 @@ See [Messaging](../concepts/messaging-protocol/) for how these map onto Redis/NA
 | `FORGE_SECRET_PROVIDERS` | `env,dotenv,file` | Comma-separated secret-resolution chain order. Add `keychain` to enable the OS keychain (requires the `keychain` package's side-effect import). |
 | `FORGE_OAUTH_TOKEN_STORE` | `memory` | OAuth token store backend: `memory` or `keychain`. |
 | `FORGE_OAUTH_PROVIDERS_CONFIG` | `conf/oauth-providers.yaml` | Path to the OAuth providers YAML. |
+| `FORGE_OAUTH_ALLOW_PRIVATE_ADDRESSES` | off | `1`, `true`, `yes` or `on` lets OAuth providers an organization adds use loopback, private and link-local addresses. For a desktop Forge; leave it off on a hosted one. Addresses must still be `https`. |
+| `FORGE_OAUTH_CALLBACK_BINDING` | `cookie` in external identity mode, `off` in local | `cookie`: the OAuth callback must carry a short-lived cookie set by the authorize response in the same browser, so a provider link someone else started can't connect their organization to your account. It needs the callback on the same host as the authorize call. `off`: the flow's state alone identifies it (desktop Studio opens the provider in the system browser, which never sees the cookie). |
 | `FORGE_KEYCHAIN_SERVICE` | `forge` | OS keychain service name used by both the keychain secret provider and the keychain token store. |
 | `FORGE_MANAGER_API_BASE_URL` | — | Externally reachable base URL used to build OAuth callback URLs. |
 | `FORGE_IDENTITY_MODE` | `local` | Identity mode for the manager surface. Local mode requires explicit local user and organization IDs. |

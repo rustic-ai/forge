@@ -185,18 +185,33 @@ func (s *Server) handleLaunchOAuthAction() http.HandlerFunc {
 			ReplyError(w, http.StatusForbidden, "launch requirement belongs to another principal")
 			return
 		}
+		// The caller's organization must be the launch's (oauth-providers.md
+		// §1, P2).
+		if _, ok := s.requestOrg(w, r, record.OrgID); !ok {
+			return
+		}
 		var request authorizeRequest
 		if !decodeJSONBody(w, r, &request) {
 			return
 		}
+		// A per-person sign-in is filed under the person, as the status check
+		// reads it (P4).
+		subject, err := s.oauthManager.Subject(record.OrgID, record.UserID, requirement.provider)
+		if err != nil {
+			ReplyError(w, http.StatusUnprocessableEntity, err.Error())
+			return
+		}
+		if !s.oauthConnectPermission(w, r, record.OrgID, requirement.provider) {
+			return
+		}
 		clientID := strings.TrimSpace(request.ClientID)
 		clientSecret := strings.TrimSpace(request.ClientSecret)
-		if err := s.oauthManager.CheckClientCredentials(requirement.provider, clientID, clientSecret); err != nil {
+		if err := s.oauthManager.CheckClientCredentials(record.OrgID, requirement.provider, clientID, clientSecret); err != nil {
 			ReplyError(w, http.StatusUnprocessableEntity, err.Error())
 			return
 		}
 		redirectURL := s.publicBaseURL() + oauthRoutePrefix(r) + "/oauth/callback"
-		authURL, _, err := s.oauthManager.GetAuthURLForScopes(r.Context(), record.OrgID, requirement.provider, clientID, clientSecret, redirectURL, requirement.Scopes)
+		authURL, state, err := s.oauthManager.GetAuthURLForScopes(r.Context(), subject, requirement.provider, clientID, clientSecret, redirectURL, requirement.Scopes)
 		if errors.Is(err, oauth.ErrScopeReduction) {
 			ReplyError(w, http.StatusConflict, err.Error())
 			return
@@ -206,9 +221,10 @@ func (s *Server) handleLaunchOAuthAction() http.HandlerFunc {
 			return
 		}
 		if err != nil {
-			ReplyError(w, http.StatusInternalServerError, "failed to start OAuth connection")
+			ReplyError(w, http.StatusInternalServerError, connectFailure(requirement.provider, err))
 			return
 		}
+		bindFlow(w, r, state)
 		ReplyJSON(w, http.StatusOK, authorizeResponse{AuthURL: authURL})
 	}
 }

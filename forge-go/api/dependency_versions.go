@@ -148,7 +148,7 @@ func (s *Server) checkVersion(ctx context.Context, orgID, profileID, ver string)
 		return
 	}
 	profile := catalog.ProfileAt(profileID, ver)
-	if err := s.activateProfileOAuth(profileID, profile.Requirements); err != nil {
+	if err := s.activateProfileOAuth(orgID, profileID, profile.Requirements); err != nil {
 		record(store.VersionCheckFailed, err.Error())
 		return
 	}
@@ -222,7 +222,7 @@ func (s *Server) activateCatalogVersionsOAuth(catalog *dependencies.Catalog, pro
 		if profile == nil {
 			continue
 		}
-		if err := s.activateProfileOAuth(profileID, profile.Requirements); err != nil {
+		if err := s.activateProfileOAuth(catalog.OrgID, profileID, profile.Requirements); err != nil {
 			slog.Warn("an implementation version's OAuth requirements were refused; it is not chosen", "org_id", catalog.OrgID,
 				"profile", profileID, "implementation_version", ver, "error", err)
 			if err := s.store.SaveDependencyVersionCheck(&store.DependencyVersionCheck{

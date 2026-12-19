@@ -27,6 +27,15 @@ type LaunchRequirementAction struct {
 	Method                    string `json:"method"`
 	Href                      string `json:"href"`
 	RequiresClientCredentials bool   `json:"requires_client_credentials,omitempty"`
+	// RequiresClientSecret is set on an OAuth action: true when the caller
+	// must send a client secret, because the provider has no client of its
+	// own from DCR and doesn't use PKCE (oauth-providers.md §2). Absent from
+	// an older Forge and from other actions.
+	RequiresClientSecret *bool `json:"requires_client_secret,omitempty"`
+	// Permission is the permission the action needs, when it needs one: an
+	// organization sign-in's connect needs org.integrations.manage. A caller
+	// without it is shown that an admin must connect it.
+	Permission Permission `json:"permission,omitempty"`
 	// Body is what the action sends: the agreement an effect's Allow
 	// records.
 	Body *EffectAgreementRequest `json:"body,omitempty"`
@@ -330,7 +339,10 @@ func (s *Server) profileReady(orgID, userID string, profile *dependencies.Profil
 		if isOptional(need.Optional) {
 			continue
 		}
-		if s.oauthManager == nil || !s.oauthManager.ProviderExists(need.Provider) || !s.oauthManager.ProviderVisible(need.Provider, orgID, userID) {
+		if s.oauthManager == nil || !s.oauthManager.ProviderExists(orgID, need.Provider) || !s.oauthManager.ProviderVisible(need.Provider, orgID, userID) {
+			return false
+		}
+		if len(s.oauthManager.UndeclaredScopes(orgID, need.Provider, need.Scopes)) > 0 {
 			return false
 		}
 		subject, err := s.oauthManager.Subject(orgID, userID, need.Provider)
@@ -443,8 +455,17 @@ func (s *Server) setRequirementStatus(requirement *LaunchRequirement, orgID, use
 		}
 		return nil
 	}
-	if s.oauthManager == nil || !s.oauthManager.ProviderExists(requirement.provider) || !s.oauthManager.ProviderVisible(requirement.provider, orgID, userID) {
+	// A provider no one defines, or one that doesn't allow the scopes, is
+	// refused here, naming it: a missing provider no longer stops Forge
+	// (oauth-providers.md §4).
+	if s.oauthManager == nil || !s.oauthManager.ProviderExists(orgID, requirement.provider) || !s.oauthManager.ProviderVisible(requirement.provider, orgID, userID) {
 		requirement.Status = "provider_unavailable"
+		requirement.Detail = fmt.Sprintf("No sign-in provider named %s.", requirement.provider)
+		return nil
+	}
+	if undeclared := s.oauthManager.UndeclaredScopes(orgID, requirement.provider, requirement.Scopes); len(undeclared) > 0 {
+		requirement.Status = "provider_unavailable"
+		requirement.Detail = fmt.Sprintf("The sign-in provider %s doesn't allow the scope %s.", requirement.provider, undeclared[0])
 		return nil
 	}
 	subject, err := s.oauthManager.Subject(orgID, userID, requirement.provider)
@@ -459,7 +480,7 @@ func (s *Server) setRequirementStatus(requirement *LaunchRequirement, orgID, use
 	}
 	if ready {
 		requirement.Status = "configured"
-		requirement.Action = &LaunchRequirementAction{Kind: "reconnect_oauth", Method: http.MethodPost, RequiresClientCredentials: s.oauthManager.RequiresClientCredentials(requirement.provider)}
+		requirement.Action = s.oauthAction("reconnect_oauth", orgID, requirement.provider)
 		// A connection whose token expired and cannot be renewed has to be made again.
 		if _, err := s.oauthManager.GetAccessToken(context.Background(), subject, requirement.provider); errors.Is(err, oauth.ErrRefreshFailed) {
 			requirement.Status = "expired"
@@ -475,8 +496,24 @@ func (s *Server) setRequirementStatus(requirement *LaunchRequirement, orgID, use
 	if connected {
 		requirement.Status = "insufficient_scope"
 	}
-	requirement.Action = &LaunchRequirementAction{Kind: "connect_oauth", Method: http.MethodPost, RequiresClientCredentials: s.oauthManager.RequiresClientCredentials(requirement.provider)}
+	requirement.Action = s.oauthAction("connect_oauth", orgID, requirement.provider)
 	return nil
+}
+
+// oauthAction is a connect or reconnect action for an organization's
+// provider: what the caller must send, and the permission an organization
+// sign-in needs.
+func (s *Server) oauthAction(kind, orgID, providerID string) *LaunchRequirementAction {
+	secret := s.oauthManager.RequiresClientSecret(orgID, providerID)
+	action := &LaunchRequirementAction{
+		Kind: kind, Method: http.MethodPost,
+		RequiresClientCredentials: s.oauthManager.RequiresClientCredentials(orgID, providerID),
+		RequiresClientSecret:      &secret,
+	}
+	if !s.oauthManager.PerPerson(orgID, providerID) {
+		action.Permission = PermissionOrgIntegrationsManage
+	}
+	return action
 }
 
 func materializationFingerprint(spec *protocol.GuildSpec, orgID string) string {

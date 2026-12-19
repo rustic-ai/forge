@@ -915,11 +915,15 @@ export const AppVulnerabilitySeverityEnum = {
 export type AppVulnerabilitySeverityEnum = typeof AppVulnerabilitySeverityEnum[keyof typeof AppVulnerabilitySeverityEnum];
 
 /**
- * OAuth authorize request. Providers that use static credentials need clientId, and clientSecret unless the provider uses PKCE (a public client, such as a desktop or native app, has no secret). Both must be omitted for providers using dynamic client registration or a configured client_id.
+ * OAuth authorize request. Providers that use static credentials need clientId, and clientSecret unless the provider uses PKCE (a public client, such as a desktop or native app, has no secret). Both must be omitted for providers using dynamic client registration or a configured client_id. A provider an organization added with a Client ID and PKCE off takes only clientSecret (requiresClientSecret); a clientId sent with it must be its own.
  */
 export interface AuthorizeRequest {
     'clientId'?: string;
     'clientSecret'?: string;
+    /**
+     * Ignored: the callback is always Forge\'s own.
+     * @deprecated
+     */
     'redirectUrl'?: string;
 }
 export interface AuthorizeResponse {
@@ -2325,6 +2329,14 @@ export interface LaunchRequirementAction {
     'method': string;
     'requires_client_credentials'?: boolean;
     /**
+     * Set on an OAuth action: true when the caller must send a client secret, because the provider has no client of its own from dynamic client registration and doesn\'t use PKCE. Absent from a Forge without the oauth-providers-v1 capability and from other actions.
+     */
+    'requires_client_secret'?: boolean;
+    /**
+     * The permission the action needs, when it needs one: an organization sign-in\'s connect or reconnect needs org.integrations.manage. A caller without it is shown that an admin must connect it.
+     */
+    'permission'?: string;
+    /**
      * What the action sends: the agreement an allow_effect action records.
      */
     'body'?: EffectAgreementRequest;
@@ -2541,6 +2553,177 @@ export interface OAuthDisconnectResponse {
     'providerId': string;
     'disconnected': boolean;
 }
+export interface OAuthDiscoverRequest {
+    /**
+     * An https URL.
+     */
+    'url': string;
+}
+/**
+ * What a provider\'s URL publishes and what the form still needs.
+ */
+export interface OAuthDiscoverResponse {
+    'url': string;
+    /**
+     * found; no_metadata: the URL answered without usable metadata; unreachable: it never answered, or is an address this Forge doesn\'t connect to.
+     */
+    'status': OAuthDiscoverResponseStatusEnum;
+    /**
+     * Why there is no metadata. Never a response body.
+     */
+    'detail'?: string;
+    /**
+     * Which document answered.
+     */
+    'kind'?: OAuthDiscoverResponseKindEnum;
+    'issuer'?: string;
+    'authorizationEndpoint'?: string;
+    'tokenEndpoint'?: string;
+    /**
+     * The provider registers clients itself: no Client ID is needed.
+     */
+    'supportsDcr': boolean;
+    /**
+     * The metadata lists S256.
+     */
+    'supportsPkce': boolean;
+    /**
+     * To prefill the scopes.
+     */
+    'scopesSupported': Array<string>;
+    /**
+     * The form asks for the authorization and token URLs and whether the provider uses PKCE.
+     */
+    'needsEndpoints': boolean;
+    /**
+     * The form asks for the Client ID.
+     */
+    'needsClientId': boolean;
+    /**
+     * With what was found, a provider given a Client ID will ask for the secret at each connect (no S256 listed). Without metadata it follows the form\'s PKCE switch.
+     */
+    'requiresClientSecret': boolean;
+}
+
+export const OAuthDiscoverResponseStatusEnum = {
+    Found: 'found',
+    NoMetadata: 'no_metadata',
+    Unreachable: 'unreachable',
+} as const;
+
+export type OAuthDiscoverResponseStatusEnum = typeof OAuthDiscoverResponseStatusEnum[keyof typeof OAuthDiscoverResponseStatusEnum];
+export const OAuthDiscoverResponseKindEnum = {
+    ProtectedResource: 'protected_resource',
+    AuthorizationServer: 'authorization_server',
+    OpenidConnect: 'openid_connect',
+} as const;
+
+export type OAuthDiscoverResponseKindEnum = typeof OAuthDiscoverResponseKindEnum[keyof typeof OAuthDiscoverResponseKindEnum];
+
+/**
+ * An OAuth provider the organization added.
+ */
+export interface OAuthProviderDefinition {
+    'id': string;
+    'name': string;
+    'url': string;
+    'scopes': Array<string>;
+    'authUrl'?: string;
+    'tokenUrl'?: string;
+    'usePkce': boolean;
+    'clientId'?: string;
+    /**
+     * The endpoints come from the URL\'s metadata, read again when a connection starts.
+     */
+    'discovered': boolean;
+    /**
+     * The secret is asked for at each connect.
+     */
+    'requiresClientSecret': boolean;
+    /**
+     * The host now provides this id and wins; this provider may only be removed.
+     */
+    'replaced': boolean;
+    /**
+     * Raised by every edit but a name-only one. A connection made under another revision reads as not connected.
+     */
+    'revision': number;
+    'createdBy'?: string;
+    'createdAt': string;
+    'updatedAt': string;
+}
+/**
+ * Something that needs a provider: a profile whose requirements name it, or a running chat whose agents do.
+ */
+export interface OAuthProviderNeeder {
+    'kind': OAuthProviderNeederKindEnum;
+    'id': string;
+    'name': string;
+}
+
+export const OAuthProviderNeederKindEnum = {
+    Profile: 'profile',
+    Chat: 'chat',
+} as const;
+
+export type OAuthProviderNeederKindEnum = typeof OAuthProviderNeederKindEnum[keyof typeof OAuthProviderNeederKindEnum];
+
+/**
+ * A provider add, edit or remove refused, in the shape of ServiceRequiredError.
+ */
+export interface OAuthProviderRefusal {
+    /**
+     * provider_id_taken: the host or the organization already has the id. provider_replaced: an edit of a provider the host now provides. provider_changed: another edit changed the provider after this one read it; reload and try again. provider_in_use: a remove while required_by need it. scope_in_use: an edit dropping a scope required_by\'s requirements use.
+     */
+    'code': OAuthProviderRefusalCodeEnum;
+    'detail': string;
+    'required_by'?: Array<OAuthProviderNeeder>;
+}
+
+export const OAuthProviderRefusalCodeEnum = {
+    ProviderIdTaken: 'provider_id_taken',
+    ProviderReplaced: 'provider_replaced',
+    ProviderChanged: 'provider_changed',
+    ProviderInUse: 'provider_in_use',
+    ScopeInUse: 'scope_in_use',
+} as const;
+
+export type OAuthProviderRefusalCodeEnum = typeof OAuthProviderRefusalCodeEnum[keyof typeof OAuthProviderRefusalCodeEnum];
+
+/**
+ * An OAuth provider an organization adds by its URL, or an edit of one. Only these fields are taken: redirectUrl, authParams, visibility, organizations, owner, signIn, resourceUrl, useDcrp, clientSecret and any other field are refused with 422. Nothing is interpolated.
+ */
+export interface OAuthProviderRequest {
+    /**
+     * What implementations name the provider by. Required to add; an edit may omit it, or must repeat the path\'s. An id the host defines is refused.
+     */
+    'id'?: string;
+    'name': string;
+    /**
+     * An https URL: a protected resource, an authorization server or an OpenID Connect issuer.
+     */
+    'url': string;
+    /**
+     * The provider\'s allowlist: requirements ask only for these.
+     */
+    'scopes'?: Array<string>;
+    /**
+     * For a URL that publishes no metadata, with tokenUrl.
+     */
+    'authUrl'?: string;
+    /**
+     * For a URL that publishes no metadata, with authUrl.
+     */
+    'tokenUrl'?: string;
+    /**
+     * For a URL that publishes no metadata; default true. With metadata, Forge reads it from the metadata.
+     */
+    'usePkce'?: boolean;
+    /**
+     * For a provider that doesn\'t register clients itself. With PKCE off, the secret is asked for at each connect.
+     */
+    'clientId'?: string;
+}
 export interface OAuthProviderStatus {
     'id': string;
     'displayName': string;
@@ -2549,8 +2732,35 @@ export interface OAuthProviderStatus {
     'scopes': Array<string>;
     'callbackUrl': string;
     'expiresAt'?: string | null;
+    /**
+     * The caller must send a clientId (and a clientSecret unless the provider uses PKCE).
+     */
     'requiresClientCredentials': boolean;
+    /**
+     * The caller must send a clientSecret: the provider has no client of its own from dynamic client registration and doesn\'t use PKCE. With requiresClientCredentials false, the secret is all the caller sends.
+     */
+    'requiresClientSecret': boolean;
+    /**
+     * Whose sign-in the token is. Connecting or disconnecting an organization sign-in needs org.integrations.manage.
+     */
+    'signIn': OAuthProviderStatusSignInEnum;
+    /**
+     * The organization added this provider; it may be edited and removed (oauth-providers-v1).
+     */
+    'stored': boolean;
+    /**
+     * The organization added a provider with this id, but the host now provides it and wins; the organization\'s may only be removed.
+     */
+    'replaced': boolean;
 }
+
+export const OAuthProviderStatusSignInEnum = {
+    Organization: 'organization',
+    Person: 'person',
+} as const;
+
+export type OAuthProviderStatusSignInEnum = typeof OAuthProviderStatusSignInEnum[keyof typeof OAuthProviderStatusSignInEnum];
+
 export interface OAuthStatusResponse {
     'isConnected': boolean;
 }
@@ -13922,7 +14132,7 @@ export class GuildsApi extends BaseAPI {
 export const OauthApiAxiosParamCreator = function (configuration?: Configuration) {
     return {
         /**
-         * 
+         * Starts a connection and answers the provider\'s sign-in URL. Refused with 403 from an Origin this Forge doesn\'t accept (FORGE_ALLOWED_ORIGINS). In hosted mode the response sets a short-lived HttpOnly cookie the callback must carry: open the URL in the same browser.
          * @summary Authorize OAuth Provider
          * @param {string} orgId 
          * @param {string} providerId 
@@ -13965,6 +14175,45 @@ export const OauthApiAxiosParamCreator = function (configuration?: Configuration
             };
         },
         /**
+         * Adds an OAuth provider to the organization by its URL. Forge runs discovery: with metadata it reads PKCE from it, and a Client ID is needed only when the provider doesn\'t register clients itself. Needs org.integrations.manage (oauth-providers-v1).
+         * @summary Add an OAuth provider
+         * @param {string} orgId 
+         * @param {OAuthProviderRequest} oAuthProviderRequest 
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        createOAuthProvider: async (orgId: string, oAuthProviderRequest: OAuthProviderRequest, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'orgId' is not null or undefined
+            assertParamExists('createOAuthProvider', 'orgId', orgId)
+            // verify required parameter 'oAuthProviderRequest' is not null or undefined
+            assertParamExists('createOAuthProvider', 'oAuthProviderRequest', oAuthProviderRequest)
+            const localVarPath = `/oauth/organizations/{org_id}/providers`
+                .replace('{org_id}', encodeURIComponent(String(orgId)));
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'POST', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            localVarHeaderParameter['Content-Type'] = 'application/json';
+            localVarHeaderParameter['Accept'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+            localVarRequestOptions.data = serializeDataIfNeeded(oAuthProviderRequest, localVarRequestOptions, configuration)
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
          * 
          * @summary Disconnect OAuth Provider
          * @param {string} orgId 
@@ -13988,6 +14237,83 @@ export const OauthApiAxiosParamCreator = function (configuration?: Configuration
             }
 
             const localVarRequestOptions = { method: 'DELETE', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            localVarHeaderParameter['Accept'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
+         * Runs discovery from a URL, in order: RFC 9728 then RFC 8414 (a protected resource), RFC 8414 at the URL as issuer, then OpenID Connect discovery, whose issuer must equal the URL. Answers what it found and what the form still needs. Needs org.integrations.manage (oauth-providers-v1).
+         * @summary Check an OAuth provider\'s URL
+         * @param {string} orgId 
+         * @param {OAuthDiscoverRequest} oAuthDiscoverRequest 
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        discoverOAuthProvider: async (orgId: string, oAuthDiscoverRequest: OAuthDiscoverRequest, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'orgId' is not null or undefined
+            assertParamExists('discoverOAuthProvider', 'orgId', orgId)
+            // verify required parameter 'oAuthDiscoverRequest' is not null or undefined
+            assertParamExists('discoverOAuthProvider', 'oAuthDiscoverRequest', oAuthDiscoverRequest)
+            const localVarPath = `/oauth/organizations/{org_id}/providers/discover`
+                .replace('{org_id}', encodeURIComponent(String(orgId)));
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'POST', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            localVarHeaderParameter['Content-Type'] = 'application/json';
+            localVarHeaderParameter['Accept'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+            localVarRequestOptions.data = serializeDataIfNeeded(oAuthDiscoverRequest, localVarRequestOptions, configuration)
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
+         * 
+         * @summary Read an OAuth provider the organization added
+         * @param {string} orgId 
+         * @param {string} providerId 
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        getOAuthProviderDefinition: async (orgId: string, providerId: string, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'orgId' is not null or undefined
+            assertParamExists('getOAuthProviderDefinition', 'orgId', orgId)
+            // verify required parameter 'providerId' is not null or undefined
+            assertParamExists('getOAuthProviderDefinition', 'providerId', providerId)
+            const localVarPath = `/oauth/organizations/{org_id}/providers/{provider_id}/definition`
+                .replace('{org_id}', encodeURIComponent(String(orgId)))
+                .replace('{provider_id}', encodeURIComponent(String(providerId)));
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'GET', ...baseOptions, ...options};
             const localVarHeaderParameter = {} as any;
             const localVarQueryParameter = {} as any;
 
@@ -14041,7 +14367,7 @@ export const OauthApiAxiosParamCreator = function (configuration?: Configuration
             };
         },
         /**
-         * 
+         * The host\'s activated providers the caller can see and the organization\'s own (stored), by id.
          * @summary List OAuth Providers
          * @param {string} orgId 
          * @param {*} [options] Override http request option.
@@ -14119,6 +14445,87 @@ export const OauthApiAxiosParamCreator = function (configuration?: Configuration
                 options: localVarRequestOptions,
             };
         },
+        /**
+         * Refused while a profile\'s requirements or a running or starting chat\'s agents need it (a chat whose agents\' requirements can\'t be read counts as needing it). Otherwise the provider is removed with its connection and its registered client; adding the id again starts a new revision, so no old token is used. Needs org.integrations.manage.
+         * @summary Remove an OAuth provider the organization added
+         * @param {string} orgId 
+         * @param {string} providerId 
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        removeOAuthProvider: async (orgId: string, providerId: string, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'orgId' is not null or undefined
+            assertParamExists('removeOAuthProvider', 'orgId', orgId)
+            // verify required parameter 'providerId' is not null or undefined
+            assertParamExists('removeOAuthProvider', 'providerId', providerId)
+            const localVarPath = `/oauth/organizations/{org_id}/providers/{provider_id}/definition`
+                .replace('{org_id}', encodeURIComponent(String(orgId)))
+                .replace('{provider_id}', encodeURIComponent(String(providerId)));
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'DELETE', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            localVarHeaderParameter['Accept'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
+         * An edit of anything but the name raises the revision, so the organization connects again. An edit dropping a scope a profile\'s requirements use is refused. Needs org.integrations.manage.
+         * @summary Edit an OAuth provider the organization added
+         * @param {string} orgId 
+         * @param {string} providerId 
+         * @param {OAuthProviderRequest} oAuthProviderRequest 
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        updateOAuthProvider: async (orgId: string, providerId: string, oAuthProviderRequest: OAuthProviderRequest, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'orgId' is not null or undefined
+            assertParamExists('updateOAuthProvider', 'orgId', orgId)
+            // verify required parameter 'providerId' is not null or undefined
+            assertParamExists('updateOAuthProvider', 'providerId', providerId)
+            // verify required parameter 'oAuthProviderRequest' is not null or undefined
+            assertParamExists('updateOAuthProvider', 'oAuthProviderRequest', oAuthProviderRequest)
+            const localVarPath = `/oauth/organizations/{org_id}/providers/{provider_id}/definition`
+                .replace('{org_id}', encodeURIComponent(String(orgId)))
+                .replace('{provider_id}', encodeURIComponent(String(providerId)));
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'PUT', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            localVarHeaderParameter['Content-Type'] = 'application/json';
+            localVarHeaderParameter['Accept'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+            localVarRequestOptions.data = serializeDataIfNeeded(oAuthProviderRequest, localVarRequestOptions, configuration)
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
     }
 };
 
@@ -14129,7 +14536,7 @@ export const OauthApiFp = function(configuration?: Configuration) {
     const localVarAxiosParamCreator = OauthApiAxiosParamCreator(configuration)
     return {
         /**
-         * 
+         * Starts a connection and answers the provider\'s sign-in URL. Refused with 403 from an Origin this Forge doesn\'t accept (FORGE_ALLOWED_ORIGINS). In hosted mode the response sets a short-lived HttpOnly cookie the callback must carry: open the URL in the same browser.
          * @summary Authorize OAuth Provider
          * @param {string} orgId 
          * @param {string} providerId 
@@ -14141,6 +14548,20 @@ export const OauthApiFp = function(configuration?: Configuration) {
             const localVarAxiosArgs = await localVarAxiosParamCreator.authorizeOAuthProvider(orgId, providerId, authorizeRequest, options);
             const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
             const localVarOperationServerBasePath = operationServerMap['OauthApi.authorizeOAuthProvider']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
+         * Adds an OAuth provider to the organization by its URL. Forge runs discovery: with metadata it reads PKCE from it, and a Client ID is needed only when the provider doesn\'t register clients itself. Needs org.integrations.manage (oauth-providers-v1).
+         * @summary Add an OAuth provider
+         * @param {string} orgId 
+         * @param {OAuthProviderRequest} oAuthProviderRequest 
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async createOAuthProvider(orgId: string, oAuthProviderRequest: OAuthProviderRequest, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<OAuthProviderDefinition>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.createOAuthProvider(orgId, oAuthProviderRequest, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['OauthApi.createOAuthProvider']?.[localVarOperationServerIndex]?.url;
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
@@ -14158,6 +14579,34 @@ export const OauthApiFp = function(configuration?: Configuration) {
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
+         * Runs discovery from a URL, in order: RFC 9728 then RFC 8414 (a protected resource), RFC 8414 at the URL as issuer, then OpenID Connect discovery, whose issuer must equal the URL. Answers what it found and what the form still needs. Needs org.integrations.manage (oauth-providers-v1).
+         * @summary Check an OAuth provider\'s URL
+         * @param {string} orgId 
+         * @param {OAuthDiscoverRequest} oAuthDiscoverRequest 
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async discoverOAuthProvider(orgId: string, oAuthDiscoverRequest: OAuthDiscoverRequest, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<OAuthDiscoverResponse>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.discoverOAuthProvider(orgId, oAuthDiscoverRequest, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['OauthApi.discoverOAuthProvider']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
+         * 
+         * @summary Read an OAuth provider the organization added
+         * @param {string} orgId 
+         * @param {string} providerId 
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async getOAuthProviderDefinition(orgId: string, providerId: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<OAuthProviderDefinition>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.getOAuthProviderDefinition(orgId, providerId, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['OauthApi.getOAuthProviderDefinition']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
          * 
          * @summary Get OAuth Provider Status
          * @param {string} orgId 
@@ -14172,7 +14621,7 @@ export const OauthApiFp = function(configuration?: Configuration) {
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
-         * 
+         * The host\'s activated providers the caller can see and the organization\'s own (stored), by id.
          * @summary List OAuth Providers
          * @param {string} orgId 
          * @param {*} [options] Override http request option.
@@ -14199,6 +14648,35 @@ export const OauthApiFp = function(configuration?: Configuration) {
             const localVarOperationServerBasePath = operationServerMap['OauthApi.oauthCallback']?.[localVarOperationServerIndex]?.url;
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
+        /**
+         * Refused while a profile\'s requirements or a running or starting chat\'s agents need it (a chat whose agents\' requirements can\'t be read counts as needing it). Otherwise the provider is removed with its connection and its registered client; adding the id again starts a new revision, so no old token is used. Needs org.integrations.manage.
+         * @summary Remove an OAuth provider the organization added
+         * @param {string} orgId 
+         * @param {string} providerId 
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async removeOAuthProvider(orgId: string, providerId: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<void>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.removeOAuthProvider(orgId, providerId, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['OauthApi.removeOAuthProvider']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
+         * An edit of anything but the name raises the revision, so the organization connects again. An edit dropping a scope a profile\'s requirements use is refused. Needs org.integrations.manage.
+         * @summary Edit an OAuth provider the organization added
+         * @param {string} orgId 
+         * @param {string} providerId 
+         * @param {OAuthProviderRequest} oAuthProviderRequest 
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async updateOAuthProvider(orgId: string, providerId: string, oAuthProviderRequest: OAuthProviderRequest, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<OAuthProviderDefinition>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.updateOAuthProvider(orgId, providerId, oAuthProviderRequest, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['OauthApi.updateOAuthProvider']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
     }
 };
 
@@ -14209,7 +14687,7 @@ export const OauthApiFactory = function (configuration?: Configuration, basePath
     const localVarFp = OauthApiFp(configuration)
     return {
         /**
-         * 
+         * Starts a connection and answers the provider\'s sign-in URL. Refused with 403 from an Origin this Forge doesn\'t accept (FORGE_ALLOWED_ORIGINS). In hosted mode the response sets a short-lived HttpOnly cookie the callback must carry: open the URL in the same browser.
          * @summary Authorize OAuth Provider
          * @param {OauthApiAuthorizeOAuthProviderRequest} requestParameters Request parameters.
          * @param {*} [options] Override http request option.
@@ -14217,6 +14695,16 @@ export const OauthApiFactory = function (configuration?: Configuration, basePath
          */
         authorizeOAuthProvider(requestParameters: OauthApiAuthorizeOAuthProviderRequest, options?: RawAxiosRequestConfig): AxiosPromise<AuthorizeResponse> {
             return localVarFp.authorizeOAuthProvider(requestParameters.orgId, requestParameters.providerId, requestParameters.authorizeRequest, options).then((request) => request(axios, basePath));
+        },
+        /**
+         * Adds an OAuth provider to the organization by its URL. Forge runs discovery: with metadata it reads PKCE from it, and a Client ID is needed only when the provider doesn\'t register clients itself. Needs org.integrations.manage (oauth-providers-v1).
+         * @summary Add an OAuth provider
+         * @param {OauthApiCreateOAuthProviderRequest} requestParameters Request parameters.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        createOAuthProvider(requestParameters: OauthApiCreateOAuthProviderRequest, options?: RawAxiosRequestConfig): AxiosPromise<OAuthProviderDefinition> {
+            return localVarFp.createOAuthProvider(requestParameters.orgId, requestParameters.oAuthProviderRequest, options).then((request) => request(axios, basePath));
         },
         /**
          * 
@@ -14229,6 +14717,26 @@ export const OauthApiFactory = function (configuration?: Configuration, basePath
             return localVarFp.disconnectOAuthProvider(requestParameters.orgId, requestParameters.providerId, options).then((request) => request(axios, basePath));
         },
         /**
+         * Runs discovery from a URL, in order: RFC 9728 then RFC 8414 (a protected resource), RFC 8414 at the URL as issuer, then OpenID Connect discovery, whose issuer must equal the URL. Answers what it found and what the form still needs. Needs org.integrations.manage (oauth-providers-v1).
+         * @summary Check an OAuth provider\'s URL
+         * @param {OauthApiDiscoverOAuthProviderRequest} requestParameters Request parameters.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        discoverOAuthProvider(requestParameters: OauthApiDiscoverOAuthProviderRequest, options?: RawAxiosRequestConfig): AxiosPromise<OAuthDiscoverResponse> {
+            return localVarFp.discoverOAuthProvider(requestParameters.orgId, requestParameters.oAuthDiscoverRequest, options).then((request) => request(axios, basePath));
+        },
+        /**
+         * 
+         * @summary Read an OAuth provider the organization added
+         * @param {OauthApiGetOAuthProviderDefinitionRequest} requestParameters Request parameters.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        getOAuthProviderDefinition(requestParameters: OauthApiGetOAuthProviderDefinitionRequest, options?: RawAxiosRequestConfig): AxiosPromise<OAuthProviderDefinition> {
+            return localVarFp.getOAuthProviderDefinition(requestParameters.orgId, requestParameters.providerId, options).then((request) => request(axios, basePath));
+        },
+        /**
          * 
          * @summary Get OAuth Provider Status
          * @param {OauthApiGetOAuthProviderStatusRequest} requestParameters Request parameters.
@@ -14239,7 +14747,7 @@ export const OauthApiFactory = function (configuration?: Configuration, basePath
             return localVarFp.getOAuthProviderStatus(requestParameters.orgId, requestParameters.providerId, options).then((request) => request(axios, basePath));
         },
         /**
-         * 
+         * The host\'s activated providers the caller can see and the organization\'s own (stored), by id.
          * @summary List OAuth Providers
          * @param {OauthApiListOAuthProvidersRequest} requestParameters Request parameters.
          * @param {*} [options] Override http request option.
@@ -14258,6 +14766,26 @@ export const OauthApiFactory = function (configuration?: Configuration, basePath
         oauthCallback(requestParameters: OauthApiOauthCallbackRequest = {}, options?: RawAxiosRequestConfig): AxiosPromise<string> {
             return localVarFp.oauthCallback(requestParameters.code, requestParameters.state, requestParameters.error, options).then((request) => request(axios, basePath));
         },
+        /**
+         * Refused while a profile\'s requirements or a running or starting chat\'s agents need it (a chat whose agents\' requirements can\'t be read counts as needing it). Otherwise the provider is removed with its connection and its registered client; adding the id again starts a new revision, so no old token is used. Needs org.integrations.manage.
+         * @summary Remove an OAuth provider the organization added
+         * @param {OauthApiRemoveOAuthProviderRequest} requestParameters Request parameters.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        removeOAuthProvider(requestParameters: OauthApiRemoveOAuthProviderRequest, options?: RawAxiosRequestConfig): AxiosPromise<void> {
+            return localVarFp.removeOAuthProvider(requestParameters.orgId, requestParameters.providerId, options).then((request) => request(axios, basePath));
+        },
+        /**
+         * An edit of anything but the name raises the revision, so the organization connects again. An edit dropping a scope a profile\'s requirements use is refused. Needs org.integrations.manage.
+         * @summary Edit an OAuth provider the organization added
+         * @param {OauthApiUpdateOAuthProviderRequest} requestParameters Request parameters.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        updateOAuthProvider(requestParameters: OauthApiUpdateOAuthProviderRequest, options?: RawAxiosRequestConfig): AxiosPromise<OAuthProviderDefinition> {
+            return localVarFp.updateOAuthProvider(requestParameters.orgId, requestParameters.providerId, requestParameters.oAuthProviderRequest, options).then((request) => request(axios, basePath));
+        },
     };
 };
 
@@ -14273,9 +14801,36 @@ export interface OauthApiAuthorizeOAuthProviderRequest {
 }
 
 /**
+ * Request parameters for createOAuthProvider operation in OauthApi.
+ */
+export interface OauthApiCreateOAuthProviderRequest {
+    readonly orgId: string
+
+    readonly oAuthProviderRequest: OAuthProviderRequest
+}
+
+/**
  * Request parameters for disconnectOAuthProvider operation in OauthApi.
  */
 export interface OauthApiDisconnectOAuthProviderRequest {
+    readonly orgId: string
+
+    readonly providerId: string
+}
+
+/**
+ * Request parameters for discoverOAuthProvider operation in OauthApi.
+ */
+export interface OauthApiDiscoverOAuthProviderRequest {
+    readonly orgId: string
+
+    readonly oAuthDiscoverRequest: OAuthDiscoverRequest
+}
+
+/**
+ * Request parameters for getOAuthProviderDefinition operation in OauthApi.
+ */
+export interface OauthApiGetOAuthProviderDefinitionRequest {
     readonly orgId: string
 
     readonly providerId: string
@@ -14309,11 +14864,31 @@ export interface OauthApiOauthCallbackRequest {
 }
 
 /**
+ * Request parameters for removeOAuthProvider operation in OauthApi.
+ */
+export interface OauthApiRemoveOAuthProviderRequest {
+    readonly orgId: string
+
+    readonly providerId: string
+}
+
+/**
+ * Request parameters for updateOAuthProvider operation in OauthApi.
+ */
+export interface OauthApiUpdateOAuthProviderRequest {
+    readonly orgId: string
+
+    readonly providerId: string
+
+    readonly oAuthProviderRequest: OAuthProviderRequest
+}
+
+/**
  * OauthApi - object-oriented interface
  */
 export class OauthApi extends BaseAPI {
     /**
-     * 
+     * Starts a connection and answers the provider\'s sign-in URL. Refused with 403 from an Origin this Forge doesn\'t accept (FORGE_ALLOWED_ORIGINS). In hosted mode the response sets a short-lived HttpOnly cookie the callback must carry: open the URL in the same browser.
      * @summary Authorize OAuth Provider
      * @param {OauthApiAuthorizeOAuthProviderRequest} requestParameters Request parameters.
      * @param {*} [options] Override http request option.
@@ -14321,6 +14896,17 @@ export class OauthApi extends BaseAPI {
      */
     public authorizeOAuthProvider(requestParameters: OauthApiAuthorizeOAuthProviderRequest, options?: RawAxiosRequestConfig) {
         return OauthApiFp(this.configuration).authorizeOAuthProvider(requestParameters.orgId, requestParameters.providerId, requestParameters.authorizeRequest, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
+     * Adds an OAuth provider to the organization by its URL. Forge runs discovery: with metadata it reads PKCE from it, and a Client ID is needed only when the provider doesn\'t register clients itself. Needs org.integrations.manage (oauth-providers-v1).
+     * @summary Add an OAuth provider
+     * @param {OauthApiCreateOAuthProviderRequest} requestParameters Request parameters.
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public createOAuthProvider(requestParameters: OauthApiCreateOAuthProviderRequest, options?: RawAxiosRequestConfig) {
+        return OauthApiFp(this.configuration).createOAuthProvider(requestParameters.orgId, requestParameters.oAuthProviderRequest, options).then((request) => request(this.axios, this.basePath));
     }
 
     /**
@@ -14335,6 +14921,28 @@ export class OauthApi extends BaseAPI {
     }
 
     /**
+     * Runs discovery from a URL, in order: RFC 9728 then RFC 8414 (a protected resource), RFC 8414 at the URL as issuer, then OpenID Connect discovery, whose issuer must equal the URL. Answers what it found and what the form still needs. Needs org.integrations.manage (oauth-providers-v1).
+     * @summary Check an OAuth provider\'s URL
+     * @param {OauthApiDiscoverOAuthProviderRequest} requestParameters Request parameters.
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public discoverOAuthProvider(requestParameters: OauthApiDiscoverOAuthProviderRequest, options?: RawAxiosRequestConfig) {
+        return OauthApiFp(this.configuration).discoverOAuthProvider(requestParameters.orgId, requestParameters.oAuthDiscoverRequest, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
+     * 
+     * @summary Read an OAuth provider the organization added
+     * @param {OauthApiGetOAuthProviderDefinitionRequest} requestParameters Request parameters.
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public getOAuthProviderDefinition(requestParameters: OauthApiGetOAuthProviderDefinitionRequest, options?: RawAxiosRequestConfig) {
+        return OauthApiFp(this.configuration).getOAuthProviderDefinition(requestParameters.orgId, requestParameters.providerId, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
      * 
      * @summary Get OAuth Provider Status
      * @param {OauthApiGetOAuthProviderStatusRequest} requestParameters Request parameters.
@@ -14346,7 +14954,7 @@ export class OauthApi extends BaseAPI {
     }
 
     /**
-     * 
+     * The host\'s activated providers the caller can see and the organization\'s own (stored), by id.
      * @summary List OAuth Providers
      * @param {OauthApiListOAuthProvidersRequest} requestParameters Request parameters.
      * @param {*} [options] Override http request option.
@@ -14365,6 +14973,28 @@ export class OauthApi extends BaseAPI {
      */
     public oauthCallback(requestParameters: OauthApiOauthCallbackRequest = {}, options?: RawAxiosRequestConfig) {
         return OauthApiFp(this.configuration).oauthCallback(requestParameters.code, requestParameters.state, requestParameters.error, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
+     * Refused while a profile\'s requirements or a running or starting chat\'s agents need it (a chat whose agents\' requirements can\'t be read counts as needing it). Otherwise the provider is removed with its connection and its registered client; adding the id again starts a new revision, so no old token is used. Needs org.integrations.manage.
+     * @summary Remove an OAuth provider the organization added
+     * @param {OauthApiRemoveOAuthProviderRequest} requestParameters Request parameters.
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public removeOAuthProvider(requestParameters: OauthApiRemoveOAuthProviderRequest, options?: RawAxiosRequestConfig) {
+        return OauthApiFp(this.configuration).removeOAuthProvider(requestParameters.orgId, requestParameters.providerId, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
+     * An edit of anything but the name raises the revision, so the organization connects again. An edit dropping a scope a profile\'s requirements use is refused. Needs org.integrations.manage.
+     * @summary Edit an OAuth provider the organization added
+     * @param {OauthApiUpdateOAuthProviderRequest} requestParameters Request parameters.
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public updateOAuthProvider(requestParameters: OauthApiUpdateOAuthProviderRequest, options?: RawAxiosRequestConfig) {
+        return OauthApiFp(this.configuration).updateOAuthProvider(requestParameters.orgId, requestParameters.providerId, requestParameters.oAuthProviderRequest, options).then((request) => request(this.axios, this.basePath));
     }
 }
 

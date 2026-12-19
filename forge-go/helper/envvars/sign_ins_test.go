@@ -50,3 +50,33 @@ func TestPersonalSignInsReadThePersonsToken(t *testing.T) {
 		t.Fatalf("a launch with no person: %v", err)
 	}
 }
+
+// revisionProvider answers a token only when the read carries the revision
+// it expects.
+type revisionProvider struct{ want int64 }
+
+func (p revisionProvider) Resolve(ctx context.Context, key string) (string, error) {
+	if revision, ok := oauth.TokenRevisionFrom(ctx); ok && revision == p.want {
+		return "tok", nil
+	}
+	return "", errors.New("wrong revision")
+}
+
+// A launch reads its tokens at the provider revisions its spawn request
+// names.
+func TestSignInsForCarriesProviderRevisions(t *testing.T) {
+	req := &protocol.SpawnRequest{SignInUser: "u1", PersonalSignIns: []string{"mine"}, OAuthProviders: []protocol.SpawnOAuthProvider{
+		{ID: "acme", SignIn: oauth.SignInOrganization, Revision: 4},
+		{ID: "mine", SignIn: oauth.SignInPerson},
+	}}
+	signIns := SignInsFor(req)
+	if signIns.User != "u1" || len(signIns.Personal) != 1 || signIns.Revisions["acme"] != 4 {
+		t.Fatalf("sign-ins: %+v", signIns)
+	}
+	requirements := protocol.CredentialRequirements{OAuth: []protocol.OAuthNeed{{Provider: "acme", Env: "ACME_TOKEN", Scopes: []string{}}}}
+	guild := &protocol.GuildSpec{ID: "g1", Name: "G"}
+	agent := &protocol.AgentSpec{ID: "a1", Name: "A", ClassName: "x.A"}
+	if _, err := BuildAgentLaunch(context.Background(), "", guild, agent, requirements, revisionProvider{want: 4}, "org1", signIns); err != nil {
+		t.Fatalf("build launch: %v", err)
+	}
+}

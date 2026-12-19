@@ -94,6 +94,7 @@ func NewGormStore(driverName, dsn string) (Store, error) {
 			&AgentGeneration{}, &PlacementRow{},
 			&DependencyEffectAgreement{}, &DependencyVersionCheck{},
 			&GuildBinding{}, &DataMigration{},
+			&OAuthProvider{},
 		); err != nil {
 			return fmt.Errorf("failed to auto-migrate database schema: %w", err)
 		}
