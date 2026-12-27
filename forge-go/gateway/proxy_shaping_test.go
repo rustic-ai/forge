@@ -296,3 +296,45 @@ func TestProxyMarshalOutgoingMessage_PresentationAndIsErrorOnlyWhenSet(t *testin
 	require.Equal(t, "step", out["presentation"])
 	require.Equal(t, true, out["isError"])
 }
+
+// A layout holds other formats as parts. Studio shows each part from the data the app sent, so the
+// layout, its part updates and the answers to its parts must reach the other side exactly as sent.
+func TestProxyMarshalOutgoingMessage_LayoutPassesDataUnchanged(t *testing.T) {
+	payload := `{"updateId":"pump-7","title":"Pump 7","arrangement":"columns","widths":[2,1],"parts":[` +
+		`{"id":"pressure","format":"VegaLiteFormat","data":{"title":"Pressure","spec":{"mark":"line","data":{"values":[{"t":1,"bar":4.1}]}}}},` +
+		`{"id":"signals","format":"LayoutFormat","data":{"arrangement":"stack","parts":[` +
+		`{"id":"alarms","format":"TableFormat","data":{"data":[{"alarm":"Pressure above 4 bar"}]}},{"id":"kept"}]}},` +
+		`{"id":"stop-1","format":"QuestionFormat","data":{"options":["Stop the pump","Keep it running"]}}]}`
+	msg := protocol.NewMessage()
+	msg.ID = 12348
+	msg.Format = "updateLayoutFormat"
+	msg.Topics = protocol.TopicsFromString("user_notifications:user-1")
+	msg.Priority = int(protocol.PriorityNormal)
+	msg.Payload = json.RawMessage(payload)
+
+	raw, err := proxyMarshalOutgoingMessage(msg, "g1", "http://localhost:3001")
+	require.NoError(t, err)
+
+	var out map[string]interface{}
+	require.NoError(t, json.Unmarshal(raw, &out))
+	require.Equal(t, "updateLayoutFormat", out["format"])
+
+	var want interface{}
+	require.NoError(t, json.Unmarshal([]byte(payload), &want))
+	require.Equal(t, want, out["data"])
+}
+
+func TestProxyNormalizeIncomingEnvelope_LayoutAnswerKeepsItsLayoutAndPart(t *testing.T) {
+	for _, format := range []string{"questionResponse", "formResponse"} {
+		out := proxyNormalizeIncomingEnvelope(map[string]interface{}{
+			"format": format,
+			"data":   map[string]interface{}{"inReplyTo": "pump-7", "partId": "stop-1", "data": "Stop the pump"},
+		})
+
+		data, ok := out["payload"].(map[string]interface{})
+		require.True(t, ok, format)
+		require.Equal(t, "pump-7", data["inReplyTo"], format)
+		require.Equal(t, "stop-1", data["partId"], format)
+		require.Equal(t, "Stop the pump", data["data"], format)
+	}
+}
